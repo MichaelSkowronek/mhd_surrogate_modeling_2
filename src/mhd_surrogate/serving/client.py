@@ -2,7 +2,9 @@
 
     client = ForecastClient("http://localhost:8000")
     info = client.model_info()
-    forecast = client.forecast(context, n_steps=837)   # (members, 837, C, Nx, Ny)
+    forecast = client.forecast(context, n_steps=837)
+    forecast.frames   # (members, 837, C, Nx, Ny)
+    forecast.seeds    # the members' seeds: derived from the context if not given
 
 `forecast_blocks` streams instead, a block at a time, for forecasts too
 large to hold. A stream that ends before every member's `n_steps` frames
@@ -13,6 +15,7 @@ arrived (the server failed mid-forecast, the connection dropped) raises
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 
 import httpx
 import numpy as np
@@ -33,6 +36,16 @@ class ForecastError(RuntimeError):
         super().__init__(f"{status}: {detail}")
         self.status = status
         self.detail = detail
+
+
+@dataclass(frozen=True)
+class Forecast:
+    """A forecast: `frames` (members, n_steps, C, Nx, Ny) and the members'
+    `seeds` (the server's `X-Seeds`), which as a request's `seeds`
+    reproduce it."""
+
+    frames: np.ndarray
+    seeds: list[int]
 
 
 class ForecastClient:
@@ -59,16 +72,55 @@ class ForecastClient:
         self,
         context: np.ndarray,
         n_steps: int,
-        seeds: Sequence[int] = (0,),
+        seeds: Sequence[int] | None = None,
         block_steps: int | None = None,
         probe: bool = False,
+        members: int | None = None,
     ) -> Iterator[tuple[int, np.ndarray]]:
         """(member, block) pairs of the forecast of `n_steps` frames from
         `context` (float32 frames, raw units), member by member: a
-        stochastic model's sample for each of `seeds`, a deterministic
-        model's single forecast. A `probe` (a synthetic check) is kept out
-        of the service's ML metrics."""
-        params: dict = {"n_steps": n_steps, "seeds": list(seeds)}
+        stochastic model's sample for each of `seeds`, or without seeds
+        for `members` (1 if None) seeds the server derives from the context,
+        a deterministic model's single forecast. A `probe` (a synthetic
+        check) is kept out of the service's ML metrics."""
+        stream = self._stream(context, n_steps, seeds, block_steps, probe, members)
+        next(stream)  # the seeds
+        yield from stream
+
+    def forecast(
+        self,
+        context: np.ndarray,
+        n_steps: int,
+        seeds: Sequence[int] | None = None,
+        block_steps: int | None = None,
+        probe: bool = False,
+        members: int | None = None,
+    ) -> Forecast:
+        """The whole forecast (`forecast_blocks`' arguments) with its
+        members' seeds."""
+        stream = self._stream(context, n_steps, seeds, block_steps, probe, members)
+        used = next(stream)
+        blocks: dict[int, list[np.ndarray]] = {}
+        for member, block in stream:
+            blocks.setdefault(member, []).append(block)
+        frames = np.stack([np.concatenate(parts) for _, parts in sorted(blocks.items())])
+        return Forecast(frames, used)
+
+    def _stream(
+        self,
+        context: np.ndarray,
+        n_steps: int,
+        seeds: Sequence[int] | None,
+        block_steps: int | None,
+        probe: bool,
+        members: int | None,
+    ) -> Iterator:
+        """The members' seeds, then the (member, block) pairs."""
+        params: dict = {"n_steps": n_steps}
+        if seeds is not None:
+            params["seeds"] = list(seeds)
+        if members is not None:
+            params["members"] = members
         if block_steps is not None:
             params["block_steps"] = block_steps
         headers = {"Content-Type": MEDIA_TYPE}
@@ -84,7 +136,8 @@ class ForecastClient:
             if response.status_code != 200:
                 response.read()
                 _raise_for_error(response)
-            members = int(response.headers["X-Members"])
+            n_members = int(response.headers["X-Members"])
+            yield [int(seed) for seed in response.headers["X-Seeds"].split(",")]
             received = 0
             try:
                 for block in read_arrays(response.iter_bytes()):
@@ -92,24 +145,11 @@ class ForecastClient:
                     received += len(block)
             except ValueError as error:  # a stream cut inside a record
                 raise ForecastError(200, f"the forecast stream broke off: {error}") from None
-            if received != members * n_steps:
+            if received != n_members * n_steps:
                 raise ForecastError(
-                    200, f"the forecast stream ended after {received} of {members * n_steps} frames"
+                    200,
+                    f"the forecast stream ended after {received} of {n_members * n_steps} frames",
                 )
-
-    def forecast(
-        self,
-        context: np.ndarray,
-        n_steps: int,
-        seeds: Sequence[int] = (0,),
-        block_steps: int | None = None,
-        probe: bool = False,
-    ) -> np.ndarray:
-        """The whole forecast, shape (members, n_steps, C, Nx, Ny)."""
-        members: dict[int, list[np.ndarray]] = {}
-        for member, block in self.forecast_blocks(context, n_steps, seeds, block_steps, probe):
-            members.setdefault(member, []).append(block)
-        return np.stack([np.concatenate(blocks) for _, blocks in sorted(members.items())])
 
     def close(self) -> None:
         self.http.close()

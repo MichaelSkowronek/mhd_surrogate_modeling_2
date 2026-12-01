@@ -6,9 +6,11 @@ so both validate against the same definitions.
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
-from pydantic import BaseModel, Field, field_validator
+import numpy as np
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Seeds are 32-bit, like the seeds `rollout.block_seed` draws.
@@ -20,21 +22,57 @@ PROBE_HEADER = "X-Probe"
 class ForecastParams(BaseModel):
     """`POST /v1/forecast` query parameters: `n_steps` frames for each of
     `seeds` (a stochastic model's samples; a deterministic model forecasts
-    one member whatever the seeds), streamed `block_steps` frames per
-    record (the server's default if None)."""
+    one member whatever the seeds), or, without seeds, for `members` (1 if
+    None) seeds derived from the context (`context_seeds`), streamed
+    `block_steps` frames per record (the server's default if None)."""
 
     n_steps: int = Field(ge=1)
-    seeds: list[int] = Field(default=[0], min_length=1)
+    seeds: list[int] | None = Field(default=None, min_length=1)
+    members: int | None = Field(default=None, ge=1)
     block_steps: int | None = Field(default=None, ge=1)
 
     @field_validator("seeds")
     @classmethod
-    def _distinct_32_bit(cls, seeds: list[int]) -> list[int]:
+    def _distinct_32_bit(cls, seeds: list[int] | None) -> list[int] | None:
+        if seeds is None:
+            return seeds
         if len(set(seeds)) != len(seeds):
             raise ValueError("seeds must be distinct")
         if not all(0 <= seed <= MAX_SEED for seed in seeds):
             raise ValueError(f"seeds must be between 0 and {MAX_SEED}")
         return seeds
+
+    @model_validator(mode="after")
+    def _seeds_or_members(self) -> ForecastParams:
+        if self.seeds is not None and self.members is not None:
+            raise ValueError("give seeds or members, not both")
+        return self
+
+    @property
+    def n_members(self) -> int:
+        """How many seeds the request asks for."""
+        return len(self.seeds) if self.seeds is not None else self.members or 1
+
+
+def context_seeds(frames: np.ndarray, n: int) -> list[int]:
+    """The seeds of a request without any: `n` consecutive 32-bit seeds
+    from the SHA-256 of `frames`, the context frames the model sees (its
+    last `window`), as little-endian float32 with their shape.
+
+    A step's noise comes from the seed and the step's index, so one seed
+    for every request -- the old default, seed 0 -- replays one noise
+    sequence from every context, and a model's failures follow the seed
+    (flow matching run 1's seed 0 failed 3000 steps from 10 of 16 starts,
+    about twice the average seed's rate). Derived from the context, each
+    context draws its own noise, as the final scoring's pooled rollouts
+    sample it (every start its own seeds), and the same context gets the
+    same forecast. Consecutive, so the first `m` of a larger ensemble are
+    the ensemble of `m`. The server returns them (`X-Seeds`): a request
+    with them as `seeds` reproduces the forecast."""
+    frames = np.ascontiguousarray(frames, dtype="<f4")
+    digest = hashlib.sha256(repr(frames.shape).encode() + frames.tobytes()).digest()
+    first = int.from_bytes(digest[:4], "little")
+    return [(first + m) % (MAX_SEED + 1) for m in range(n)]
 
 
 class Limits(BaseModel):

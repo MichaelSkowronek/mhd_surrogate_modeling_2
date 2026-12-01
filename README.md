@@ -899,9 +899,10 @@ times as long.
 **Seeds.** Each start draws its own members, and the validations during
 training draw other ones than the scoring (`protocol.start_seeds`): member
 m of the k-th start (the context's end is the 0th) has seed 1000 k + m
-when scored, so the forecast from the context's end keeps seeds 0-7, the
-gate's members, among them seed 0, the one served by default; and 1000 k +
-500 + m at a validation, the same at every validation. A generative model
+when scored, so the forecast from the context's end keeps seeds 0-7,
+the members it was always scored with (seed 0 was also the one served by
+default until 2026-12-01, see "Seeds from the context" under Serving); and
+1000 k + 500 + m at a validation, the same at every validation. A generative model
 draws each step's noise from the seed and the step's index
 (`flow.step_noise`), so one seed at every start would replay one noise
 sequence from each, and that matters. Rolled out 3000 steps from stride
@@ -3840,7 +3841,7 @@ A FastAPI service (`src/mhd_surrogate/serving/app.py`):
 
 | Endpoint | |
 |---|---|
-| `POST /v1/forecast?n_steps=837&seeds=0&block_steps=100` | body: the context as `.npy` (`application/x-npy`), float32 frames in raw units; response: the forecast streamed as `.npy` records (`application/x-npy-stream`) |
+| `POST /v1/forecast?n_steps=837&members=2&block_steps=100` | body: the context as `.npy` (`application/x-npy`), float32 frames in raw units; response: the forecast streamed as `.npy` records (`application/x-npy-stream`); `seeds=4&seeds=9` instead of `members` chooses the members' seeds |
 | `GET /v1/model` | what is served: registered name and version, logged model, checkpoint hash, `window`, frame shape, whether it's stochastic, training and image commits, the request limits |
 | `GET /healthz` | liveness |
 | `GET /metrics` | Prometheus metrics (see "Monitoring") |
@@ -3849,7 +3850,9 @@ A FastAPI service (`src/mhd_surrogate/serving/app.py`):
 from mhd_surrogate.serving.client import ForecastClient
 
 client = ForecastClient("http://localhost:8000")
-(forecast,) = client.forecast(context, n_steps=837)  # one member: (837, C, Nx, Ny)
+forecast = client.forecast(context, n_steps=837)  # one member
+forecast.frames  # (1, 837, C, Nx, Ny)
+forecast.seeds  # [its seed], derived from the context
 ```
 
 - **Arrays as `.npy`, streamed.** A frame is 2x1151x127 float32 (1.17 MB),
@@ -3860,9 +3863,9 @@ client = ForecastClient("http://localhost:8000")
   stream of them (`serving/stream.py`): the forecast's blocks as
   `rollout_blocks` produces them, member after member, so the server holds
   one block (100 frames, ~117 MB, by default), and a model's streamed
-  forecast is the one it is scored on. The headers give the members, steps
-  and block size (`X-Members`, `X-Steps`, `X-Block-Steps`) and the model
-  version. NumPy reads the stream record by record; `serving/client.py`'s
+  forecast is the one it is scored on. The headers give the members and
+  their seeds, steps and block size (`X-Members`, `X-Seeds`, `X-Steps`,
+  `X-Block-Steps`) and the model version. NumPy reads the stream record by record; `serving/client.py`'s
   `ForecastClient` does, and raises if a stream ends before every frame
   arrived (the status is already 200 when a forecast fails mid-stream).
 - **Validated input.** pydantic validates the parameters
@@ -3881,6 +3884,22 @@ client = ForecastClient("http://localhost:8000")
 - **Ensembles.** `seeds` are a stochastic model's members
   (`evaluation/protocol.py`'s `ensemble_size`); a deterministic model
   forecasts one member whatever the seeds, and says so (`X-Members: 1`).
+- **Seeds from the context** (2026-12-01). A request without `seeds` gets
+  `members` (1 by default) seeds derived from its context: consecutive
+  32-bit seeds from the SHA-256 of the frames the model sees, its last
+  `window` (`schemas.context_seeds`), returned as `X-Seeds` (the client's
+  `Forecast.seeds`). A step's noise comes from the seed and the step's
+  index, so the old default, seed 0 for every request, replayed one noise
+  sequence from every context, and failures follow the seed: flow matching
+  run 1's seed 0 blew up within 3000 steps from 10 of 16 starts, twice
+  the average seed's rate. Derived from the context, every context draws
+  its own noise, as the final scoring's pooled rollouts sample it (each
+  start its own seeds), so a default forecast is the average draw the
+  gate measured; and the same context still gets the same forecast, which
+  `X-Seeds` as `seeds` reproduces. A client choosing its own seeds gets
+  them as given; one seed reused for every context replays one noise
+  sequence. Serve parity (`serve_parity`, `check_parity.py`) asks for seed
+  0 explicitly, the protocol's member it compares with.
 - **One forecast at a time per pod.** A forecast keeps every core busy, so
   a server runs `MHD_SERVE_MAX_INFLIGHT` (1) at a time and answers more with
   503 and `Retry-After`; it scales by replicas, each one uvicorn worker (a

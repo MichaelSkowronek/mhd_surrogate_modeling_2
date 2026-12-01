@@ -7,7 +7,7 @@ from mhd_surrogate.evaluation.rollout import rollout_blocks
 from mhd_surrogate.serving.app import create_app
 from mhd_surrogate.serving.client import ForecastClient, ForecastError
 from mhd_surrogate.serving.fetch import FetchedModel
-from mhd_surrogate.serving.schemas import ServeSettings
+from mhd_surrogate.serving.schemas import ServeSettings, context_seeds
 from mhd_surrogate.serving.stream import STREAM_MEDIA_TYPE, encode
 
 FRAME = (2, 5, 4)
@@ -70,10 +70,23 @@ def test_forecast_assembles_each_members_blocks():
 
     forecast = client_for(model).forecast(frames, 5, seeds=[3, 7], block_steps=2)
 
-    assert forecast.shape == (2, 5, *FRAME)
+    assert forecast.frames.shape == (2, 5, *FRAME) and forecast.seeds == [3, 7]
     for member, seed in enumerate((3, 7)):
         expected = np.concatenate(list(rollout_blocks(model, frames, 5, 2, seed=seed)))
-        np.testing.assert_array_equal(forecast[member], expected)
+        np.testing.assert_array_equal(forecast.frames[member], expected)
+
+
+def test_without_seeds_the_forecast_reports_the_ones_the_server_derived():
+    model, frames = Shift(), context()
+    client = client_for(model)
+
+    forecast = client.forecast(frames, 3, members=2)
+
+    assert forecast.seeds == context_seeds(frames[-1:], 2)
+    np.testing.assert_array_equal(
+        client.forecast(frames, 3, seeds=forecast.seeds).frames, forecast.frames
+    )
+    assert client.forecast(frames, 3).seeds == forecast.seeds[:1]
 
 
 def test_forecast_blocks_yields_each_block_with_its_member():
@@ -97,7 +110,7 @@ def test_a_stream_broken_inside_a_record_raises():
     record = encode(np.zeros((3, *FRAME), np.float32))
 
     def handler(request):
-        headers = {"X-Members": "1", "Content-Type": STREAM_MEDIA_TYPE}
+        headers = {"X-Members": "1", "X-Seeds": "0", "Content-Type": STREAM_MEDIA_TYPE}
         return httpx.Response(200, content=record[:-8], headers=headers)
 
     with pytest.raises(ForecastError, match="broke off"):
@@ -127,7 +140,7 @@ def test_a_probe_says_so_in_its_request():
     def handler(request):
         seen.append(request.headers.get("X-Probe"))
         record = encode(np.zeros((1, *FRAME), np.float32))
-        headers = {"X-Members": "1", "Content-Type": STREAM_MEDIA_TYPE}
+        headers = {"X-Members": "1", "X-Seeds": "0", "Content-Type": STREAM_MEDIA_TYPE}
         return httpx.Response(200, content=record, headers=headers)
 
     client = mocked(handler)

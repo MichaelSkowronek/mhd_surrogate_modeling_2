@@ -6,7 +6,10 @@
   records (`serving/stream.py`), member after member, each `block_steps`
   frames at a time (`evaluation/rollout.py`'s `rollout_blocks`, so a
   model's streamed forecast is its scored one), so the server holds one
-  block, not the forecast. Headers give the members, steps and block size.
+  block, not the forecast. Headers give the members and their seeds, the
+  steps and the block size. A request without seeds gets seeds derived
+  from its context (`schemas.context_seeds`), so every context draws its
+  own noise.
   A request with an `X-Probe` header (a synthetic check, `smoke_check.py`)
   counts as service traffic but stays out of the ML metrics: its made-up
   context would read as input drift.
@@ -58,6 +61,7 @@ from mhd_surrogate.serving.schemas import (
     Limits,
     ModelInfo,
     ServeSettings,
+    context_seeds,
 )
 from mhd_surrogate.serving.stream import MEDIA_TYPE, STREAM_MEDIA_TYPE, decode, encode
 from mhd_surrogate.training.tracking import IMAGE_COMMIT_ENV
@@ -162,9 +166,10 @@ def create_app(model: ForecastModel, fetched: FetchedModel, settings: ServeSetti
             )
         try:
             context = _context(await _body(request, max_body), info, limits)
-            members = params.seeds[: ensemble_size(model, len(params.seeds))]
-            blocks = _blocks(model, context, params.n_steps, members, block_steps)
             visible = context[len(context) - info.window :]
+            seeds = params.seeds or context_seeds(visible, params.n_members)
+            members = seeds[: ensemble_size(model, len(seeds))]
+            blocks = _blocks(model, context, params.n_steps, members, block_steps)
             probe = PROBE_HEADER in request.headers
             context_energy = None if probe else metrics.observe_context(visible)
         except BaseException:
@@ -174,6 +179,7 @@ def create_app(model: ForecastModel, fetched: FetchedModel, settings: ServeSetti
             "X-Model-Name": info.name,
             "X-Model-Version": info.version or "",
             "X-Members": str(len(members)),
+            "X-Seeds": ",".join(str(seed) for seed in members),
             "X-Steps": str(params.n_steps),
             "X-Block-Steps": str(block_steps),
         }
@@ -210,7 +216,7 @@ def _check_limits(params: ForecastParams, block_steps: int, limits: Limits) -> N
         message
         for broken, message in [
             (params.n_steps > limits.max_steps, f"n_steps above {limits.max_steps}"),
-            (len(params.seeds) > limits.max_members, f"more than {limits.max_members} seeds"),
+            (params.n_members > limits.max_members, f"more than {limits.max_members} members"),
             (block_steps > limits.max_block_steps, f"block_steps above {limits.max_block_steps}"),
         ]
         if broken

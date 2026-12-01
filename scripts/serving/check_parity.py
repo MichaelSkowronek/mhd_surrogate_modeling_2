@@ -69,7 +69,8 @@ def main() -> None:
     offline, truth = forecast(model, series, context_steps)
     log.info("requesting %d steps from %s", len(truth), args.url)
     context = np.asarray(series[:context_steps], dtype=np.float32)
-    (served,) = client.forecast(context, len(truth), block_steps=args.block_steps)
+    # Seed 0, the protocol's: without seeds the server derives them from the context.
+    (served,) = client.forecast(context, len(truth), seeds=[0], block_steps=args.block_steps).frames
 
     difference = relative_difference(served, offline, truth)
     print(f"{info.name} version {info.version} ({info.model_id}), {len(truth)} steps")
