@@ -129,8 +129,10 @@
 #   the real bulk flow declines through every record (~0.6 units per 1000
 #   frames); the first `window_steps` steps only, since later ones reach
 #   times since the records' start that no record shows. 837 = the
-#   validation forecast's length. The unit is the windows' median std over
-#   time (u_x: 0.36% of the bulk flow, u_y: 0.0055). The limits keep the
+#   validation forecast's length; the final scoring's pooled rollouts are
+#   scored over the same steps, their time spectra in 200-step Welch
+#   segments, which the window must hold. The unit is the windows' median
+#   std over time (u_x: 0.36% of the bulk flow, u_y: 0.0055). The limits keep the
 #   old band's: 1 unit is ~2.6x the largest real window's offset (u_x:
 #   0.34 in the 66 training windows, 0.30-0.38 for the validation ones; u_y
 #   <= 0.09), as the old 1 was ~3x a different realization's; 2 lets a

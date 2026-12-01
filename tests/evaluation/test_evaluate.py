@@ -14,7 +14,7 @@ from mhd_surrogate.evaluation.evaluate import (
     train_eval_datasets,
 )
 from mhd_surrogate.evaluation.metrics import CrpsAccumulator, selection_score, skill_horizon
-from mhd_surrogate.evaluation.pooled import PooledRollouts
+from mhd_surrogate.evaluation.pooled import RELATIVE, PooledRollouts
 from mhd_surrogate.evaluation.selection import selection_scores, start_ensembles
 from mhd_surrogate.evaluation.usable import UsableCheck
 from mhd_surrogate.models.baselines import Persistence
@@ -785,5 +785,15 @@ def test_the_first_starts_rollout_begins_as_the_forecast_from_the_contexts_end()
     result = run(model, series, check=check)
 
     first = result.rollouts.rollouts[0]
-    for key in ("energy_rel_error", "enstrophy_rel_error", "spectrum_x_lsd", "spectrum_y_lsd"):
-        assert first[key] == pytest.approx(result.scores[key], rel=1e-6)
+    for key in RELATIVE:
+        assert first[key] == pytest.approx(result.scores[key], rel=1e-6, nan_ok=True)
+    # The truth-relative drift band is the forecast's only: a later start's
+    # rollout would be judged against frames it doesn't cover.
+    assert "u_x_mean_offset" in result.scores and "u_x_mean_offset" not in first
+
+
+def test_the_pooled_rollouts_need_a_band_window_as_long_as_the_welch_segments():
+    series = make_series()
+
+    with pytest.raises(ValueError, match="10-step window is shorter than the time spectra's 12"):
+        run(Oracle(series), series, check=usable_check(series), nperseg=12)
