@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from omegaconf import OmegaConf
 
 from mhd_surrogate.data.climatology import Climatology, domain_mean_series
 from mhd_surrogate.evaluation.quantities import to_device
@@ -183,3 +184,41 @@ def test_the_device_reduction_matches_the_numpy_references():
     np.testing.assert_allclose(series["mean_velocity"], domain_mean_series(frames), atol=1e-6)
     with pytest.raises(ValueError, match="no frames added"):
         DeviceRolloutQuantities(DX, DY).series()
+
+
+def config(tmp_path, window_steps=10):
+    CLIMATOLOGY.save(tmp_path / "climatology.json")
+    evaluation = OmegaConf.create(
+        {
+            "rollouts": {"steps": 20},
+            "stability": {"block_steps": 5, "max_ratio": 3.0},
+            "drift_band": {
+                "climatology": str(tmp_path / "climatology.json"),
+                "window_steps": window_steps,
+                "max_offset": 1.5,
+                "max_std_ratio": 2.5,
+                "slow_from": 4,
+            },
+        }
+    )
+    data = OmegaConf.create({"train_datasets": ["a"], "test_dataset": "t"})
+    return evaluation, data
+
+
+def test_the_check_comes_from_the_config_with_its_climatology(tmp_path):
+    check = UsableCheck.from_config(*config(tmp_path))
+
+    assert check == UsableCheck(
+        CLIMATOLOGY,
+        steps=20,
+        block_steps=5,
+        max_ratio=3.0,
+        max_offset=1.5,
+        max_std_ratio=2.5,
+        slow_from=4,
+    )
+
+
+def test_a_climatology_of_another_window_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="10-step windows, the band 12: recompute it"):
+        UsableCheck.from_config(*config(tmp_path, window_steps=12))

@@ -291,13 +291,21 @@ def test_export_dir_gets_the_checkpoint_and_metrics(workspace):
 
     metrics = json.loads((workspace / "export" / "metrics.json").read_text())
     assert set(metrics) == {"val", "train.a"}
-    # A closed-form fit's stable fraction is whether its validation forecast is
-    # stable: whether no block strays over 2x the truth's (the peak ratios).
+    # Validation is rolled out from every multi-start start (frames 4, 24,
+    # ..., 184 for 20 leads every 20 frames), 40 steps each, a closed-form
+    # fit's usable fraction the share of them usable; the training dataset
+    # gets the skill only.
     val = metrics["val"]
-    stable = max(val["energy_peak_ratio"], val["enstrophy_peak_ratio"]) <= 2.0
-    assert val["stable_fraction"] == float(stable)
-    assert "stable_fraction" not in metrics["train.a"]
+    assert val["rollouts"] == 10 and val["rollout_steps"] == 40
+    assert val["usable_fraction"] == val["usable_rollout_fraction"]
+    assert val["usable_rollout_fraction"] == val["usable_rollouts"] / 10
+    assert "rollouts" not in metrics["train.a"] and "usable_fraction" not in metrics["train.a"]
     assert (workspace / "export" / "model" / "model.json").exists()
+    run, client = only_run(workspace)
+    (artifact,) = [a.path for a in client.list_artifacts(run.info.run_id, "rollouts")]
+    assert artifact == "rollouts/val.json"
+    history = client.get_metric_history(run.info.run_id, "val.rollout_crps_starts")
+    assert [m.value for m in history][:1] == [10.0]
 
 
 def test_a_non_scoring_run_exports_only_the_checkpoint_tagged_with_its_digest(workspace):

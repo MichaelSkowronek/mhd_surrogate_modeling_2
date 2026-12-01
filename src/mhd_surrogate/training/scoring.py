@@ -28,6 +28,7 @@ from mhd_surrogate.evaluation.evaluate import (
     train_eval_datasets,
 )
 from mhd_surrogate.evaluation.gate import member_group
+from mhd_surrogate.evaluation.usable import UsableCheck
 from mhd_surrogate.models.registry import load_model
 from mhd_surrogate.training.export import checkpoint_digest, write_metrics
 from mhd_surrogate.training.mlflow_utils import (
@@ -46,6 +47,8 @@ log = logging.getLogger(__name__)
 EVALUATION_CONFIG = ("data", "normalization", "evaluation", "jax", "checkpoint")
 # The run's artifact directory of each dataset's per-start skill curves.
 MULTISTART_ARTIFACTS = "multistart"
+# The run's artifact directory of the pooled rollouts' own scores.
+ROLLOUT_ARTIFACTS = "rollouts"
 
 
 def run_evaluation(cfg: DictConfig, log_file: Path | None) -> dict[str, dict[str, float]]:
@@ -103,19 +106,32 @@ def score_and_log(
 
     Validation is what decisions are made on; the training dataset(s) are
     scored the same way as a sanity check (can the model fit at all, and how
-    big is the train/val gap). Validation also gets the model's
-    `usable_fraction` or `stable_fraction` (`evaluate.candidate_fraction`),
-    left out if unknown, and, for an ensemble of more than one member, each member's own
-    scores (`val.member_<seed>`, `evaluation.gate.member_group`): the
-    absolute guardrails are checked member by member."""
+    big is the train/val gap), on the skill only. Validation also gets the
+    pooled rollouts of `evaluation.rollouts` (`evaluate.evaluate`'s
+    `check`, `evaluation.drift_band`'s), what the guardrails judge, the
+    model's `usable_fraction` or `stable_fraction`
+    (`evaluate.candidate_fraction`), left out if unknown, and, for an
+    ensemble of more than one member, each member's own scores of the
+    forecast from the context's end (`val.member_<seed>`,
+    `evaluation.gate.member_group`), reported."""
     targets = [(cfg.data.val_dataset, "val")] + [
         (name, f"train.{name}")
         for name in train_eval_datasets(
             list(cfg.evaluation.train_datasets), list(cfg.data.train_datasets)
         )
     ]
+    check = UsableCheck.from_config(cfg.evaluation, cfg.data)
     results = {
-        prefix: _score_one(model, root[name], name, prefix, scale, cfg, model_id)
+        prefix: _score_one(
+            model,
+            root[name],
+            name,
+            prefix,
+            scale,
+            cfg,
+            model_id,
+            check if prefix == "val" else None,
+        )
         for name, prefix in targets
     }
     scores = {prefix: result.scores for prefix, result in results.items()}
@@ -134,7 +150,14 @@ def score_and_log(
 
 
 def _score_one(
-    model, series, name: str, prefix: str, scale: np.ndarray, cfg: Any, model_id: str | None
+    model,
+    series,
+    name: str,
+    prefix: str,
+    scale: np.ndarray,
+    cfg: Any,
+    model_id: str | None,
+    check: UsableCheck | None = None,
 ) -> Evaluation:
     """Score `model` on one dataset under the forecast protocol and log the
     scalar scores as `<prefix>.*` metrics and the RMSE curve as `<prefix>.rmse`,
@@ -142,7 +165,11 @@ def _score_one(
     skill's averaged CRPS curve as `<prefix>.multistart_crps`, and its
     per-start curves as the run's artifact `multistart/<prefix>.json`
     (`evaluate.StartSkill.as_dict`), which paired comparisons of runs
-    resample (scripts/evaluation/compare_multistart.py)."""
+    resample (scripts/evaluation/compare_multistart.py). With a `check`,
+    also the pooled rollouts: every rollout's scores as the artifact
+    `rollouts/<prefix>.json` (`pooled.PooledRollouts.as_dict`) and their
+    CRPS to the end of the data as `<prefix>.rollout_crps`, with how many
+    starts each lead averages as `<prefix>.rollout_crps_starts`."""
     dx, dy = grid_spacing(series.shape[2], series.shape[3])
     start = time.perf_counter()
     result = evaluate(
@@ -161,6 +188,8 @@ def _score_one(
         n_members=cfg.evaluation.ensemble_size,
         member_batch=cfg.evaluation.member_batch,
         bootstrap=BlockBootstrap(**cfg.evaluation.multistart.bootstrap),
+        check=check,
+        rollout_members=cfg.evaluation.rollouts.members,
     )
     eval_seconds = time.perf_counter() - start
     log.info("evaluated on %s in %.1f s", name, eval_seconds)
@@ -185,6 +214,13 @@ def _score_one(
         f"{prefix}.multistart_crps", result.multistart.curve, start_step=1, model_id=model_id
     )
     mlflow.log_dict(result.multistart.as_dict(), f"{MULTISTART_ARTIFACTS}/{prefix}.json")
+    if result.rollouts is not None:
+        rollouts = result.rollouts
+        mlflow.log_dict(rollouts.as_dict(), f"{ROLLOUT_ARTIFACTS}/{prefix}.json")
+        for curve_name, curve in (("crps", rollouts.crps), ("crps_starts", rollouts.crps_starts)):
+            log_metric_series(
+                f"{prefix}.rollout_{curve_name}", curve, start_step=1, model_id=model_id
+            )
     if result.ensemble.size > 1:
         for name in ("spread", "ensemble_mean_rmse"):
             curve = getattr(result.ensemble, name)

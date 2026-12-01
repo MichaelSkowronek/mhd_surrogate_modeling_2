@@ -14,6 +14,7 @@ from mhd_surrogate.evaluation.evaluate import (
     train_eval_datasets,
 )
 from mhd_surrogate.evaluation.metrics import CrpsAccumulator, selection_score, skill_horizon
+from mhd_surrogate.evaluation.pooled import PooledRollouts
 from mhd_surrogate.evaluation.selection import selection_scores, start_ensembles
 from mhd_surrogate.evaluation.usable import UsableCheck
 from mhd_surrogate.models.baselines import Persistence
@@ -674,29 +675,115 @@ class Trained:
         self.fit_info = fit_info
 
 
-def scored(*stable_steps, n_steps=20):
-    """An evaluation over `n_steps` whose members are stable for `stable_steps`."""
-    return SimpleNamespace(
-        rmse=np.zeros(n_steps), members=[{"stable_steps": float(s)} for s in stable_steps]
-    )
+def pooled(*usable):
+    """Pooled rollouts, those of `usable` usable."""
+    rollouts = [{"stable_steps": 20.0, "in_band": 1.0, "usable": float(u)} for u in usable]
+    return PooledRollouts(20, [10], [[0]], rollouts, np.zeros(20), np.ones(20))
 
 
-def test_a_closed_form_models_fraction_is_its_forecasts_stability():
+def test_a_closed_form_models_fraction_is_the_share_of_its_pooled_rollouts_usable():
     model = Growing(make_series(), 1.0)
 
-    assert candidate_fraction(model, scored(20)) == ("stable_fraction", 1.0)
-    assert candidate_fraction(model, scored(15)) == ("stable_fraction", 0.0)
-    # A stochastic one's: the share of its members stable.
-    assert candidate_fraction(model, scored(20, 15, 20, 20)) == ("stable_fraction", 0.75)
+    assert candidate_fraction(model, SimpleNamespace(rollouts=pooled(1, 1))) == (
+        "usable_fraction",
+        1.0,
+    )
+    assert candidate_fraction(model, SimpleNamespace(rollouts=pooled(1, 0, 1, 1))) == (
+        "usable_fraction",
+        0.75,
+    )
+    # Not rolled out: unknown.
+    assert candidate_fraction(model, SimpleNamespace(rollouts=None)) is None
 
 
 def test_an_iterative_models_fraction_is_its_training_runs():
+    evaluation = SimpleNamespace(rollouts=pooled(0))
     usable = Trained({"usable_fraction": 0.6, "stable_fraction": 0.9})
-    assert candidate_fraction(usable, scored(20)) == ("usable_fraction", 0.6)
+    assert candidate_fraction(usable, evaluation) == ("usable_fraction", 0.6)
     # Trained before the rule judged rollouts: the stable fraction it has.
-    assert candidate_fraction(Trained({"stable_fraction": 0.7}), scored(20)) == (
+    assert candidate_fraction(Trained({"stable_fraction": 0.7}), evaluation) == (
         "stable_fraction",
         0.7,
     )
-    # From before either: unknown, not its own forecast's.
-    assert candidate_fraction(Trained({"best_epoch": 3.0}), scored(20)) is None
+    # From before either: unknown, not its own rollouts'.
+    assert candidate_fraction(Trained({"best_epoch": 3.0}), evaluation) is None
+
+
+def test_the_final_scoring_rolls_out_from_every_start_past_the_data():
+    series = make_series()
+    model = Offset(series, lambda lead, start: 0.01 + 0.0 * lead)
+
+    result = run(model, series, check=usable_check(series))
+
+    rollouts = result.rollouts
+    # From the multi-start skill's starts, one trajectory each for a
+    # deterministic model, 20 steps though the data ends 20, 15 and 10
+    # frames after them.
+    assert rollouts.starts == [10, 15, 20] and rollouts.seeds == [[0], [1000], [2000]]
+    assert [(r["start"], r["seed"]) for r in rollouts.rollouts] == [
+        (10, 0),
+        (15, 1000),
+        (20, 2000),
+    ]
+    assert result.scores["rollouts"] == 3 and result.scores["rollout_steps"] == 20
+    assert result.scores["stable_rollouts"] == result.scores["usable_rollouts"] == 3
+    assert result.scores["usable_rollout_fraction"] == 1.0
+    # The CRPS (here the absolute error, 0.01) as far as each start's truth
+    # reaches, averaged over the starts there.
+    np.testing.assert_allclose(rollouts.crps, np.full(20, 0.01), rtol=1e-4)
+    assert rollouts.crps_starts.tolist() == [3.0] * 10 + [2.0] * 5 + [1.0] * 5
+    record = json.loads(json.dumps(rollouts.as_dict()))
+    assert record["starts"] == [10, 15, 20] and len(record["rollouts"]) == 3
+    # The training datasets are scored without them.
+    assert run(model, series).rollouts is None
+    assert "rollouts" not in run(model, series).scores
+
+
+def test_the_pooled_checks_count_the_rollouts_and_take_their_medians():
+    series = make_series()
+    bounded, blowing_up = Oracle(series), Growing(series, 1.1)
+
+    result = run(ByStart(bounded, f15=blowing_up), series, check=usable_check(series))
+
+    steps = [r["stable_steps"] for r in result.rollouts.rollouts]
+    assert steps == [20, 5, 20]
+    assert result.scores["stable_rollouts"] == result.scores["usable_rollouts"] == 2
+    assert result.scores["usable_rollout_fraction"] == pytest.approx(2 / 3)
+    assert result.scores["rollout_stable_steps"] == 20
+    energy = [r["energy_rel_error"] for r in result.rollouts.rollouts]
+    assert result.scores["rollout_energy_rel_error"] == pytest.approx(np.median(energy))
+    assert energy[1] > max(energy[0], energy[2])
+
+
+def test_a_stochastic_model_rolls_out_its_first_members_at_every_start():
+    series = make_series()
+    model = NoisyOracle(series, noise=0.3)
+
+    result = run(model, series, n_members=4, check=usable_check(series), rollout_members=2)
+
+    # After the skill's members, members 0 and 1 of every start again, now
+    # for the rollouts' length: their first leads are the skill's.
+    assert model.seeds[-6:] == [0, 1, 1000, 1001, 2000, 2001]
+    assert result.rollouts.seeds == [[0, 1], [1000, 1001], [2000, 2001]]
+    assert result.scores["rollouts"] == 6
+    # Two members' CRPS, unbiased: a member's expected absolute error
+    # 0.3 sqrt(2 / pi) less half the pair's, 0.3 / sqrt(pi).
+    expected = 0.3 * (np.sqrt(2 / np.pi) - 1 / np.sqrt(np.pi))
+    assert result.rollouts.crps.mean() == pytest.approx(expected, rel=0.15)
+
+
+def test_the_first_starts_rollout_begins_as_the_forecast_from_the_contexts_end():
+    series = make_series()
+    # A band over the forecast's whole length: the rollout's relative scores
+    # are then the forecast's.
+    climatology = climatology_from_series(
+        {"series": domain_mean_series(series)}, ["u_x", "u_y"], 20, 5, 5
+    )
+    check = UsableCheck(climatology, steps=25, block_steps=5, slow_from=0)
+    model = Offset(series, lambda lead, start: 0.05 * lead)
+
+    result = run(model, series, check=check)
+
+    first = result.rollouts.rollouts[0]
+    for key in ("energy_rel_error", "enstrophy_rel_error", "spectrum_x_lsd", "spectrum_y_lsd"):
+        assert first[key] == pytest.approx(result.scores[key], rel=1e-6)

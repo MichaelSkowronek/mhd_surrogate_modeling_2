@@ -49,8 +49,10 @@ log = logging.getLogger(__name__)
 
 SERVING_JSON = "serving.json"
 MODEL_DIR = "model"
-# The validated horizon: how many steps the gate's rollout stayed stable for
-# (`serving/promotion.py` logs the gate's verdict as `gate.*` metrics).
+# The validated horizon: how many steps the gate's rollouts stayed stable
+# for, the median over the final scoring's pooled rollouts
+# (`training/gating.py`; `serving/promotion.py` logs the gate's verdict as
+# `gate.*` metrics).
 VALIDATED_STEPS_METRIC = "gate.rollout_stable_steps"
 COMMIT_TAG = "mlflow.source.git.commit"
 

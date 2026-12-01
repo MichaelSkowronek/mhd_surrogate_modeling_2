@@ -21,7 +21,6 @@ import numpy as np
 from omegaconf import DictConfig, OmegaConf
 
 import mlflow
-from mhd_surrogate.data.climatology import Climatology
 from mhd_surrogate.data.grid import grid_spacing
 from mhd_surrogate.evaluation.selection import selection_scores
 from mhd_surrogate.evaluation.usable import UsableCheck
@@ -169,23 +168,7 @@ class ValidationMonitor:
         self.monitor_batch = cfg.evaluation.monitor_batch
         self.threshold = cfg.evaluation.usable_threshold
         self.rollout_starts = list(cfg.evaluation.rollouts.monitor_starts)
-        band = cfg.evaluation.drift_band
-        climatology = Climatology.load(band.climatology)
-        climatology.check_source(cfg.data.train_datasets, cfg.data.test_dataset)
-        if climatology.window_steps != band.window_steps:
-            raise ValueError(
-                f"{band.climatology} has {climatology.window_steps}-step windows, the band "
-                f"{band.window_steps}: recompute it (dvc repro)"
-            )
-        self.check = UsableCheck(
-            climatology,
-            steps=cfg.evaluation.rollouts.steps,
-            block_steps=cfg.evaluation.stability.block_steps,
-            max_ratio=cfg.evaluation.stability.max_ratio,
-            max_offset=band.max_offset,
-            max_std_ratio=band.max_std_ratio,
-            slow_from=band.slow_from,
-        )
+        self.check = UsableCheck.from_config(cfg.evaluation, cfg.data)
 
     def __call__(self, model, index: int) -> dict[str, float]:
         if self.frames is None:

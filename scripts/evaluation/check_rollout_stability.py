@@ -1,19 +1,20 @@
-"""Roll a model out far past a dataset's length: does it stay bounded?
+"""Roll a model out far past a dataset's length and look at its blocks.
 
-The selection rule's stability check (`evaluation/stability.py`) only sees
-the scored forecast, 837 steps of the validation dataset. A surrogate is
-meant to be rolled out for as long as one likes, so this check rolls the
-model out for `--steps` steps from the dataset's context (as the forecast
-protocol does), one `--block-steps` block at a time, and prints each block's
-mean kinetic energy and enstrophy against the truth's: the ratio of the
-block mean to the truth's largest block mean over the scored steps, the
-same reference the selection rule uses, so the first blocks reproduce its
-`stable_steps`. A block over `--max-ratio` is marked; the summary gives the
-first one. A stochastic model is rolled out once per member (`--members`,
-seeds 0, 1, ...), and the selection rule needs at least
-`evaluation.gate.min_member_fraction` of them (0.8, 7 of 8) stable here and
-passing its other absolute guardrails too; the blocks are printed for a
-single member, a summary per member for several.
+A surrogate is meant to be rolled out for as long as one likes. The final
+scoring judges that on its pooled rollouts, 3000 steps from every
+multi-start start (`evaluation/pooled.py`; its scores give only each
+rollout's stable steps). This looks at one start, the dataset's context:
+it rolls the model out for `--steps` steps (as the forecast protocol
+does), one `--block-steps` block at a time, and prints each block's mean
+kinetic energy and enstrophy against the truth's: the ratio of the block
+mean to the truth's largest block mean over the scored steps, the same
+reference the selection rule uses, so the blocks show where a rollout
+blows up and how. A block over `--max-ratio` is marked; the summary gives
+the first one. A stochastic model is rolled out once per member
+(`--members`, seeds 0, 1, ...); the blocks are printed for a single
+member, a summary per member for several, with the share stable against
+the share of the pooled rollouts the gate needs usable
+(`evaluation.gate.min_scores.usable_rollout_fraction`).
 
 The model comes from MLflow (--model-id) or a checkpoint directory
 (--checkpoint). The dataset defaults to the validation one; the test
@@ -61,7 +62,7 @@ DEFAULT_TRACKING_URI = "sqlite:///mlruns.db"
 def parse_args() -> argparse.Namespace:
     evaluation = yaml.safe_load(DEFAULT_EVAL_CONFIG.read_text())
     stability = evaluation["stability"]
-    floor = evaluation["gate"]["min_member_fraction"]
+    floor = evaluation["gate"]["min_scores"]["usable_rollout_fraction"]
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--model-id", help="MLflow logged model id (m-...)")
@@ -102,7 +103,7 @@ def parse_args() -> argparse.Namespace:
     )
     add_log_level_arg(parser)
     args = parser.parse_args()
-    args.min_member_fraction = floor
+    args.usable_floor = floor
     return args
 
 
@@ -174,9 +175,9 @@ def main() -> None:
         print(
             f"{stable} of {len(rollouts)} members stable for all {args.steps} steps ({share:.0%},"
             f" median stable steps {member_median([r.stable_steps for r in rollouts]):g});"
-            f" the rule needs {args.min_member_fraction:.0%} of the members stable here and"
-            " passing its other absolute guardrails: "
-            + ("enough here" if share >= args.min_member_fraction else "too few already")
+            f" the gate needs {args.usable_floor:.0%} of the pooled rollouts from every start"
+            " stable and in the drift band: "
+            + ("enough here" if share >= args.usable_floor else "too few already from this one")
         )
         return
     print_blocks(rollouts[0], args.steps, args.block_steps, args.max_ratio)

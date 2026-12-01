@@ -107,8 +107,8 @@ conventions below; it shifts which tools are worth reaching for at all.
   start for every flow-matching model), so the forecast from the
   context's end only reports its skill, under the old names
   (`crps_skill_horizon`; during training from the multi-start skill's
-  first start, over its 237 leads), and the final scoring's stability
-  scores stay on it.
+  first start, over its 237 leads); the absolute and relative guardrails
+  are judged on rollouts from every start (below).
   The rule, not a list of frames, defines the starts, so the test dataset
   gets its own without being read before the final evaluation. A
   generative model is judged as an ensemble (8 members when scored, 4 at
@@ -116,41 +116,55 @@ conventions below; it shifts which tools are worth reaching for at all.
   with seeds of their own and a validation's never the scored ones,
   `protocol.start_seeds`: a seed shared by the starts replays one noise
   sequence from each, and members early stopping chose an epoch on would
-  flatter it if scored again): skill on the ensemble's CRPS; the absolute
-  guardrails below (stable over the validation forecast and the 3000-step
-  rollout, the domain-mean velocity in the truth's band) must all hold for
-  at least 80% of its members (7 of 8; a member failing any of them is a
-  broken forecast, served to whoever
-  asks for its seed); every other per-member score (stable steps and peak
-  ratio for ranking, the relative physics guardrails) is the median over
-  its members; and its usable fraction pools the rollouts of the
-  validations around its epoch. Mean
-  RMSE over all leads is not a selection metric: it rewards forecasts that
-  smooth toward the mean. The physics scores are
-  guardrails, not objectives: a candidate replaces the incumbent only if it
-  is stable over the whole validation forecast and over a 3000-step rollout
-  from the validation context (`scripts/evaluation/check_rollout_stability.py`,
-  no 100-step block over 2x the truth's energy or enstrophy), its stable
-  fraction is at least 0.8 (absolute; a closed-form fit's is 1 if it is
-  stable, being the same model on every refit; an iterative model trained
-  since the ranking judges rollouts reports the kept window's usable
-  fraction instead, which the gate reads once it moves to the final
-  scoring's pooled rollouts), its energy and
-  enstrophy errors are no more than 0.03 worse and its spectrum distances no
-  more than 0.05 worse (about the spread a different realization scores),
-  and its domain-mean velocity stays in the truth's band in both channels
-  (`u_x_mean_offset` and `u_y_mean_offset` <= 1, `u_x_mean_std_ratio` and
-  `u_y_mean_std_ratio` <= 2, in units of the truth's small variability
-  over time, deliberately strict on the field's scale; absolute limits,
-  since the incumbent Hankel DMD damps it and a relative limit would fail
-  a perfect model).
+  flatter it if scored again): skill on the ensemble's CRPS, and its
+  usable fraction pools the rollouts of the validations around its epoch.
+  Mean RMSE over all leads is not a selection metric: it rewards forecasts
+  that smooth toward the mean. The physics scores are guardrails, not
+  objectives, judged on the final scoring's pooled rollouts
+  (`evaluation/pooled.py`): every multi-start start rolled out for 3000
+  steps on the validation dataset, by its first two scoring seeds for a
+  generative model (62 rollouts) and once for a deterministic one (31),
+  each scored over its first 837 steps against the validation truth's
+  statistics over its scored frames, the same reference for every start
+  (after ~100 steps a forecast is in its own climate). One trajectory's
+  scores swing with its own events and draws (Hankel DMD's energy error
+  spans 0.206-0.264 over the starts, its forecast from the context's end
+  the worst), and many contexts with seeds of their own measure how often
+  a served forecast is broken. A candidate replaces the incumbent only if
+  at least 80% of its pooled rollouts are usable (absolute: a rollout that
+  blows up or drifts is a broken forecast, served to whoever asks for
+  that context and seed, whichever check it fails), its usable fraction
+  is at least 0.8 (absolute; an iterative model's that of the window
+  around its kept epoch, how likely a refit is to come out usable; a
+  closed-form fit's the share of its pooled rollouts, being the same
+  model on every refit), and the median over its pooled rollouts of the
+  energy and enstrophy errors is no more than 0.03 worse and of the
+  spectrum distances no more than 0.05 worse than the incumbent's (about
+  the spread a different realization scores). The domain-mean velocity's
+  band against the validation truth (`u_x_mean_offset`, ...) is reported
+  for the forecast from the context's end, not gated: it is the one
+  like-for-like comparison with the truth, and gating on it would judge a
+  model on one start. The gate has no skill floor while the canonical
+  model is closed-form (a retrain reproduces it); when an iterative model
+  becomes canonical its multi-start skill horizon gets one, its score less
+  the spread of its five final refits' seeds.
 - When a model becomes canonical, freeze its validation scores plus those
-  margins (and the absolute drift and stable-fraction limits) as the DVC `gate` stage's limits (`configs/evaluation/default.yaml`,
-  `gate.max_scores`, `gate.member_max_scores` and `gate.min_scores`). They change only with the next switch, never to match
-  a retrain: a retrain that fails the gate is a bad draw to investigate (or
-  answer with several seeds selected on validation), not a reason to loosen
-  the limits or to retry until it passes. The same pull request promotes and
-  pins the model (see "Serving and deployment").
+  margins (and the absolute fractions) as the DVC `gate` stage's limits
+  (`configs/evaluation/default.yaml`, `gate.max_scores` and
+  `gate.min_scores`, checked on `metrics.json` alone). They change only
+  with the next switch or when what a score measures changes (as with the
+  pooled rollouts, 2026-11-27: re-frozen from the same model's scores
+  under the new definition), never to match a retrain: a retrain that
+  fails the gate is a bad draw to investigate (or answer with several
+  seeds selected on validation), not a reason to loosen the limits or to
+  retry until it passes. The same pull request promotes and pins the
+  model (see "Serving and deployment").
+- The test evaluation applies the validation protocol unchanged: its
+  starts by the rule, the same pooled rollouts, stability judged against
+  the test truth's own scored frames, and the climatology and the scoring
+  units (the training std) from the DVC pipeline's training datasets, not
+  a refit's: they are references, not part of fitting. The test dataset's
+  length isn't documented and must not be read to plan it.
 - `scripts/analysis/*.py` scripts read `configs/analysis/split.yaml` (via
   `--config`) and analyze each configured dataset's full recorded length
   (`arr.shape[0]`): datasets are held out whole, so no region within a
@@ -295,8 +309,9 @@ conventions below; it shifts which tools are worth reaching for at all.
   from the device or from sampling in a batch. A member is the one served
   for its seed only when sampled alone (`evaluation.member_batch: 1`) on
   the device that serves it. So a canonical generative model's `evaluate`
-  and `gate` stages run on the serving device (the CPU for now);
-  otherwise the gate checks other forecasts than the ones served. The
+  stage, whose pooled rollouts the gate judges, runs on the serving device
+  (the CPU for now); otherwise the gate checks other forecasts than the
+  ones served. The
   validations during training batch their members
   (`evaluation.monitor_batch`): early stopping needs their scores, not the
   served members, so several starts' trajectories share a call where the

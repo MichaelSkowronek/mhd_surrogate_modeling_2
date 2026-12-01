@@ -91,7 +91,7 @@ src/mhd_surrogate/   importable package, split by pipeline stage
   analysis/          fields, summary, spectral
   training/          mlflow_utils, tracking, startup, export, mlflow_model, run, scoring, gating, trainer, tuning,
                      mlflow_codec, codec_run
-  evaluation/        protocol, metrics, quantities, stability, usable, selection, rollout, gate, diagnostics, ensemble, evaluate,
+  evaluation/        protocol, metrics, quantities, stability, usable, selection, rollout, gate, diagnostics, ensemble, pooled, evaluate,
                      bootstrap, reconstruction
   models/            base (interface), baselines, snapshots, dmd, hankel_dmd, neural, unet, registry,
                      codec (codec interface + registry), pod_codec, latent, latent_linear, flow, latent_flow
@@ -456,12 +456,16 @@ rank its validation sweep selected (see "Delay sweep"):
   scores itself at the end, and writes `models/<model>/metrics.json`,
   declared as DVC metrics and kept in git, so `dvc metrics diff` shows how a
   change moved the scores between commits. Its deps are the checkpoint, the
-  data, the evaluation code and the evaluation config.
-- **`gate`** checks that the stored checkpoint still meets the bar that made
-  it canonical (`scripts/evaluation/gate_checkpoint.py`), and fails
-  `dvc repro` if it doesn't. It writes its verdict to `models/<model>/gate.json`
-  (also DVC metrics, kept in git): the 3000-step rollout's stable steps and
-  peak ratios, and `passed`.
+  data, the climatology, the evaluation code and the evaluation config. It
+  rolls the model out from every multi-start start (the pooled rollouts,
+  see "Pooled rollouts").
+- **`gate`** checks that the stored checkpoint's scores still meet the bar
+  that made it canonical (`scripts/evaluation/gate_checkpoint.py`), and
+  fails `dvc repro` if they don't. It reads `metrics.json` alone -- the
+  rollouts it judges are `evaluate`'s -- and writes its verdict to
+  `models/<model>/gate.json` (also DVC metrics, kept in git): `passed` and
+  the horizon it validated (the pooled rollouts' length and median stable
+  steps, which the server caps forecasts at).
 - **`serve_parity`** checks the serving code against that checkpoint
   (`scripts/serving/serve_parity.py`, see "Serve parity" under Serving): the
   forecast the service serves must be the model's own. It writes
@@ -492,15 +496,12 @@ the same recipe had been stable throughout (see "Input noise"), and nothing
 in `train` or `evaluate` would have noticed -- whatever the retrain produced
 would have become the canonical model, `metrics.json` and all. The `gate`
 stage applies the selection rule's guardrails to the canonical model itself
-(`evaluation/gate.py`): it must be stable over the whole validation forecast
-and over a 3000-step rollout from the validation context (the same 100-step
-blocks and 2x threshold), and its energy and enstrophy errors and spectrum
-distances must stay within limits and its domain-mean velocity within the
-truth's band (`configs/evaluation/default.yaml`, `gate`). A generative
-model must pass the stability and drift checks with at least 80% of its
-members, each passing all of them (`gate.min_member_fraction`; its
-members' own scores are in `metrics.json`), and the others with its median
-member (see "How candidates are ranked"). When it fails, the command exits non-zero: `dvc repro` stops and
+(`evaluation/gate.py`), on the final scoring's pooled rollouts: at least
+80% of them usable (stable over 3000 steps, the same 100-step blocks and
+2x threshold, and in the climatological drift band), its usable fraction
+at least 0.8, and the medians of their energy and enstrophy errors and
+spectrum distances within limits (`configs/evaluation/default.yaml`,
+`gate`; see "Pooled rollouts"). When it fails, the command exits non-zero: `dvc repro` stops and
 the stage stays stale in `dvc status`, while `gate.json` and the printed
 failures say what went wrong. That alone doesn't keep the failed model out
 of a commit: DVC locks each stage as it finishes, so `train` and `evaluate`
@@ -513,7 +514,7 @@ lock records, and `gate.json` must say `passed`. So a commit is green only if
 the gate passed on exactly the committed model and scores. The limits are **frozen when a model becomes canonical**:
 its validation scores then plus the margins a replacement may be worse by
 (0.03 on the errors, 0.05 on the spectra), currently Hankel DMD's; the
-drift limits are absolute and the same for every model. They are
+fractions' limits are absolute and the same for every model. They are
 not the last `metrics.json`: limits that followed each retrain would let
 every retrain get a margin worse than the one before and the bar drift down.
 Replacing the canonical model stays a decision made on validation runs;
@@ -521,7 +522,8 @@ the gate only checks that a retrain of it still meets the bar that decision
 set. It checks, it doesn't fix: for a recipe that passes on some draws only,
 the remedy is several seeds selected on validation, not retrying until the
 gate is green. (Hankel DMD's fit is deterministic, so for it the gate guards
-against code changes; its rollout takes 20 s.)
+against code changes; its 31 rollouts take ~3 min of the `evaluate`
+stage, the gate itself a second.)
 
 **Deps are exactly what's imported.** Each stage's code deps are the modules
 its entry point imports, transitively -- not the whole package -- so editing
@@ -529,7 +531,7 @@ an unrelated module (`analysis/pod.py`, say) doesn't make either stale. A test
 (`tests/training/test_dvc_train_stage.py`) computes those import sets and
 fails if a module isn't covered, and that the `train` stage really leaves
 scoring to `evaluate`. Only the canonical model's modules are deps, not all
-of `models/`: `models/registry.py` maps each model name to an import path and
+of `models/` (and none of the gate's, which loads no model): `models/registry.py` maps each model name to an import path and
 imports a model's module only when it's built or loaded, so editing another
 model doesn't mark the stages stale (the test adds the trained model's module
 itself, from the `train` stage's `model=` override). A second test
@@ -663,6 +665,16 @@ read once, at the end:
    is picked. A generative finalist's seeds are training seeds; each
    refit's ensemble is scored as on validation. Nothing is changed or chosen
    after seeing it.
+
+The test evaluation applies the validation protocol unchanged, written
+down before it exists: its starts by the rule (every 20 frames from the
+context's end, as many as are followed by 237 frames of truth; "Skill
+from many starts"), the same pooled rollouts from them, stability judged
+against the test truth's own scored frames, and the climatology and the
+scoring units (the training std) from the DVC pipeline's training
+datasets, not a refit's: they are references the scores are read
+against, not part of fitting. The test dataset's length isn't documented
+here and isn't read to plan it.
 
 Reporting every finalist's test score side by side is the point of step 3;
 what would spoil the test set is going back to iterate after looking at it.
@@ -971,10 +983,70 @@ energy and enstrophy errors over the first 837 steps, as
 `val_monitor.rollout_*`. What it costs: two 3000-step rollouts per
 validation, in one call for flow matching: run 1's validation takes 14.2 s
 (8.8 s before), ~7 min of a 30-epoch fit, the U-Net's 63 s (37.5 s).
-Until the final scoring rolls models out too, it and the gate keep their
-checks: the context-end forecast's stability and drift band, the gate's
-own rollout and, for a closed-form model, the stable fraction; an
-iterative model trained since reports its kept window's `usable_fraction`.
+
+**Pooled rollouts** (2026-11-27). The final scoring and the gate judged a
+model by one start: the forecast from the context's end (its stability,
+its drift band against the truth, the relative physics scores, the
+median over a generative model's 8 members) and one 3000-step rollout
+from there per member. Now every multi-start start is rolled out for
+3000 steps on the validation dataset (`evaluation/pooled.py`): a
+generative model by its first two scoring seeds per start (members 0 and
+1, `evaluation.rollouts.members`; their first leads are two of the
+skill's members), a deterministic one once, 62 and 31 rollouts. Each is
+judged as early stopping judges its own (stable over all 3000 steps, in
+the climatological drift band over its first 837, usable if both) and
+scored over its first 837 steps against the validation truth's
+statistics over frames 80-916, the same reference for every start (after
+~100 steps a forecast is in its own climate). The checks pool them: the
+share usable (`usable_rollout_fraction`), and for every other score the
+median over the rollouts (`rollout_<name>`), the counts alongside
+(`rollouts`, `stable_rollouts`, `in_band_rollouts`, `usable_rollouts`).
+
+Why: one trajectory's scores swing with its own events and draws.
+Hankel DMD's energy error is 0.264 from frame 80, the worst of its 31
+starts (0.206-0.264, median 0.228), its enstrophy error 0.728 against a
+median of 0.685, so the limits frozen on it sat ~0.04 looser than its
+typical start, more than the 0.03 margin. A flow-matching model's members
+vary more than its starts, so one start's 8-member median carries
+noise of the margin's size. And many contexts with seeds of their own
+estimate how often a served forecast is broken, across the contexts and
+seeds serving faces, where 8 members from one context sample one context.
+At a per-rollout survival of 0.9 the share of 62 has a standard error of
+~0.04.
+
+| | from the context's end | pooled (median over 31) |
+|---|---|---|
+| energy error | 0.2635 | 0.2276 |
+| enstrophy error | 0.7276 | 0.6854 |
+| spectrum x distance | 2.623 | 2.691 |
+| spectrum y distance | 2.097 | 2.147 |
+
+(Hankel DMD; all 31 of its rollouts usable.) The gate's relative limits
+are re-frozen from the pooled medians plus the same margins, 0.258,
+0.715, 2.741 and 2.197 (were 0.294, 0.758, 2.673 and 2.147): the errors
+tighten by 0.036 and 0.043, the spectra loosen by 0.07 and 0.05, frame 80
+being Hankel DMD's best start for the spectra. The same model and margins
+under the scores' new definition, not a loosening to pass a retrain. The
+noise-0.03 flow-matching checkpoint has 60 of its 62 rollouts usable (all
+62 stable, 60 in the band; medians 0.049, 0.099, 0.79, 0.74). The other
+two kept flow-matching checkpoints would fail the gate's 80% on the same
+seeds (usable 52% and 65%, measured 2026-11-26, "Usable rollouts").
+
+Reported, not gated: the CRPS to the end of the data, from the rollouts
+(`val.rollout_crps`, averaged per lead over the starts whose truth
+reaches it, `val.rollout_crps_starts` of them: 31 up to lead 237, one
+from lead 818), each rollout's scores (the artifact `rollouts/val.json`)
+and their signed offset from the climatology's level
+(`<channel>_clim_signed_offset`, whether later starts' bulk flow sits off
+the way the records decline), and the domain-mean band against the truth
+of the forecast from the context's end (`u_x_mean_offset`, ...,
+`val.member_<seed>` for each member): the one like-for-like comparison
+with the truth, which gated would judge a model on one start. The gate
+reads `metrics.json` alone, so it no longer rolls out or loads the model
+(`check_rollout_stability.py` stays, to look at one rollout's blocks).
+What it costs: Hankel DMD's validation scoring takes 182 s on the GPU (19
+s before), the noise-0.03 model's 377 s (~107 s). The training dataset
+gets the skill only.
 
 One limit stays: all of this rests on one 917-frame validation
 trajectory. The starts use it better, not more: their events are its
@@ -983,55 +1055,51 @@ data and reset every comparison, so it stays out unless finalists turn
 out inseparable.
 
 A **generative** model is judged as an ensemble, by the same rule. Its
-skill horizon and tie-break are its ensemble's CRPS. The absolute
-guardrails -- stable over the validation forecast, stable over the
-3000-step rollout, the domain-mean velocity in the truth's band -- must
-all hold for at least 80% of its members, 7 of 8 when it is scored
-(`evaluation.gate.min_member_fraction`, the stable fraction's floor): a
-member that fails any of them is a broken forecast, served to whoever asks
-for its seed, so a member counts only if it passes all three (counted
-check by check, one member blowing up and another drifting would leave 6
-usable forecasts of 8). Were each member broken with probability q, a q = 0.05
-model would pass 94% of the time (requiring all 8 would fail it a third of
-the time), q = 0.2 50%, q = 0.375 14%; the median member, 5 of 8, would
-let that last one pass 65% of the time. Every other per-member score --
-stable steps and peak ratio for ranking, the relative guardrails (energy,
-enstrophy, spectra, a typical member against the incumbent) -- is the
-median over its members, so no single member, lucky or blown up, decides.
-Its usable fraction pools the rollouts of the validations around its
+skill horizon and tie-break are its ensemble's CRPS. Its pooled rollouts
+are two per start (62): a rollout that fails any absolute check is a
+broken forecast, served to whoever asks for that context and seed, so a
+rollout counts only if it passes them all (usable), and at least 80% of
+them must. Were each rollout broken with probability q, 62 would pass 99%
+of the time at q = 0.1, 53% at q = 0.2 and 4% at q = 0.3 (a deterministic
+model's 31: 97%, 57%, 14%). Its relative guardrails (energy, enstrophy,
+spectra, a typical rollout against the incumbent) are the median over the
+rollouts, and the reported scores of its forecast from the context's end
+the median over its members, so no single trajectory, lucky or blown up,
+decides. Its usable fraction pools the rollouts of the validations around its
 epoch, each validation's drawing new seeds (a usable sample is as much a
 lucky draw as a usable epoch): 10 rollouts, and 0.8 means 8 of them.
 During training each validation forecasts 4 members for the skill
 (`evaluation.monitor_members`, the same seeds at every validation, so
 epochs differ only by the network, and never the scored ones; why 4 and
 why seeds of their own, see "Skill from many starts"). A closed-form
-generative fit's stable fraction is the share of its members stable. The evaluation writes each
-member's own validation scores as `val.member_<seed>` (in MLflow and
-`metrics.json`), which the gate checks member by member.
+generative fit's usable fraction is the share of its pooled rollouts
+usable. The evaluation writes each member's own scores of the forecast
+from the context's end as `val.member_<seed>` (in MLflow and
+`metrics.json`), reported.
 
 The mean RMSE over all leads is deliberately not used:
 after a few dozen steps every forecast of this chaotic flow has decorrelated,
 and from there pointwise error favors whatever sits closest to the mean -- in
 the DMD rank sweep it ranks the smoothest, lowest-rank model first. The
 physics scores are **guardrails**, not objectives (optimizing one directly
-invites gaming it): a candidate replaces the incumbent only if it is stable
-over the whole validation forecast and over a 3000-step rollout from the
-validation context (`check_rollout_stability.py`: no 100-step block over 2x
-the truth's largest energy or enstrophy block mean; a stable validation
-forecast alone can be luck, see "Input noise"), its stable fraction is at
-least 0.8 (at least 4 of the 5 validations nearest its kept epoch stable,
-so a refit for that many epochs likely is too; were each epoch stable with
-probability p, a p = 0.9 recipe passes 92% of the time where a limit of 1
-would reject it 41% of the time by chance, and a p = 0.5 one 19%; a
-closed-form fit scores 1 if stable, being the same model on every refit),
-its energy and
-enstrophy errors are no more than 0.03 worse and its x/y spectrum distances
-no more than 0.05 worse. Those tolerances are about the spread a different
+invites gaming it), judged on the pooled rollouts (above): a candidate
+replaces the incumbent only if at least 80% of them are usable (stable
+over 3000 steps, no 100-step block over 2x the truth's largest energy or
+enstrophy block mean, and in the climatological drift band), its usable
+fraction is at least 0.8 (for an iterative model the window around its
+kept epoch, 8 of its 10 rollouts usable, so a refit for that many epochs
+likely is too; a closed-form fit's is the share of its pooled rollouts,
+being the same model on every refit), and the median over its pooled
+rollouts of the energy and enstrophy errors is no more than 0.03 worse
+and of the x/y spectrum distances no more than 0.05 worse than the
+incumbent's. Those tolerances are about the spread a different
 realization of the flow scores (energy <1%, enstrophy <3%, spectrum
 0.01-0.03, see "Forecast evaluation"), so a candidate isn't rejected for a
-difference that is noise. Finally, its domain-mean velocity stays in the
-truth's band, in each channel: `u_x_mean_offset` and `u_y_mean_offset` at
-most 1, `u_x_mean_std_ratio` and `u_y_mean_std_ratio` at most 2. Those
+difference that is noise. The domain-mean velocity's band is the
+climatological one ("Usable rollouts"), its limits the old truth band's
+numbers: `u_x_mean_offset` and `u_y_mean_offset` at most 1,
+`u_x_mean_std_ratio` and `u_y_mean_std_ratio` at most 2, which the
+forecast from the context's end still reports against the truth. Those
 limits are absolute, not relative to the incumbent: a limit relative to an
 incumbent that damps the domain mean (Hankel DMD: 0.19 and 0.17 on `u_x`,
 0.07 and 0.41 on `u_y`) would fail a model with the truth's own
@@ -2207,17 +2275,19 @@ neither achievable nor the only thing worth measuring.
   a score (it needs mode matching between prediction and truth and an
   eigendecomposition per frequency), so it stays a plotting diagnostic.
 
-**Long rollouts** (`scripts/evaluation/check_rollout_stability.py`). The
-stability score sees only the scored forecast, 837 steps of the validation
-dataset, but a surrogate is meant to be rolled out for as long as one likes.
-The check rolls a model out for `--steps` steps (1500 by default) from the
-dataset's context, one block at a time (only one block in memory), and
-prints each block's mean energy and enstrophy and their ratio to the
-truth's largest block mean -- the selection rule's reference, so its first
-blocks reproduce `stable_steps`. A stochastic model is rolled out once per
-member (`--members`, the evaluation's 8 by default), a summary line per
-member; at least 80% of them (7 of 8) must stay stable, and pass the other
-absolute guardrails as well:
+**Long rollouts** (`scripts/evaluation/check_rollout_stability.py`). A
+surrogate is meant to be rolled out for as long as one likes; the scoring
+judges that on its pooled 3000-step rollouts from every start ("Pooled
+rollouts"), whose scores give each rollout's stable steps but not where
+or how it left the truth's range. This script looks at one start, the
+dataset's context: it rolls a model out for `--steps` steps (1500 by
+default), one block at a time (only one block in memory), and prints each
+block's mean energy and enstrophy and their ratio to the truth's largest
+block mean -- the selection rule's reference, so its first blocks
+reproduce `stable_steps`. A stochastic model is rolled out once per member
+(`--members`, the evaluation's 8 by default), a summary line per member,
+with the share stable against the 80% of the pooled rollouts the gate
+needs usable:
 
 ```bash
 uv run scripts/evaluation/check_rollout_stability.py --checkpoint models/hankel_dmd/model
@@ -2410,7 +2480,11 @@ The two baselines bracket what a real model has to do:
 "Experiment tracking (MLflow)"), `fit_seconds`, `n_parameters`, every scalar
 score as a `val.*` metric (and `train.<dataset>.*`, below), and the RMSE
 curve as the `val.rmse` history with step = lead time (one batched request
-rather than 837). Scores that are undefined for a model (the oscillation period of a
+rather than 837); on validation also the pooled rollouts' scores
+(`val.rollouts`, `val.usable_rollout_fraction`, the `val.rollout_*`
+medians; since 2026-11-27), their CRPS to the end of the data as the
+`val.rollout_crps` history (with `val.rollout_crps_starts`) and every
+rollout's own scores as the artifact `rollouts/val.json`. Scores that are undefined for a model (the oscillation period of a
 forecast with no oscillation) are left out and named in the log. Each scored
 dataset also gets two timings: `<prefix>.eval_seconds`, the whole evaluation
 (reading the targets, forecasting, scoring), and
@@ -3767,8 +3841,9 @@ client = ForecastClient("http://localhost:8000")
   at most 80 (the protocol's context length), finite. A refusal says why
   (400, 413, 415, 422). `.npy` records holding pickles are refused both ways.
 - **The gate sets the horizon.** `max_steps` is the number of steps the
-  model's gate validated a rollout stable for (`gate.rollout_stable_steps`,
-  which promotion logs on the model; 3000 for Hankel DMD): the service
+  model's gate validated its rollouts stable for, the median over the
+  pooled rollouts (`gate.rollout_stable_steps`, which promotion logs on the
+  model; 3000 for Hankel DMD): the service
   doesn't forecast further than the model was shown to stay bounded.
   `MHD_SERVE_MAX_STEPS` overrides it, and is required for a model that was
   never gated.

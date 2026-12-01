@@ -155,6 +155,7 @@ stages:
       - models/hankel_dmd/model
       - data/processed/re16k_t400.zarr
       - data/processed/normalization_stats.json
+      - data/processed/climatology.json
       - configs/analysis/grid.yaml
       - scripts/evaluation/evaluate_checkpoint.py
       - src/mhd_surrogate/__init__.py
@@ -184,9 +185,11 @@ stages:
       - src/mhd_surrogate/utils/jax_cache.py
       - src/mhd_surrogate/utils/jax_determinism.py
       - src/mhd_surrogate/utils/hydra_resolvers.py
-    # The keys that change the scores. ensemble_size and member_batch are
-    # left out while the canonical model is deterministic (they can't change
-    # its scores), chunk sizes because they're performance knobs.
+    # The keys that change the scores: the pooled rollouts' length and drift
+    # band (with the climatology file above) too. ensemble_size,
+    # member_batch and rollouts.members are left out while the canonical
+    # model is deterministic (they can't change its scores: it rolls out
+    # once per start), chunk sizes because they're performance knobs.
     params:
       - configs/data/re16k.yaml:
           - zarr_store
@@ -200,69 +203,41 @@ stages:
           - report_leads
           - multistart
           - stability
+          - rollouts.steps
+          - drift_band
           - train_datasets
     metrics:
       - models/hankel_dmd/metrics.json:
           cache: false
 
   # The canonical model's gate (src/mhd_surrogate/evaluation/gate.py): fails
-  # `dvc repro` unless the stored checkpoint is stable over the whole
-  # validation forecast and a 3000-step rollout, and its validation scores
-  # stay within limits frozen when it became canonical
-  # (configs/evaluation/default.yaml, `gate`). A retrain is a new draw of
-  # its recipe; this keeps one that came out worse from becoming the
-  # canonical model unnoticed: the stage stays stale and dvc.lock has
-  # nothing fresh to commit.
+  # `dvc repro` unless the stored checkpoint's validation scores, as the
+  # `evaluate` stage wrote them, stay within limits frozen when it became
+  # canonical (configs/evaluation/default.yaml, `gate`): enough of its
+  # pooled rollouts usable and their relative physics scores within the
+  # canonical's plus margins. A retrain is a new draw of its recipe; this
+  # keeps one that came out worse from becoming the canonical model
+  # unnoticed: the stage stays stale and dvc.lock has nothing fresh to
+  # commit. It reads metrics.json alone (`evaluate` rolled the model out),
+  # so neither the checkpoint nor the data is a dep.
   gate:
     cmd: >-
-      uv run scripts/evaluation/gate_checkpoint.py checkpoint=models/hankel_dmd/model
-      export.dir=models/hankel_dmd jax.deterministic_ops=true
-    # Code deps: what gate_checkpoint.py imports, transitively, plus the
-    # gated model's modules (checked by tests/training/test_dvc_train_stage.py).
+      uv run scripts/evaluation/gate_checkpoint.py export.dir=models/hankel_dmd
+    # Code deps: what gate_checkpoint.py imports, transitively (checked by
+    # tests/training/test_dvc_train_stage.py).
     deps:
-      - models/hankel_dmd/model
       - models/hankel_dmd/metrics.json
-      - data/processed/re16k_t400.zarr
-      - configs/analysis/grid.yaml
       - scripts/evaluation/gate_checkpoint.py
       - src/mhd_surrogate/__init__.py
-      - src/mhd_surrogate/models/__init__.py
-      - src/mhd_surrogate/models/base.py
-      - src/mhd_surrogate/models/registry.py
-      - src/mhd_surrogate/models/snapshots.py
-      - src/mhd_surrogate/models/dmd.py
-      - src/mhd_surrogate/models/hankel_dmd.py
       - src/mhd_surrogate/evaluation/__init__.py
       - src/mhd_surrogate/evaluation/gate.py
-      - src/mhd_surrogate/evaluation/metrics.py
-      - src/mhd_surrogate/evaluation/protocol.py
-      - src/mhd_surrogate/evaluation/quantities.py
-      - src/mhd_surrogate/evaluation/rollout.py
-      - src/mhd_surrogate/evaluation/stability.py
       - src/mhd_surrogate/training/__init__.py
       - src/mhd_surrogate/training/export.py
       - src/mhd_surrogate/training/gating.py
-      - src/mhd_surrogate/training/startup.py
-      - src/mhd_surrogate/data/__init__.py
-      - src/mhd_surrogate/data/grid.py
-      - src/mhd_surrogate/data/normalization.py
-      - src/mhd_surrogate/data/versioning.py
-      - src/mhd_surrogate/analysis/__init__.py
-      - src/mhd_surrogate/analysis/fields.py
       - src/mhd_surrogate/utils/__init__.py
-      - src/mhd_surrogate/utils/parallel.py
-      - src/mhd_surrogate/utils/jax_cache.py
-      - src/mhd_surrogate/utils/jax_determinism.py
       - src/mhd_surrogate/utils/hydra_resolvers.py
     params:
-      - configs/data/re16k.yaml:
-          - zarr_store
-          - val_dataset
-          - context_steps
-      # ensemble_size is left out while the canonical model is
-      # deterministic, as for `evaluate`.
       - configs/evaluation/default.yaml:
-          - stability
           - gate
     metrics:
       - models/hankel_dmd/gate.json:
