@@ -3,14 +3,14 @@
 A surrogate is meant to be rolled out for as long as one likes, longer than
 a forecast that fits in memory (an 837-step one is ~1 GB), so a long
 forecast is streamed a block at a time (`rollout_blocks`): for the rollout
-checks here, and for a served forecast. The selection rule's stability check
-(`stability.py`) only sees the scored forecast, 837 steps of the validation
-dataset; `rollout_stability` rolls a model out for any number of steps from
-a dataset's context and rates each block against the truth with the same
-blocks and threshold (a stochastic model one member at a time: the rule
-takes the median over them, like every per-member score). Used by the
-canonical model's gate (`gate.py`) and
-`scripts/evaluation/check_rollout_stability.py`; kept out of
+check here, and for a served forecast. `rollout_stability` rolls a model
+out for any number of steps from a dataset's context and rates each block
+against the truth with the selection rule's blocks and threshold (a
+stochastic model one member at a time), for a look at where and how a
+rollout blows up (`scripts/evaluation/check_rollout_stability.py`); the
+rule's own rollouts, during training and in the final scoring, are
+streamed from many starts at once (`protocol.StartBlocks`,
+`selection.monitor_rollouts`, `pooled.pooled_rollouts`). Kept out of
 `stability.py`, which early stopping imports, so the DVC `train` stage
 doesn't depend on it.
 

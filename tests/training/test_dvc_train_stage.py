@@ -70,12 +70,13 @@ def trained_model_module(cmd: str) -> str:
     return MODELS[config["name"]].partition(":")[0]
 
 
-def import_closure(entry_point: Path) -> set[Path]:
+def import_closure(entry_point: Path, model: bool = True) -> set[Path]:
     """The files of every module of this package `entry_point` imports,
-    transitively, plus the trained model's."""
+    transitively, plus (with `model`) the trained model's."""
     files: set[Path] = set()
     todo = list(imported_modules(entry_point))
-    todo.append(trained_model_module(train_stage()["cmd"]))
+    if model:
+        todo.append(trained_model_module(train_stage()["cmd"]))
     seen: set[str] = set()
     while todo:
         module = todo.pop()
@@ -97,15 +98,21 @@ def train_import_closure() -> set[Path]:
 
 
 @pytest.mark.parametrize(
-    "name, entry_point",
-    [("train", TRAIN), ("evaluate", EVALUATE), ("gate", GATE), ("serve_parity", SERVE_PARITY)],
+    "name, entry_point, model",
+    [
+        ("train", TRAIN, True),
+        ("evaluate", EVALUATE, True),
+        # The gate reads the scores alone: no model is loaded.
+        ("gate", GATE, False),
+        ("serve_parity", SERVE_PARITY, True),
+    ],
 )
-def test_stage_deps_cover_everything_its_entry_point_imports(name, entry_point):
+def test_stage_deps_cover_everything_its_entry_point_imports(name, entry_point, model):
     deps = [ROOT / dep for dep in stage(name)["deps"]]
 
     assert entry_point in deps
     missing = sorted(
-        str(p.relative_to(ROOT)) for p in import_closure(entry_point) if not covered(p, deps)
+        str(p.relative_to(ROOT)) for p in import_closure(entry_point, model) if not covered(p, deps)
     )
     assert not missing, f"add to the {name} stage's deps in dvc.yaml: {missing}"
 
@@ -129,18 +136,22 @@ def test_the_train_stage_leaves_scoring_to_the_evaluate_stage():
 
 
 def test_the_model_stages_use_deterministic_kernels():
-    for name in ("train", "evaluate", "gate"):
+    for name in ("train", "evaluate"):
         assert "jax.deterministic_ops=true" in stage(name)["cmd"].split()
 
 
-def test_the_gate_checks_what_train_stored_against_what_evaluate_scored():
-    train, evaluate, gate = stage("train"), stage("evaluate"), stage("gate")
-    (checkpoint,) = train["outs"]
+def test_the_gate_checks_what_evaluate_scored_and_nothing_else():
+    """The gate judges the evaluate stage's scores of the stored checkpoint
+    (its pooled rollouts among them): metrics.json is its one data dep, so
+    it neither loads the model nor reads the data, and its imports reach no
+    model and no JAX code."""
+    evaluate, gate = stage("evaluate"), stage("gate")
     ((metrics, _),) = (item for entry in evaluate["metrics"] for item in entry.items())
+    closure = import_closure(GATE, model=False)
 
-    assert checkpoint in gate["deps"] and metrics in gate["deps"]
-    assert f"checkpoint={checkpoint}" in gate["cmd"].split()
+    assert [dep for dep in gate["deps"] if not dep.startswith(("src/", "scripts/"))] == [metrics]
     assert f"export.dir={Path(metrics).parent}" in gate["cmd"].split()
+    assert not [p for p in closure if p.parent.name == "models" or "protocol" in p.name]
 
 
 def test_closure_finds_transitive_imports():

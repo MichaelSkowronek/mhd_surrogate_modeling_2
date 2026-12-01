@@ -75,6 +75,31 @@ class UsableCheck:
         if self.slow_from < 0:
             raise ValueError(f"slow_from must be >= 0, got {self.slow_from}")
 
+    @classmethod
+    def from_config(cls, evaluation, data) -> UsableCheck:
+        """The check the `evaluation` config (its `rollouts`, `stability` and
+        `drift_band`) asks for, with the climatology its `drift_band` names,
+        refused unless it was computed from exactly `data`'s training
+        datasets, with the band's window (a stale one: `dvc repro`). Early
+        stopping and the final scoring judge rollouts by the same one."""
+        band = evaluation.drift_band
+        climatology = Climatology.load(band.climatology)
+        climatology.check_source(data.train_datasets, data.test_dataset)
+        if climatology.window_steps != band.window_steps:
+            raise ValueError(
+                f"{band.climatology} has {climatology.window_steps}-step windows, the band "
+                f"{band.window_steps}: recompute it (dvc repro)"
+            )
+        return cls(
+            climatology,
+            steps=evaluation.rollouts.steps,
+            block_steps=evaluation.stability.block_steps,
+            max_ratio=evaluation.stability.max_ratio,
+            max_offset=band.max_offset,
+            max_std_ratio=band.max_std_ratio,
+            slow_from=band.slow_from,
+        )
+
 
 @partial(jax.jit, static_argnames=("dx", "dy"))
 def _reduced(frames: jax.Array, dx: float, dy: float) -> tuple[jax.Array, ...]:

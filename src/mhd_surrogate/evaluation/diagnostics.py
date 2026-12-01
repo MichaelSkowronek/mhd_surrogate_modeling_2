@@ -271,6 +271,18 @@ def compare_diagnostics(
 def compare_summaries(pred: dict, true: dict, nperseg: int = NPERSEG) -> dict[str, float]:
     """`compare_diagnostics` of two `series_summary` results, for a caller
     that also needs the summaries themselves."""
+    return {
+        **field_scores(pred, true),
+        **temporal_scores(pred["mean_velocity"], true["mean_velocity"], nperseg),
+    }
+
+
+def field_scores(pred: dict, true: dict) -> dict[str, float]:
+    """The scores of `compare_diagnostics` that compare the fields' own
+    statistics, of two `series_summary` results of any length: the energy
+    and enstrophy errors, the divergence ratio and the spectrum distances
+    (not the `temporal_scores` of the domain-mean series, whose Welch
+    segments need `nperseg` steps)."""
 
     def rel_error(key: str) -> float:
         return float(abs(pred[key].mean() - true[key].mean()) / true[key].mean())
@@ -281,5 +293,4 @@ def compare_summaries(pred: dict, true: dict, nperseg: int = NPERSEG) -> dict[st
         "divergence_ratio": float(pred["rms_divergence"].mean() / true["rms_divergence"].mean()),
         "spectrum_x_lsd": log_spectral_distance(pred["spectrum_x"], true["spectrum_x"]),
         "spectrum_y_lsd": log_spectral_distance(pred["spectrum_y"], true["spectrum_y"]),
-        **temporal_scores(pred["mean_velocity"], true["mean_velocity"], nperseg),
     }

@@ -16,6 +16,7 @@ from mhd_surrogate.evaluation.diagnostics import (
 )
 from mhd_surrogate.evaluation.ensemble import DeviceEnsembleAccumulator, EnsembleScores
 from mhd_surrogate.evaluation.metrics import DeviceRmse, member_median, skill_horizon
+from mhd_surrogate.evaluation.pooled import PooledRollouts, pooled_rollouts
 from mhd_surrogate.evaluation.protocol import (
     EnsembleBlock,
     ForecastModel,
@@ -28,6 +29,7 @@ from mhd_surrogate.evaluation.protocol import (
 from mhd_surrogate.evaluation.quantities import to_device
 from mhd_surrogate.evaluation.selection import start_ensembles
 from mhd_surrogate.evaluation.stability import QUANTITIES, stability_scores
+from mhd_surrogate.evaluation.usable import UsableCheck
 
 
 def candidate_fraction(model: ForecastModel, evaluation: Evaluation) -> tuple[str, float] | None:
@@ -37,21 +39,18 @@ def candidate_fraction(model: ForecastModel, evaluation: Evaluation) -> tuple[st
     run's, around the epoch it kept (its `fit_info`, from
     `evaluation.selection.RunSelection`): its `usable_fraction`, or the
     `stable_fraction` of a checkpoint trained before the rule judged
-    rollouts; None if it has neither, which fails the check. A closed-form
-    fit is the same model on every refit, so its forecast decides: the
-    share of its members stable over the validation forecast, its
-    `stable_fraction` (1 or 0 for a deterministic model), until the final
-    scoring rolls it out too."""
+    rollouts. A closed-form fit is the same model on every refit, so its
+    pooled rollouts decide: the share of them usable, its
+    `usable_fraction`. None if there is neither, which fails the check."""
     if getattr(model, "iterative", False):
         info = getattr(model, "fit_info", {})
         for name in ("usable_fraction", "stable_fraction"):
             if info.get(name) is not None:
                 return name, float(info[name])
         return None
-    n_steps = len(evaluation.rmse)
-    return "stable_fraction", float(
-        np.mean([s["stable_steps"] >= n_steps for s in evaluation.members])
-    )
+    if evaluation.rollouts is None:
+        return None
+    return "usable_fraction", evaluation.rollouts.usable_fraction
 
 
 def train_eval_datasets(requested: list[str], train_datasets: list[str]) -> list[str]:
@@ -145,7 +144,8 @@ class Evaluation:
     per-step error curve (the median over the members), index 0 = lead time
     1, `members` each member's own scores (by seed) and `ensemble` the
     ensemble's per-step curves (CRPS, spread), all of the forecast from the
-    context's end; `multistart` is the multi-start skill's per-start curves.
+    context's end; `multistart` is the multi-start skill's per-start curves
+    and `rollouts` the pooled rollouts (None if not rolled out).
     `predict_seconds` is the wall time of one member's forecast alone (no
     data reading or scoring); it's kept out of `scores`, which must be
     reproducible."""
@@ -156,6 +156,7 @@ class Evaluation:
     ensemble: EnsembleScores
     multistart: StartSkill
     predict_seconds: float
+    rollouts: PooledRollouts | None = None
 
     @property
     def seconds_per_frame(self) -> float:
@@ -180,6 +181,8 @@ def evaluate(
     n_members: int = 1,
     member_batch: int = 1,
     bootstrap: BlockBootstrap | None = None,
+    check: UsableCheck | None = None,
+    rollout_members: int = 2,
     chunk_t: int = DEFAULT_CHUNK_T,
     nperseg: int = NPERSEG,
 ) -> Evaluation:
@@ -202,6 +205,14 @@ def evaluate(
     averaged over the starts, capped at `leads`, with its `bootstrap`
     interval over the starts (`bootstrap.BlockBootstrap`, its defaults if
     None), and the per-start curves (`Evaluation.multistart`).
+
+    With a `check`, every one of those starts is also rolled out for
+    `check.steps` steps by its first `rollout_members` members' seeds (one
+    trajectory for a deterministic model; `pooled.pooled_rollouts`), what
+    the absolute guardrails and the relative physics scores are judged on:
+    their counts, `usable_rollout_fraction` and `rollout_<name>` medians
+    (`pooled.PooledRollouts.scores`), and the rollouts themselves
+    (`Evaluation.rollouts`).
 
     A stochastic model forecasts an ensemble of `n_members` (a deterministic
     model has one member, whatever `n_members`) from the context's end, seeds
@@ -294,6 +305,23 @@ def evaluate(
         },
     )
     scores.update(multistart.scores(skill_threshold, report_leads, bootstrap or BlockBootstrap()))
+    rollouts = None
+    if check is not None:
+        rollouts = pooled_rollouts(
+            model,
+            frames,
+            context_steps,
+            starts,
+            [own[:rollout_members] for own in seeds],
+            check,
+            true,
+            scale,
+            dx,
+            dy,
+            member_batch,
+            chunk_t,
+        )
+        scores.update(rollouts.scores())
     return Evaluation(
         scores=scores,
         rmse=member_median(rmse_curves),
@@ -301,6 +329,7 @@ def evaluate(
         ensemble=ensemble,
         multistart=multistart,
         predict_seconds=stream.first_member_seconds,
+        rollouts=rollouts,
     )
 
 
