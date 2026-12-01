@@ -127,9 +127,9 @@ def start_seeds(n_starts: int, n_members: int, monitor: bool = False) -> list[li
     """The seeds of `n_members` members at each of `n_starts` starts, in
     `skill_starts`' order: member m of start k draws `SEEDS_PER_START * k +
     m` when scored, so start 0, the end of the context, has seeds 0, 1, ...
-    (the ones served by default, checked by the gate), and `SEEDS_PER_START
-    * k + MONITOR_SEEDS + m` at a validation during training (`monitor`),
-    the same at every validation.
+    (the members its forecast was always scored with), and
+    `SEEDS_PER_START * k + MONITOR_SEEDS + m` at a validation during
+    training (`monitor`), the same at every validation.
 
     Each start its own: a stochastic model draws a step's noise from the
     seed and the step's index, so a seed shared by the starts would replay

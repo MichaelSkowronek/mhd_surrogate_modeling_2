@@ -4,10 +4,11 @@ Waits for `/healthz`, reads `/v1/model` (and checks it against `--expect-*`
 if given: `--expect-model-uri` is what the deployment fetched,
 `$MHD_MODEL_URI`, whose name and version, if it names one, must be served),
 then forecasts `--steps` steps (at most the service's limit) of
-`--members` seeds from a random context of the served model's shape, and
-checks every member's frames arrived, shaped as the model's frames and
-finite. Exits 1 on the first problem. Then, with `--set-alias`, it points
-that alias of the served registered model at the version it checked: the
+`--members` members from a random context of the served model's shape,
+with the seeds the server derives from it, and checks every member's
+frames and seed arrived, the frames shaped as the model's and finite.
+Exits 1 on the first problem. Then, with `--set-alias`, it points that
+alias of the served registered model at the version it checked: the
 deployment runs it after every sync (an Argo CD PostSync hook,
 deploy/k8s/smoke-check/) and moves `champion` that way, so the alias
 always names the version verified in service. CI's deploy-smoke job runs
@@ -103,15 +104,22 @@ def main() -> None:
 
     steps = min(args.steps, info.limits.max_steps)
     context = np.random.default_rng(0).normal(size=(info.window, *info.frame_shape))
-    seeds = list(range(min(args.members, info.limits.max_members)))
+    asked = min(args.members, info.limits.max_members)
     # A probe: its random context stays out of the service's drift metrics.
-    forecast = client.forecast(context.astype(np.float32), steps, seeds=seeds, probe=True)
-    members = len(seeds) if info.stochastic else 1
-    if forecast.shape != (members, steps, *info.frame_shape):
-        sys.exit(f"the forecast has shape {forecast.shape}")
-    if not np.isfinite(forecast).all():
+    # No seeds: the server derives them from the context, as for any client
+    # that doesn't choose its own.
+    forecast = client.forecast(context.astype(np.float32), steps, members=asked, probe=True)
+    members = asked if info.stochastic else 1
+    if forecast.frames.shape != (members, steps, *info.frame_shape):
+        sys.exit(f"the forecast has shape {forecast.frames.shape}")
+    if len(forecast.seeds) != members:
+        sys.exit(f"the forecast reports {len(forecast.seeds)} seeds for {members} members")
+    if not np.isfinite(forecast.frames).all():
         sys.exit("the forecast isn't finite")
-    print(f"forecast {members} member(s) x {steps} steps of {info.frame_shape}: ok")
+    print(
+        f"forecast {members} member(s) x {steps} steps of {info.frame_shape} "
+        f"(seeds {forecast.seeds}): ok"
+    )
 
     if args.set_alias:
         if info.version is None or args.tracking_uri is None:

@@ -89,7 +89,9 @@ def served_forecast(
     """`model`'s forecast of `n_steps` from `context` as the service serves
     it: through the app (in process; FastAPI's TestClient is its ASGI
     transport), with the deployment's settings but the step limit, streamed
-    and read back by the client. One member (seed 0)."""
+    and read back by the client. One member, seed 0, the protocol's
+    (`forecast`), asked for explicitly: a request without seeds gets seeds
+    derived from its context."""
     fetched = FetchedModel(
         model_uri="in-process",
         name=model.name,
@@ -103,7 +105,7 @@ def served_forecast(
     )
     settings = ServeSettings(model_dir=".", max_context_frames=max(len(context), 1))
     with TestClient(create_app(model, fetched, settings)) as http:
-        (served,) = ForecastClient(http=http).forecast(context, n_steps)
+        (served,) = ForecastClient(http=http).forecast(context, n_steps, seeds=[0]).frames
     return served
 
 

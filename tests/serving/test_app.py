@@ -10,7 +10,7 @@ from mhd_surrogate.serving import app as app_module
 from mhd_surrogate.serving.app import app_from_env, create_app
 from mhd_surrogate.serving.fetch import FetchedModel, fetch
 from mhd_surrogate.serving.metrics import Reference
-from mhd_surrogate.serving.schemas import ServeSettings
+from mhd_surrogate.serving.schemas import ServeSettings, context_seeds
 from mhd_surrogate.serving.stream import MEDIA_TYPE, encode, read_arrays
 
 FRAME = (2, 5, 4)
@@ -136,12 +136,47 @@ def test_a_stochastic_model_streams_each_seeds_member_as_rollout_blocks_makes_it
 
     response = post(serve(model), encode(frames), n_steps=5, block_steps=2, seeds=[4, 9])
 
-    assert response.headers["x-members"] == "2"
+    assert response.headers["x-members"] == "2" and response.headers["x-seeds"] == "4,9"
     expected = [b for seed in (4, 9) for b in rollout_blocks(model, frames, 5, 2, seed=seed)]
     got = list(read_arrays([response.content]))
     assert len(got) == len(expected) == 6
     for block, want in zip(got, expected, strict=True):
         np.testing.assert_array_equal(block, want)
+
+
+def test_without_seeds_the_members_draw_seeds_derived_from_the_context():
+    model, frames = Shift(), context()
+    client = serve(model)
+
+    response = post(client, encode(frames), n_steps=2, members=3)
+
+    # From the frames the model sees: its last `window` (1).
+    seeds = context_seeds(frames[-1:], 3)
+    assert response.headers["x-seeds"] == ",".join(map(str, seeds))
+    expected = [b for seed in seeds for b in rollout_blocks(model, frames, 2, 100, seed=seed)]
+    got = list(read_arrays([response.content]))
+    for block, want in zip(got, expected, strict=True):
+        np.testing.assert_array_equal(block, want)
+    # Asked for again with those seeds, the same forecast; one member by
+    # default, the first of them.
+    again = post(client, encode(frames), n_steps=2, seeds=seeds)
+    assert again.content == response.content
+    one = post(client, encode(frames), n_steps=2)
+    assert one.headers["x-seeds"] == str(seeds[0])
+    # Extra leading frames aren't seen, so they don't change the seeds.
+    longer = np.concatenate([context(2) + 5.0, frames])
+    assert post(client, encode(longer), n_steps=2).headers["x-seeds"] == str(seeds[0])
+
+
+def test_another_context_draws_other_seeds_and_a_deterministic_model_reports_its_one():
+    client = serve(Shift())
+    first = post(client, encode(context()), n_steps=1).headers["x-seeds"]
+    other = post(client, encode(context() + 1.0), n_steps=1).headers["x-seeds"]
+
+    assert first != other
+    deterministic = post(serve(), encode(context()), n_steps=1, members=3)
+    assert deterministic.headers["x-members"] == "1"
+    assert deterministic.headers["x-seeds"] == str(context_seeds(context()[-1:], 1)[0])
 
 
 def test_the_block_size_defaults_to_the_servers():
@@ -155,7 +190,16 @@ def test_the_block_size_defaults_to_the_servers():
     ("body", "content_type", "params", "status", "detail"),
     [
         (encode(context()), MEDIA_TYPE, {"n_steps": 51}, 422, "n_steps above 50"),
-        (encode(context()), MEDIA_TYPE, {"n_steps": 1, "seeds": list(range(17))}, 422, "seeds"),
+        (encode(context()), MEDIA_TYPE, {"n_steps": 1, "seeds": list(range(17))}, 422, "members"),
+        (encode(context()), MEDIA_TYPE, {"n_steps": 1, "members": 17}, 422, "16 members"),
+        (encode(context()), MEDIA_TYPE, {"n_steps": 1, "members": 0}, 422, "greater than"),
+        (
+            encode(context()),
+            MEDIA_TYPE,
+            {"n_steps": 1, "seeds": [1], "members": 1},
+            422,
+            "seeds or members",
+        ),
         (encode(context()), MEDIA_TYPE, {"n_steps": 1, "block_steps": 501}, 422, "block_steps"),
         (encode(context()), MEDIA_TYPE, {"n_steps": 0}, 422, "greater than or equal to 1"),
         (encode(context()), MEDIA_TYPE, {"n_steps": 1, "seeds": [1, 1]}, 422, "distinct"),

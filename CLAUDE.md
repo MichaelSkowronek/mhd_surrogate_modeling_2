@@ -434,7 +434,12 @@ conventions below; it shifts which tools are worth reaching for at all.
 - The serving code is a DVC dependency: all of `serving/` is a dep of the
   `serve_parity` stage, which serves the canonical model's validation
   forecast in process and fails unless it equals the offline one within
-  `serving.parity_tolerance` (1e-4 of the truth's std). A pull request that
+  `serving.parity_tolerance` (1e-4 of the truth's std). A request without
+  seeds gets seeds derived from its context (`schemas.context_seeds`: each
+  context draws its own noise, as the pooled rollouts measure, where a
+  fixed default seed replays one noise sequence everywhere), so code that
+  compares a served forecast with a scored member asks for that member's
+  seed explicitly (the parity checks: seed 0). A pull request that
   changes serving code runs `dvc repro serve_parity` and commits `dvc.lock`
   and the verdict with it; a new serving module needs no dvc.yaml edit.
   `parity_tolerance` is not loosened to pass a model: a neural model
