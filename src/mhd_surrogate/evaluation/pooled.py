@@ -10,12 +10,13 @@ trajectory). Each rollout is scored as early stopping scores its own
 (`usable.rollout_scores`: stable over all its steps, in the climatological
 drift band over its first `window_steps`, usable if both) and, over those
 first steps, by the relative physics scores against the validation truth's
-statistics over its scored frames (`diagnostics.field_scores`: the energy
-and enstrophy errors, the divergence ratio, the spectrum distances), the
+statistics over its scored frames (`RELATIVE`: the energy and enstrophy
+errors, the divergence ratio, the spatial spectrum distances, and the time
+spectra of the domain-mean velocity, `diagnostics.temporal_scores`), the
 same reference for every start, since after ~100 steps a forecast is in its
-own climate. The scores are pooled over all the rollouts: the absolute
-checks as the share that pass them, the rest as medians
-(`metrics.member_median`).
+own climate (a spectrum is a statistic, not a phase). The scores are
+pooled over all the rollouts: the absolute checks as the share that pass
+them, the rest as medians (`metrics.member_median`).
 
 Pooled because one trajectory's scores swing with its own events and
 draws: Hankel DMD's energy error was 0.264 from frame 80, its worst start,
@@ -40,13 +41,34 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from mhd_surrogate.evaluation.diagnostics import DEFAULT_CHUNK_T, DeviceSeriesSummary, field_scores
+from mhd_surrogate.evaluation.diagnostics import (
+    DEFAULT_CHUNK_T,
+    NPERSEG,
+    DeviceSeriesSummary,
+    compare_summaries,
+)
 from mhd_surrogate.evaluation.metrics import DeviceCrpsAccumulator, member_median
 from mhd_surrogate.evaluation.protocol import ForecastModel, StartBlocks
 from mhd_surrogate.evaluation.quantities import to_device
 from mhd_surrogate.evaluation.stability import QUANTITIES
 from mhd_surrogate.evaluation.usable import DeviceRolloutQuantities, UsableCheck, rollout_scores
 
+# The relative scores of a rollout's first window against the validation
+# truth (`diagnostics.compare_summaries`). The truth-relative drift band
+# (`<channel>_mean_offset`, `_mean_std_ratio`) is left out: the truth's
+# frames are a later start's past, and the climatological band judges
+# every start alike.
+RELATIVE = (
+    "energy_rel_error",
+    "enstrophy_rel_error",
+    "divergence_ratio",
+    "spectrum_x_lsd",
+    "spectrum_y_lsd",
+    "temporal_u_x_lsd",
+    "temporal_u_y_lsd",
+    "u_y_period_error",
+    "u_y_peak_power_ratio",
+)
 # A rollout's identity and its pass/fail flags: counted, not medians.
 _NOT_MEDIANS = ("start", "seed", "in_band", "usable")
 
@@ -119,6 +141,7 @@ def pooled_rollouts(
     dy: float,
     batch_size: int = 1,
     chunk_t: int = DEFAULT_CHUNK_T,
+    nperseg: int = NPERSEG,
 ) -> PooledRollouts:
     """Roll `model` out for `check.steps` steps from each of `starts`,
     frames of `frames` after `context_steps`, by that start's `seeds`, and
@@ -127,11 +150,17 @@ def pooled_rollouts(
     the model can; 1 for the scoring, each as served). `truth` is the
     `diagnostics.series_summary` of the truth's scored frames (from
     `context_steps` on): the reference of the stability check and the
-    relative scores. The CRPS is in units of `scale`, the training std."""
+    relative scores. The CRPS is in units of `scale`, the training std; the
+    time spectra are Welch's, in segments of `nperseg` steps."""
     early = [s for s in starts if s < context_steps]
     if early:
         raise ValueError(f"starts {early} are inside the {context_steps}-frame context")
     window = check.climatology.window_steps
+    if window < nperseg:
+        raise ValueError(
+            f"the band's {window}-step window is shorter than the time spectra's "
+            f"{nperseg}-step Welch segments"
+        )
     n_frames = frames.shape[0]
     seeds = [list(own) for own in seeds]
     stream = StartBlocks(model, frames, starts, check.steps, seeds, chunk_t, batch_size)
@@ -162,7 +191,8 @@ def pooled_rollouts(
             series = q.series()
             scores = {"start": float(start), "seed": float(seed)}
             scores.update(rollout_scores(series, reference, check))
-            scores.update(field_scores(summary.summary(), truth))
+            relative = compare_summaries(summary.summary(), truth, nperseg)
+            scores.update({name: relative[name] for name in RELATIVE})
             signed = (series["mean_velocity"][:window].mean(axis=0) - level) / unit
             for name, value in zip(check.climatology.channel_names, signed):
                 scores[f"{name}_clim_signed_offset"] = float(value)

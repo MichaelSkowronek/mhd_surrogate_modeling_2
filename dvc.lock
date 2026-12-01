@@ -331,8 +331,8 @@ stages:
       size: 1480
     - path: src/mhd_surrogate/evaluation
       hash: md5
-      md5: e2a1b87252ce1186471dfa5de9633874.dir
-      size: 147169
+      md5: 0b22646af36ddd2c446384900539de8c.dir
+      size: 147798
       nfiles: 15
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5
@@ -449,16 +449,16 @@ stages:
     outs:
     - path: models/hankel_dmd/metrics.json
       hash: md5
-      md5: 29338ef1ee22adcbc64a2d88ef09a923
-      size: 3648
+      md5: ac47eb65d70f297d00aa764fbcfb1c7f
+      size: 3819
   gate:
     cmd: uv run scripts/evaluation/gate_checkpoint.py 
       export.dir=models/hankel_dmd
     deps:
     - path: models/hankel_dmd/metrics.json
       hash: md5
-      md5: 29338ef1ee22adcbc64a2d88ef09a923
-      size: 3648
+      md5: ac47eb65d70f297d00aa764fbcfb1c7f
+      size: 3819
     - path: scripts/evaluation/gate_checkpoint.py
       hash: md5
       md5: 950e7da8f9d8471f25670fcfb752ff92

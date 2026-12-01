@@ -320,6 +320,7 @@ def evaluate(
             dy,
             member_batch,
             chunk_t,
+            nperseg,
         )
         scores.update(rollouts.scores())
     return Evaluation(

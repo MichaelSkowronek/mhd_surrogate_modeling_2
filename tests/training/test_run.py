@@ -23,15 +23,15 @@ from mlflow import MlflowClient
 ROOT = Path(__file__).resolve().parents[2]
 SHAPE = (2, 8, 6)
 TRAIN = ["a", "b"]
-# The drift band's windows (steps, stride, block) and the rollouts, short
-# enough for the 25-frame training dataset and the test series.
-BAND_WINDOW = (20, 5, 5)
+# The drift band's windows (steps, stride, block) and the rollouts: as
+# short as the time spectra's 200-step Welch segments allow.
+BAND_WINDOW = (200, 10, 20)
 ROLLOUTS = [
-    "evaluation.drift_band.window_steps=20",
-    "evaluation.drift_band.stride=5",
-    "evaluation.drift_band.block_steps=5",
+    "evaluation.drift_band.window_steps=200",
+    "evaluation.drift_band.stride=10",
+    "evaluation.drift_band.block_steps=20",
     "evaluation.drift_band.slow_from=0",
-    "evaluation.rollouts.steps=40",
+    "evaluation.rollouts.steps=200",
     "evaluation.rollouts.monitor_starts=[0,20]",
 ]
 
@@ -51,7 +51,7 @@ def workspace(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     store = zarr.open_group(store=str(tmp_path / "data.zarr"), mode="w")
     store.attrs["channel_names"] = ["u_x", "u_y"]
-    series = {"a": wave(210, 0.0), "b": wave(25, 1.0), "v": wave(210, 2.0)}
+    series = {"a": wave(210, 0.0), "b": wave(210, 1.0), "v": wave(210, 2.0)}
     for name, frames in series.items():
         store.create_array(name, data=frames)
     stats = compute_normalization_stats({k: series[k] for k in TRAIN}, ["u_x", "u_y"])
@@ -292,11 +292,12 @@ def test_export_dir_gets_the_checkpoint_and_metrics(workspace):
     metrics = json.loads((workspace / "export" / "metrics.json").read_text())
     assert set(metrics) == {"val", "train.a"}
     # Validation is rolled out from every multi-start start (frames 4, 24,
-    # ..., 184 for 20 leads every 20 frames), 40 steps each, a closed-form
+    # ..., 184 for 20 leads every 20 frames), 200 steps each, a closed-form
     # fit's usable fraction the share of them usable; the training dataset
     # gets the skill only.
     val = metrics["val"]
-    assert val["rollouts"] == 10 and val["rollout_steps"] == 40
+    assert val["rollouts"] == 10 and val["rollout_steps"] == 200
+    assert "rollout_temporal_u_y_lsd" in val and "rollout_u_y_mean_offset" not in val
     assert val["usable_fraction"] == val["usable_rollout_fraction"]
     assert val["usable_rollout_fraction"] == val["usable_rollouts"] / 10
     assert "rollouts" not in metrics["train.a"] and "usable_fraction" not in metrics["train.a"]

@@ -997,7 +997,9 @@ judged as early stopping judges its own (stable over all 3000 steps, in
 the climatological drift band over its first 837, usable if both) and
 scored over its first 837 steps against the validation truth's
 statistics over frames 80-916, the same reference for every start (after
-~100 steps a forecast is in its own climate). The checks pool them: the
+~100 steps a forecast is in its own climate): the energy and enstrophy
+errors, the divergence ratio, the spatial spectrum distances and, since
+2026-12-01, the time spectra of the domain-mean velocity (below). The checks pool them: the
 share usable (`usable_rollout_fraction`), and for every other score the
 median over the rollouts (`rollout_<name>`), the counts alongside
 (`rollouts`, `stable_rollouts`, `in_band_rollouts`, `usable_rollouts`).
@@ -1047,6 +1049,33 @@ reads `metrics.json` alone, so it no longer rolls out or loads the model
 What it costs: Hankel DMD's validation scoring takes 182 s on the GPU (19
 s before), the noise-0.03 model's 377 s (~107 s). The training dataset
 gets the skill only.
+
+**Time spectra of the pooled rollouts** (2026-12-01). Each rollout's
+first 837 steps also get the oscillation scores of the forecast from the
+context's end (`diagnostics.temporal_scores`: the Welch spectra of the
+domain-mean `u_x` and `u_y` against the truth's, `u_y`'s period error and
+peak power ratio), pooled as medians like the others
+(`val.rollout_temporal_u_x_lsd`, `val.rollout_temporal_u_y_lsd`,
+`val.rollout_u_y_period_error`, `val.rollout_u_y_peak_power_ratio`), and
+reported, not gated. A spectrum is a statistic, not a phase, so the
+truth's frames serve every start as for the spatial spectra; the truth's
+own domain-mean band (`u_*_mean_offset`) is left out, being a later
+start's past. One trajectory's period error is mostly its own draw: the
+noise-0.03 model's 62 rollouts span 0.0003-0.48, its forecast from the
+context's end 0.27, their median 0.15, the spread a different
+realization with perfect dynamics scores (0.15-0.19).
+
+| | Hankel DMD, from the context's end | Hankel DMD, pooled | noise 0.03, from the context's end | noise 0.03, pooled |
+|---|---|---|---|---|
+| `temporal_u_x_lsd` | 4.31 | 4.40 | 1.14 | 1.13 |
+| `temporal_u_y_lsd` | 4.04 | 4.08 | 0.37 | 0.38 |
+| `u_y_period_error` | 0.039 | 0.065 | 0.27 | 0.15 |
+| `u_y_peak_power_ratio` | 0.17 | 0.29 | 1.03 | 0.89 |
+
+Hankel DMD damps the domain-mean flow (its spectra ~4 decades off),
+flow matching keeps the oscillation's power within ~10% at the median.
+They need the band's window to be at least Welch's 200-step segments,
+which `pooled_rollouts` checks; they add a few seconds to the scoring.
 
 One limit stays: all of this rests on one 917-frame validation
 trajectory. The starts use it better, not more: their events are its
@@ -1126,7 +1155,9 @@ flow (see "Input noise"); the limits are one-sided like the stability
 check, since a still mean is harmless. The
 other oscillation scores are reported but not used to decide: on a single validation realization their noise (period error
 0.15-0.19 for perfect dynamics) is as large as the differences between
-models so far.
+models so far. The pooled rollouts report them too, as medians over every
+start ("Time spectra of the pooled rollouts"), which removes the one
+start's draw but not the single realization's spread.
 
 One caveat: validation is a single realization of the flow, so decisions made
 on it are noisy. Scoring a different realization with perfect dynamics
