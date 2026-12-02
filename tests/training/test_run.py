@@ -13,7 +13,8 @@ from hydra import compose, initialize_config_dir
 import mhd_surrogate.utils.hydra_resolvers  # noqa: F401
 import mlflow
 from mhd_surrogate.data.climatology import climatology_from_series, domain_mean_series
-from mhd_surrogate.data.normalization import compute_normalization_stats
+from mhd_surrogate.data.normalization import NormalizationStats, compute_normalization_stats
+from mhd_surrogate.evaluation.reference import read_members, reference_crps
 from mhd_surrogate.training import startup
 from mhd_surrogate.training.export import checkpoint_digest
 from mhd_surrogate.training.run import ValidationMonitor, run_training
@@ -60,6 +61,10 @@ def workspace(tmp_path, monkeypatch):
         {k: domain_mean_series(series[k]) for k in TRAIN}, ["u_x", "u_y"], *BAND_WINDOW
     )
     climatology.save(tmp_path / "climatology.json")
+    scale = stats.effective_std("per_channel")
+    members = read_members([series[k] for k in TRAIN], 10, scale)
+    reference = reference_crps(members, series["v"], "v", 4, scale, 10, TRAIN)
+    reference.save(tmp_path / "reference.json")
     (tmp_path / "configs" / "analysis").mkdir(parents=True)
     shutil.copy(ROOT / "configs" / "analysis" / "grid.yaml", tmp_path / "configs" / "analysis")
     (tmp_path / "dvc.lock").write_text("schema: '2.0'\n")
@@ -86,6 +91,7 @@ def config(workspace, *overrides):
                 "evaluation.multistart.leads=20",
                 "jax.compilation_cache_dir=null",
                 f"evaluation.drift_band.climatology={workspace / 'climatology.json'}",
+                f"evaluation.reference.path={workspace / 'reference.json'}",
                 *ROLLOUTS,
                 *overrides,
             ],
@@ -246,8 +252,12 @@ def test_an_ensembles_members_are_scored_one_group_each_on_validation(workspace)
     root = zarr.open_group(store=str(workspace / "data.zarr"), mode="r")
     mlflow.set_tracking_uri(cfg.mlflow.tracking_uri)
     mlflow.set_experiment(cfg.mlflow.experiment_name)
+    # In the stats' units, as the reference of the CRPS skill scores is.
+    scale = np.asarray(
+        NormalizationStats.load(workspace / "stats.json").effective_std("per_channel")
+    )
     with mlflow.start_run():
-        scores = score_and_log(Noisy(), root, cfg, np.ones(2), None)
+        scores = score_and_log(Noisy(), root, cfg, scale, None)
 
     members = ["val.member_0", "val.member_1", "val.member_2"]
     assert [group for group in scores if ".member_" in group] == members

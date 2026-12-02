@@ -28,6 +28,7 @@ from mhd_surrogate.evaluation.evaluate import (
     train_eval_datasets,
 )
 from mhd_surrogate.evaluation.gate import member_group
+from mhd_surrogate.evaluation.reference import ReferenceCrps
 from mhd_surrogate.evaluation.usable import UsableCheck
 from mhd_surrogate.models.registry import load_model
 from mhd_surrogate.training.export import checkpoint_digest, write_metrics
@@ -109,6 +110,8 @@ def score_and_log(
     big is the train/val gap), on the skill only. Validation also gets the
     pooled rollouts of `evaluation.rollouts` (`evaluate.evaluate`'s
     `check`, `evaluation.drift_band`'s), what the guardrails judge, the
+    CRPS skill scores against the probabilistic climatology
+    (`evaluation.reference`'s, `reference.ReferenceCrps.from_config`), the
     model's `usable_fraction` or `stable_fraction`
     (`evaluate.candidate_fraction`), left out if unknown, and, for an
     ensemble of more than one member, each member's own scores of the
@@ -121,6 +124,7 @@ def score_and_log(
         )
     ]
     check = UsableCheck.from_config(cfg.evaluation, cfg.data)
+    reference = ReferenceCrps.from_config(cfg.evaluation, cfg.data)
     results = {
         prefix: _score_one(
             model,
@@ -130,7 +134,7 @@ def score_and_log(
             scale,
             cfg,
             model_id,
-            check if prefix == "val" else None,
+            *((check, reference) if prefix == "val" else (None, None)),
         )
         for name, prefix in targets
     }
@@ -158,6 +162,7 @@ def _score_one(
     cfg: Any,
     model_id: str | None,
     check: UsableCheck | None = None,
+    reference: ReferenceCrps | None = None,
 ) -> Evaluation:
     """Score `model` on one dataset under the forecast protocol and log the
     scalar scores as `<prefix>.*` metrics and the RMSE curve as `<prefix>.rmse`,
@@ -169,7 +174,9 @@ def _score_one(
     also the pooled rollouts: every rollout's scores as the artifact
     `rollouts/<prefix>.json` (`pooled.PooledRollouts.as_dict`) and their
     CRPS to the end of the data as `<prefix>.rollout_crps`, with how many
-    starts each lead averages as `<prefix>.rollout_crps_starts`."""
+    starts each lead averages as `<prefix>.rollout_crps_starts`. With a
+    `reference`, the CRPS skill scores against it: the scalars, and per
+    lead as `<prefix>.multistart_crpss` and `<prefix>.rollout_crpss`."""
     dx, dy = grid_spacing(series.shape[2], series.shape[3])
     start = time.perf_counter()
     result = evaluate(
@@ -190,6 +197,7 @@ def _score_one(
         bootstrap=BlockBootstrap(**cfg.evaluation.multistart.bootstrap),
         check=check,
         rollout_members=cfg.evaluation.rollouts.members,
+        reference=reference,
     )
     eval_seconds = time.perf_counter() - start
     log.info("evaluated on %s in %.1f s", name, eval_seconds)
@@ -220,6 +228,14 @@ def _score_one(
         for curve_name, curve in (("crps", rollouts.crps), ("crps_starts", rollouts.crps_starts)):
             log_metric_series(
                 f"{prefix}.rollout_{curve_name}", curve, start_step=1, model_id=model_id
+            )
+    if result.skill is not None:
+        log_metric_series(
+            f"{prefix}.multistart_crpss", result.skill.multistart, start_step=1, model_id=model_id
+        )
+        if result.skill.rollouts is not None:
+            log_metric_series(
+                f"{prefix}.rollout_crpss", result.skill.rollouts, start_step=1, model_id=model_id
             )
     if result.ensemble.size > 1:
         for name in ("spread", "ensemble_mean_rmse"):

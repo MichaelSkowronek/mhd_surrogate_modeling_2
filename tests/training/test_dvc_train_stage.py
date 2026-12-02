@@ -1,5 +1,5 @@
-"""The DVC `train`, `evaluate`, `gate` and `serve_parity` stages' code deps
-must cover everything their entry points import.
+"""The DVC `train`, `evaluate`, `gate`, `serve_parity` and `reference_crps`
+stages' code deps must cover everything their entry points import.
 
 They're listed module by module (not the whole package) so unrelated edits
 don't force a re-run; a module an entry point starts importing without being
@@ -52,6 +52,7 @@ TRAIN = ROOT / "scripts" / "training" / "train.py"
 EVALUATE = ROOT / "scripts" / "evaluation" / "evaluate_checkpoint.py"
 GATE = ROOT / "scripts" / "evaluation" / "gate_checkpoint.py"
 SERVE_PARITY = ROOT / "scripts" / "serving" / "serve_parity.py"
+REFERENCE = ROOT / "scripts" / "evaluation" / "compute_reference_crps.py"
 
 
 def stage(name: str) -> dict:
@@ -105,6 +106,8 @@ def train_import_closure() -> set[Path]:
         # The gate reads the scores alone: no model is loaded.
         ("gate", GATE, False),
         ("serve_parity", SERVE_PARITY, True),
+        # The probabilistic climatology is data, not a model.
+        ("reference_crps", REFERENCE, False),
     ],
 )
 def test_stage_deps_cover_everything_its_entry_point_imports(name, entry_point, model):
