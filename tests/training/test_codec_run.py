@@ -14,6 +14,7 @@ import mhd_surrogate.utils.hydra_resolvers  # noqa: F401
 import mlflow
 from mhd_surrogate.data.climatology import climatology_from_series, domain_mean_series
 from mhd_surrogate.data.normalization import compute_normalization_stats
+from mhd_surrogate.evaluation.reference import read_members, reference_crps
 from mhd_surrogate.models.latent_linear import LatentLinear
 from mhd_surrogate.models.registry import load_model
 from mhd_surrogate.training import startup
@@ -64,6 +65,10 @@ def workspace(tmp_path, monkeypatch):
         {k: domain_mean_series(series[k]) for k in TRAIN}, ["u_x", "u_y"], *BAND_WINDOW
     )
     climatology.save(tmp_path / "climatology.json")
+    scale = stats.effective_std("per_channel")
+    members = read_members([series[k] for k in TRAIN], 10, scale)
+    reference = reference_crps(members, series["v"], "v", 4, scale, 10, TRAIN)
+    reference.save(tmp_path / "reference.json")
     (tmp_path / "configs" / "analysis").mkdir(parents=True)
     shutil.copy(ROOT / "configs" / "analysis" / "grid.yaml", tmp_path / "configs" / "analysis")
     (tmp_path / "dvc.lock").write_text("schema: '2.0'\n")
@@ -109,6 +114,7 @@ def training_config(workspace, *overrides):
                 "evaluation.multistart.leads=20",
                 "jax.compilation_cache_dir=null",
                 f"evaluation.drift_band.climatology={workspace / 'climatology.json'}",
+                f"evaluation.reference.path={workspace / 'reference.json'}",
                 *ROLLOUTS,
                 *overrides,
             ],

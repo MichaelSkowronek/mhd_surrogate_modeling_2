@@ -24,7 +24,11 @@
 #   0.32 keeps Hankel DMD's horizon at 7 and moves the U-Nets' by 0 to +3
 #   (sharper forecasts have heavier-tailed errors, less of them squared).
 #   Persistence stays under it for one step (0.28 at lead 1; an RMSE of 0.51
-#   was just over 0.5), the mean field for none.
+#   was just over 0.5), the mean field for none. In the standard terms of a
+#   CRPS skill score against the probabilistic climatology (`reference`
+#   below, 0.477 on average over the validation dataset's scored frames),
+#   0.32 is a skill score of 0.33 (ECMWF's headline ensemble score uses
+#   0.25).
 # report_leads: lead times (1-based) also logged as scalars, besides the full
 #   per-step curve, for the forecast from the context's end and the
 #   multi-start curve (`multistart_crps_lead_<n>`); 40 is the longest
@@ -259,9 +263,20 @@
 #   five final refits' seeds (seeds 42 and 43 of flow matching differed by
 #   15% in horizon).
 #
+# reference: the probabilistic climatology, the reference forecast of the
+#   CRPS skill scores (`multistart_crpss_*`; reported, not selected on;
+#   src/mhd_surrogate/evaluation/reference.py): an ensemble of every
+#   `member_stride`-th frame of every training dataset (714 members), the
+#   same at every lead and start. Its CRPS against every scored frame of the
+#   validation dataset is the `reference_crps` DVC stage's output `path`.
+#   10: the field decorrelates within 6-11 frames, so denser frames add
+#   little (every 20th frame moved a frame's CRPS by at most 0.003) at
+#   ~5 min for the stage. Validation only: a training dataset's would have
+#   to leave its own frames out of the members.
+#
 # train_datasets: train datasets also scored the same way, logged as
 #   `train.<name>.*` -- a sanity check of the fit and the train/val gap, not
-#   a basis for decisions, with the same multi-start skill (24 starts on
+#   a basis for decisions, with the same multi-start skill (47 starts on
 #   re16k_t400_0). One by default (Hankel DMD: 15 s on the GPU, against
 #   12 s for the validation dataset); must be a subset of
 #   data.train_datasets.
@@ -297,6 +312,9 @@ monitor_members: 4
 member_batch: 1
 monitor_batch: 128
 tie_break_lead: 10
+reference:
+  path: data/processed/reference_crps.json
+  member_stride: 10
 gate:
   max_scores:
     rollout_energy_rel_error: 0.258

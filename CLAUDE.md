@@ -119,8 +119,15 @@ conventions below; it shifts which tools are worth reaching for at all.
   flatter it if scored again): skill on the ensemble's CRPS, and its
   usable fraction pools the rollouts of the validations around its epoch.
   Mean RMSE over all leads is not a selection metric: it rewards forecasts
-  that smooth toward the mean. The physics scores are guardrails, not
-  objectives, judged on the final scoring's pooled rollouts
+  that smooth toward the mean. Neither is the CRPS skill score against the
+  probabilistic climatology (`multistart_crpss_*`,
+  `evaluation/reference.py`: every 10th frame of the training datasets as
+  members, the same at every lead; its CRPS against the validation frames
+  is the `reference_crps` DVC stage's output): reported, so the skill
+  reads in the literature's terms (0.32 is a skill score of 0.33), not
+  ranked or gated. The test evaluation scores against the same members'
+  CRPS against the test truth, computed then. The physics scores are
+  guardrails, not objectives, judged on the final scoring's pooled rollouts
   (`evaluation/pooled.py`): every multi-start start rolled out for 3000
   steps on the validation dataset, by its first two scoring seeds for a
   generative model (62 rollouts) and once for a deterministic one (31),
@@ -179,7 +186,8 @@ conventions below; it shifts which tools are worth reaching for at all.
 
 - The raw `.npy` files are versioned with DVC (`data/raw.dvc`); the
   pipeline is `dvc.yaml` (raw -> zarr -> normalization stats and the
-  climatology, both from the training datasets only -> the canonical
+  climatology, both from the training datasets only, and the probabilistic
+  climatology's CRPS against the validation dataset -> the canonical
   model's `train` stage, which stores the checkpoint -> its
   `evaluate` stage, which scores it into `metrics.json` -> its `gate`
   stage, which fails `dvc repro` unless the checkpoint still meets the bar
@@ -198,8 +206,9 @@ conventions below; it shifts which tools are worth reaching for at all.
   stored in DVC's cache or the remote). The raw data, small outputs like the
   stats file, and the canonical model's checkpoint are cached and pushed.
 - The test dataset rule applies to the pipeline too: no stage may read
-  `re16k_t400_5`, and `compute_stats` and `compute_climatology` read
-  `train_datasets` only. DVC moving
+  `re16k_t400_5`, `compute_stats` and `compute_climatology` read
+  `train_datasets` only, and `reference_crps` those and the validation
+  dataset. DVC moving
   the raw directory's bytes (it includes that file) is versioning, not
   reading.
 - Training entry points log the data version they were started against

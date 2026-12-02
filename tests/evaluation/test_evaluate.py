@@ -15,6 +15,7 @@ from mhd_surrogate.evaluation.evaluate import (
 )
 from mhd_surrogate.evaluation.metrics import CrpsAccumulator, selection_score, skill_horizon
 from mhd_surrogate.evaluation.pooled import RELATIVE, PooledRollouts
+from mhd_surrogate.evaluation.reference import ReferenceCrps
 from mhd_surrogate.evaluation.selection import selection_scores, start_ensembles
 from mhd_surrogate.evaluation.usable import UsableCheck
 from mhd_surrogate.models.baselines import Persistence
@@ -737,6 +738,47 @@ def test_the_final_scoring_rolls_out_from_every_start_past_the_data():
     # The training datasets are scored without them.
     assert run(model, series).rollouts is None
     assert "rollouts" not in run(model, series).scores
+
+
+def constant_reference(series, crps=0.02, scale=(1.0, 1.0)):
+    """A reference scoring `crps` at every frame of `series` after its
+    10-frame context."""
+    return ReferenceCrps(
+        dataset="v",
+        first_frame=10,
+        crps=[crps] * (len(series) - 10),
+        scale=list(scale),
+        member_stride=1,
+        n_members=2,
+        source_datasets=["a"],
+    )
+
+
+def test_with_a_reference_the_scoring_reports_its_crps_skill_scores():
+    series = make_series()
+    model = Offset(series, lambda lead, start: 0.01 + 0.0 * lead)
+
+    result = run(model, series, check=usable_check(series), reference=constant_reference(series))
+
+    # The absolute error 0.01 against the reference's 0.02 at every lead.
+    np.testing.assert_allclose(result.skill.multistart, np.full(10, 0.5), rtol=1e-3)
+    np.testing.assert_allclose(result.skill.rollouts, np.full(20, 0.5), rtol=1e-3)
+    assert result.scores["multistart_crpss_mean"] == pytest.approx(0.5, rel=1e-3)
+    assert result.scores["multistart_crpss_horizon"] == 10
+    assert result.scores["multistart_crpss_lead_5"] == pytest.approx(0.5, rel=1e-3)
+    assert "multistart_crpss_lead_100" not in result.scores
+    # Without a reference (the training datasets), none.
+    assert run(model, series).skill is None
+    assert "multistart_crpss_mean" not in run(model, series).scores
+
+
+def test_a_reference_of_other_frames_or_units_is_refused():
+    series = make_series()
+
+    with pytest.raises(ValueError, match="frames"):
+        run(Persistence(), series, reference=constant_reference(series[:-1]))
+    with pytest.raises(ValueError, match="units"):
+        run(Persistence(), series, reference=constant_reference(series, scale=(1.0, 2.0)))
 
 
 def test_the_pooled_checks_count_the_rollouts_and_take_their_medians():
