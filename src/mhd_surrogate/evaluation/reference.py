@@ -35,6 +35,30 @@ The pair term is exact, computed from the members sorted per element
 (`half_pair_term`); the differences are taken in float32 and summed in
 float64, and both are averaged over channels and pixels in units of the
 training std, as the forecasts' CRPS is.
+
+The climatology knows nothing of the context, and a held-out realization
+isn't a random draw from it: on the validation dataset an ensemble of each
+start's own context beats it by a skill score of ~0.12, about the same at
+every lead. So part of a forecast's skill can come from knowing which
+realization it is in (its bulk flow's level, say), which the context
+gives away, rather than from its dynamics. The *context
+climatology* (`ContextReferenceCrps`, the `context_reference_crps` DVC
+stage) measures the skill beyond that: for each start, the ensemble of
+the `context_steps` frames before it, the context the forecast is given,
+the same at every lead -- a forecast that knows the context's statistics
+but not where the flow goes from there. All of the context's frames are
+members: they are consecutive, not independent (the field decorrelates
+within 6-11 frames, so 80 frames are some 10 independent draws), but they
+are the whole of what the forecaster knows, and the fair estimate treats
+them as draws like any ensemble's (with 80 members its correction is
+1/79 of the pair term). Averaged over a frame's elements, both terms of
+the fair CRPS are means of the distances between two frames
+(`frame_distances`): E|X - y| that from the context's frames to y, the
+pair term that over the context's distinct pairs. So one matrix of
+distances between the dataset's frames gives every start's ensemble at
+every frame (`context_crps`). A skill score against it is named
+`context_crpss` (`CONTEXT`), against the climatology `crpss`
+(`CLIMATOLOGY`).
 """
 
 from __future__ import annotations
@@ -52,6 +76,10 @@ DEFAULT_CHUNK_T = 32
 # Members per step of E|X - y|: bounds its float32 temporary (64 frames of
 # the validation grid are ~75 MB).
 MEMBER_CHUNK = 64
+# The names of the skill scores against each reference
+# (`multistart_<name>_mean`, ...; `reference_skill`).
+CLIMATOLOGY = "crpss"
+CONTEXT = "context_crpss"
 
 
 def read_members(
@@ -112,6 +140,46 @@ def climatology_crps(
     return np.array(crps)
 
 
+def frame_distances(frames: np.ndarray, rows: int) -> np.ndarray:
+    """The mean over their elements of |x_i - x_j| for every two of
+    `frames` (N, ...), already scaled, of which at least one is among the
+    first `rows`: (N, N), symmetric, float64, NaN for a pair of later
+    frames. The differences in float32, summed in float64."""
+    n = len(frames)
+    axes = tuple(range(1, frames.ndim))
+    distances = np.full((n, n), np.nan)
+    np.fill_diagonal(distances, 0.0)
+    for i in range(min(rows, n)):
+        for k in range(i + 1, n, MEMBER_CHUNK):
+            block = frames[k : k + MEMBER_CHUNK] - frames[i]
+            row = np.abs(block, out=block).mean(axis=axes, dtype=np.float64)
+            distances[i, k : k + len(row)] = row
+            distances[k : k + len(row), i] = row
+    return distances
+
+
+def context_crps(
+    distances: np.ndarray, starts: Sequence[int], context_steps: int
+) -> list[np.ndarray]:
+    """For each of `starts`, the fair CRPS of the ensemble of the
+    `context_steps` frames before it against every frame from it to the
+    end, from their `frame_distances`: the context's mean distance to the
+    frame less its mean distance over its distinct pairs (index 0 = the
+    start's own frame, lead 1)."""
+    m = context_steps
+    if m < 2:
+        raise ValueError(f"the context climatology needs at least 2 members, got {m}")
+    pairs = np.triu(np.ones((m, m), dtype=bool), 1)
+    curves = []
+    for start in starts:
+        if not m <= start < len(distances):
+            raise ValueError(f"start {start} has no {m} frames of context before it")
+        context = slice(start - m, start)
+        error = distances[context, start:].mean(axis=0)
+        curves.append(error - distances[context, context][pairs].sum() / (m * (m - 1)))
+    return curves
+
+
 def skill_score(crps, reference) -> np.ndarray:
     """The CRPS skill score 1 - crps / reference, elementwise: 1 for a
     perfect forecast, 0 for one as good as the reference, below 0 for a
@@ -119,7 +187,59 @@ def skill_score(crps, reference) -> np.ndarray:
     return 1.0 - np.asarray(crps, dtype=np.float64) / np.asarray(reference, dtype=np.float64)
 
 
-class ReferenceCrps(BaseModel):
+def _check_positive(values: Sequence[float], name: str) -> None:
+    if not values or not all(math.isfinite(v) and v > 0 for v in values):
+        raise ValueError(f"{name} must be non-empty, finite and > 0")
+
+
+class _Reference:
+    """What both references share: a reference forecast's CRPS per lead
+    from each start (`_curve`: from the start's own frame to the end of
+    the data), what a forecast's is compared with (`at`, `to_the_end`), in
+    units of its per-channel `scale`, a field of each. No field is
+    annotated here: pydantic would put it first in the saved JSON."""
+
+    def _curve(self, start: int) -> np.ndarray:
+        raise NotImplementedError
+
+    def _check_units(self, scale) -> None:
+        if not np.array_equal(np.asarray(scale, dtype=np.float64), np.asarray(self.scale)):
+            raise ValueError(f"the reference is in units of {self.scale}, the scores of {scale}")
+
+    def at(self, starts: Sequence[int], leads: int) -> np.ndarray:
+        """Its CRPS at the frames a forecast from each of `starts` scores at
+        lead times 1..`leads` (row per start), the start's own frame being
+        lead 1; raises if they run past its frames."""
+        curves = [self._curve(start) for start in starts]
+        if any(len(curve) < leads for curve in curves):
+            raise ValueError(f"starts {list(starts)} x {leads} leads run past the reference")
+        return np.array([curve[:leads] for curve in curves]).reshape(len(curves), leads)
+
+    def to_the_end(self, starts: Sequence[int], steps: int) -> tuple[np.ndarray, np.ndarray]:
+        """Per lead, from lead 1 to the end of its frames from the earliest
+        of `starts` (at most `steps` leads), its CRPS averaged over the
+        starts whose frames reach that lead, and how many do: the reference
+        of a curve of `steps`-step rollouts pooled the same way
+        (`pooled.PooledRollouts.crps`)."""
+        curves = [self._curve(start)[:steps] for start in starts]
+        length = max(len(curve) for curve in curves)
+        total, count = np.zeros(length), np.zeros(length)
+        for curve in curves:
+            total[: len(curve)] += curve
+            count[: len(curve)] += 1
+        return total / count, count
+
+    def save(self, path: Path | str) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(self.model_dump_json(indent=2) + "\n")
+
+    @classmethod
+    def load(cls, path: Path | str):
+        return cls.model_validate_json(Path(path).read_text())
+
+
+class ReferenceCrps(_Reference, BaseModel):
     """The probabilistic climatology's CRPS (see the module docstring)
     against every frame of `dataset` from `first_frame` on (`crps`, index
     0 = frame `first_frame`), in units of the per-channel `scale`, its
@@ -138,10 +258,8 @@ class ReferenceCrps(BaseModel):
 
     @model_validator(mode="after")
     def _check_consistent(self) -> ReferenceCrps:
-        if not self.crps or not all(math.isfinite(v) and v > 0 for v in self.crps):
-            raise ValueError("crps must be non-empty, finite and > 0")
-        if not self.scale or not all(math.isfinite(v) and v > 0 for v in self.scale):
-            raise ValueError("scale must be non-empty, finite and > 0")
+        _check_positive(self.crps, "crps")
+        _check_positive(self.scale, "scale")
         if not self.source_datasets:
             raise ValueError("source_datasets must not be empty")
         if self.dataset in self.source_datasets:
@@ -169,49 +287,18 @@ class ReferenceCrps(BaseModel):
                 f"{self.first_frame + len(self.crps) - 1}, the forecast is scored on "
                 f"{first_frame}-{n_frames - 1}"
             )
-        if not np.array_equal(np.asarray(scale, dtype=np.float64), np.asarray(self.scale)):
-            raise ValueError(f"the reference is in units of {self.scale}, the scores of {scale}")
+        self._check_units(scale)
 
-    def at(self, starts: Sequence[int], leads: int) -> np.ndarray:
-        """Its CRPS at the frames a forecast from each of `starts` scores at
-        lead times 1..`leads` (row per start), the start's own frame being
-        lead 1; raises if they run past its frames."""
-        crps = np.asarray(self.crps)
-        index = np.asarray(starts)[:, None] - self.first_frame + np.arange(leads)[None, :]
-        if index.size and (index.min() < 0 or index.max() >= len(crps)):
-            raise ValueError(f"starts {list(starts)} x {leads} leads run past the reference")
-        return crps[index]
-
-    def to_the_end(self, starts: Sequence[int], steps: int) -> tuple[np.ndarray, np.ndarray]:
-        """Per lead, from lead 1 to the end of its frames from the earliest
-        of `starts` (at most `steps` leads), its CRPS averaged over the
-        starts whose frames reach that lead, and how many do: the reference
-        of a curve of `steps`-step rollouts pooled the same way
-        (`pooled.PooledRollouts.crps`)."""
-        crps = np.asarray(self.crps)
-        offsets = np.asarray(starts) - self.first_frame
-        if offsets.min() < 0 or offsets.max() >= len(crps):
-            raise ValueError(f"starts {list(starts)} lie outside the reference's frames")
-        lengths = np.minimum(len(crps) - offsets, steps)
-        total, count = np.zeros(lengths.max()), np.zeros(lengths.max())
-        for offset, length in zip(offsets, lengths):
-            total[:length] += crps[offset : offset + length]
-            count[:length] += 1
-        return total / count, count
+    def _curve(self, start: int) -> np.ndarray:
+        offset = start - self.first_frame
+        if not 0 <= offset < len(self.crps):
+            raise ValueError(f"start {start} lies outside the reference's frames")
+        return np.asarray(self.crps[offset:])
 
     @property
     def mean(self) -> float:
         """Its CRPS averaged over every scored frame."""
         return float(np.mean(self.crps))
-
-    def save(self, path: Path | str) -> None:
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(self.model_dump_json(indent=2) + "\n")
-
-    @classmethod
-    def load(cls, path: Path | str) -> ReferenceCrps:
-        return cls.model_validate_json(Path(path).read_text())
 
     @classmethod
     def from_config(cls, evaluation, data) -> ReferenceCrps:
@@ -256,10 +343,101 @@ def reference_crps(
     )
 
 
+class ContextReferenceCrps(_Reference, BaseModel):
+    """The context climatology's CRPS (see the module docstring): for
+    each of `starts`, the ensemble of the `context_steps` frames of
+    `dataset` before it against every frame from it to the end of the
+    dataset (`crps[k]`, index 0 = frame `starts[k]`), in units of the
+    per-channel `scale`."""
+
+    model_config = ConfigDict(frozen=True)
+
+    dataset: str
+    context_steps: int = Field(ge=2)
+    starts: list[int]
+    crps: list[list[float]]
+    scale: list[float]
+
+    @model_validator(mode="after")
+    def _check_consistent(self) -> ContextReferenceCrps:
+        if not self.starts or len(self.starts) != len(self.crps):
+            raise ValueError("starts must be non-empty, one per crps curve")
+        if self.starts[0] < self.context_steps or any(np.diff(self.starts) <= 0):
+            raise ValueError("starts must increase, from context_steps on")
+        for curve in self.crps:
+            _check_positive(curve, "crps")
+        if len({start + len(curve) for start, curve in zip(self.starts, self.crps)}) != 1:
+            raise ValueError("every crps curve must run to the end of the dataset")
+        _check_positive(self.scale, "scale")
+        return self
+
+    @property
+    def n_frames(self) -> int:
+        """The length of the dataset it scores."""
+        return self.starts[0] + len(self.crps[0])
+
+    def check_scores(self, n_frames: int, context_steps: int, scale) -> None:
+        """Raise ValueError unless it scores a forecast of an `n_frames`-
+        frame dataset given `context_steps` frames of context, in the same
+        units (a stale reference: `dvc repro`)."""
+        if context_steps != self.context_steps or n_frames != self.n_frames:
+            raise ValueError(
+                f"the reference's contexts have {self.context_steps} frames of a "
+                f"{self.n_frames}-frame dataset, the forecast's {context_steps} of {n_frames}"
+            )
+        self._check_units(scale)
+
+    def _curve(self, start: int) -> np.ndarray:
+        if start not in self.starts:
+            raise ValueError(f"the reference has no ensemble for start {start}: recompute it")
+        return np.asarray(self.crps[self.starts.index(start)])
+
+    @classmethod
+    def from_config(cls, evaluation, data) -> ContextReferenceCrps:
+        """The reference the `evaluation` config's `context_reference.path`
+        names, refused unless it scores `data`'s validation dataset with
+        its contexts' length."""
+        path = evaluation.context_reference.path
+        reference = cls.load(path)
+        if reference.dataset != data.val_dataset or reference.context_steps != data.context_steps:
+            raise ValueError(
+                f"{path} scores {reference.dataset!r} with {reference.context_steps}-frame "
+                f"contexts, the validation dataset is {data.val_dataset!r} with "
+                f"{data.context_steps}: recompute it (dvc repro)"
+            )
+        return reference
+
+
+def context_reference_crps(
+    truth, dataset: str, context_steps: int, starts: Sequence[int], scale
+) -> ContextReferenceCrps:
+    """The `ContextReferenceCrps` of `truth` (T, C, Nx, Ny), the frames
+    of `dataset`, from each of `starts`, in units of `scale`."""
+    frames = read_members([truth], 1, scale)
+    curves = context_crps(frame_distances(frames, max(starts)), starts, context_steps)
+    return ContextReferenceCrps(
+        dataset=dataset,
+        context_steps=context_steps,
+        starts=list(starts),
+        crps=[curve.tolist() for curve in curves],
+        scale=[float(v) for v in scale],
+    )
+
+
+def references_from_config(evaluation, data) -> dict[str, _Reference]:
+    """Both references of the validation dataset, by the name of the
+    skill scores against them: the climatology (`CLIMATOLOGY`) and the
+    context climatology (`CONTEXT`)."""
+    return {
+        CLIMATOLOGY: ReferenceCrps.from_config(evaluation, data),
+        CONTEXT: ContextReferenceCrps.from_config(evaluation, data),
+    }
+
+
 @dataclass(frozen=True)
 class ReferenceSkill:
-    """A forecast's CRPS skill score against the probabilistic climatology
-    per lead (index 0 = lead 1): of the multi-start skill's averaged curve
+    """A forecast's CRPS skill score against a reference per lead
+    (index 0 = lead 1): of the multi-start skill's averaged curve
     (`multistart`, over its leads) and of the pooled rollouts' curve to the
     end of the data (`rollouts`, None without them), each against the
     reference's CRPS at the same starts' frames; and the scalar `scores`
@@ -271,26 +449,29 @@ class ReferenceSkill:
 
 
 def reference_skill(
-    reference: ReferenceCrps,
+    reference: _Reference,
     starts: Sequence[int],
     crps: np.ndarray,
     report_leads: Sequence[int],
     rollouts=None,
+    name: str = CLIMATOLOGY,
 ) -> ReferenceSkill:
     """The CRPS skill scores of a forecast against `reference`, from the
     multi-start skill's per-start curves `crps` (starts x leads, from
     `starts`) and, if given, the pooled rollouts' CRPS to the end of the
-    data (`pooled.PooledRollouts`, from the same starts):
+    data (`pooled.PooledRollouts`, from the same starts), each against the
+    reference's CRPS from the same starts at the same leads, named for the
+    reference (`CLIMATOLOGY`, `CONTEXT`):
 
-    - `multistart_crpss_mean`: 1 - the averaged curve's mean over its leads
-      over the reference's at the same frames (the skill score of the mean
-      CRPS, as a skill score averages);
-    - `multistart_crpss_lead_<n>`: the averaged curve's at the
+    - `multistart_<name>_mean`: 1 - the averaged curve's mean over its
+      leads over the reference's (the skill score of the mean CRPS, as a
+      skill score averages);
+    - `multistart_<name>_lead_<n>`: the averaged curve's at the
       `report_leads` that fit;
-    - `multistart_crpss_horizon`: how many leads the averaged curve stays
+    - `multistart_<name>_horizon`: how many leads the averaged curve stays
       below the reference's (a NaN, a blown-up forecast, ends it), capped
-      at its leads -- where its skill over knowing nothing of the context
-      ends, if it does within them.
+      at its leads -- where its skill over what the reference knows ends,
+      if it does within them.
 
     The rollouts' per-lead skill score goes with them, a curve rather than
     a score: its later leads average ever fewer, earlier starts."""
@@ -300,12 +481,12 @@ def reference_skill(
     skill = skill_score(curve, expected)
     worse = np.flatnonzero(~(curve < expected))
     scores = {
-        "multistart_crpss_mean": float(1.0 - curve.mean() / expected.mean()),
-        "multistart_crpss_horizon": float(worse[0] if worse.size else len(curve)),
+        f"multistart_{name}_mean": float(1.0 - curve.mean() / expected.mean()),
+        f"multistart_{name}_horizon": float(worse[0] if worse.size else len(curve)),
     }
     for lead in report_leads:
         if 1 <= lead <= len(curve):
-            scores[f"multistart_crpss_lead_{lead}"] = float(skill[lead - 1])
+            scores[f"multistart_{name}_lead_{lead}"] = float(skill[lead - 1])
     rollout_skill = None
     if rollouts is not None:
         expected, count = reference.to_the_end(rollouts.starts, rollouts.steps)

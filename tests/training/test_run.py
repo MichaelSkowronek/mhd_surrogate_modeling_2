@@ -14,7 +14,12 @@ import mhd_surrogate.utils.hydra_resolvers  # noqa: F401
 import mlflow
 from mhd_surrogate.data.climatology import climatology_from_series, domain_mean_series
 from mhd_surrogate.data.normalization import NormalizationStats, compute_normalization_stats
-from mhd_surrogate.evaluation.reference import read_members, reference_crps
+from mhd_surrogate.evaluation.protocol import skill_starts
+from mhd_surrogate.evaluation.reference import (
+    context_reference_crps,
+    read_members,
+    reference_crps,
+)
 from mhd_surrogate.training import startup
 from mhd_surrogate.training.export import checkpoint_digest
 from mhd_surrogate.training.run import ValidationMonitor, run_training
@@ -65,6 +70,10 @@ def workspace(tmp_path, monkeypatch):
     members = read_members([series[k] for k in TRAIN], 10, scale)
     reference = reference_crps(members, series["v"], "v", 4, scale, 10, TRAIN)
     reference.save(tmp_path / "reference.json")
+    # The multi-start starts of the configs' 4 frames of context and 20 leads.
+    starts = skill_starts(len(series["v"]), 4, 20, 20)
+    context = context_reference_crps(series["v"], "v", 4, starts, scale)
+    context.save(tmp_path / "context_reference.json")
     (tmp_path / "configs" / "analysis").mkdir(parents=True)
     shutil.copy(ROOT / "configs" / "analysis" / "grid.yaml", tmp_path / "configs" / "analysis")
     (tmp_path / "dvc.lock").write_text("schema: '2.0'\n")
@@ -92,6 +101,7 @@ def config(workspace, *overrides):
                 "jax.compilation_cache_dir=null",
                 f"evaluation.drift_band.climatology={workspace / 'climatology.json'}",
                 f"evaluation.reference.path={workspace / 'reference.json'}",
+                f"evaluation.context_reference.path={workspace / 'context_reference.json'}",
                 *ROLLOUTS,
                 *overrides,
             ],
@@ -256,9 +266,15 @@ def test_an_ensembles_members_are_scored_one_group_each_on_validation(workspace)
     scale = np.asarray(
         NormalizationStats.load(workspace / "stats.json").effective_std("per_channel")
     )
-    with mlflow.start_run():
+    with mlflow.start_run() as run:
         scores = score_and_log(Noisy(), root, cfg, scale, None)
 
+    # The skill scores against both references, and their curves per lead.
+    client = mlflow.MlflowClient(tracking_uri=cfg.mlflow.tracking_uri)
+    for name in ("crpss", "context_crpss"):
+        assert f"multistart_{name}_mean" in scores["val"]
+        assert len(client.get_metric_history(run.info.run_id, f"val.multistart_{name}")) == 20
+        assert client.get_metric_history(run.info.run_id, f"val.rollout_{name}")
     members = ["val.member_0", "val.member_1", "val.member_2"]
     assert [group for group in scores if ".member_" in group] == members
     assert scores["val"]["rmse_mean"] == pytest.approx(

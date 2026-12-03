@@ -28,7 +28,14 @@
 #   CRPS skill score against the probabilistic climatology (`reference`
 #   below, 0.477 on average over the validation dataset's scored frames),
 #   0.32 is a skill score of 0.33 (ECMWF's headline ensemble score uses
-#   0.25).
+#   0.25), and against the context climatology (`context_reference`, 0.422
+#   over the multi-start frames) one of 0.24. Kept absolute rather than
+#   relative to either: relative to the climatology it is the same rule
+#   (0.3185-0.322 per lead, horizons within 1), and relative to the context
+#   climatology it would follow that reference's own per-lead wiggles
+#   (0.307-0.331), which moved flow matching's horizons by up to 7 leads
+#   and reordered two of them. Both references stay above 0.32 at every
+#   frame, so no lead of a horizon comes from the context's state alone.
 # report_leads: lead times (1-based) also logged as scalars, besides the full
 #   per-step curve, for the forecast from the context's end and the
 #   multi-start curve (`multistart_crps_lead_<n>`); 40 is the longest
@@ -274,6 +281,15 @@
 #   ~5 min for the stage. Validation only: a training dataset's would have
 #   to leave its own frames out of the members.
 #
+# context_reference: the context climatology, the reference of the
+#   `multistart_context_crpss_*` scores (reported, not selected on; same
+#   module): for each multi-start start, an ensemble of the context_steps
+#   frames before it, the context the forecast is given, the same at every
+#   lead -- what knowing the context's statistics alone scores. Its CRPS
+#   from every start to the end of the validation dataset is the
+#   `context_reference_crps` DVC stage's output `path`, its starts by the
+#   multi-start rule (`multistart`).
+#
 # train_datasets: train datasets also scored the same way, logged as
 #   `train.<name>.*` -- a sanity check of the fit and the train/val gap, not
 #   a basis for decisions, with the same multi-start skill (47 starts on
@@ -315,6 +331,8 @@ tie_break_lead: 10
 reference:
   path: data/processed/reference_crps.json
   member_stride: 10
+context_reference:
+  path: data/processed/context_reference_crps.json
 gate:
   max_scores:
     rollout_energy_rel_error: 0.258

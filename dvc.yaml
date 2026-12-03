@@ -88,6 +88,49 @@ stages:
     outs:
       - data/processed/reference_crps.json
 
+  # The context climatology's CRPS from every multi-start start to the end
+  # of the validation dataset: the reference forecast of the
+  # `multistart_context_crpss_*` skill scores (same module), reported, not
+  # selected on. Its members are each start's context, frames of the
+  # validation dataset before the start; ~3 min.
+  context_reference_crps:
+    cmd: uv run scripts/evaluation/compute_context_reference_crps.py
+    # Code deps: what the script imports, transitively (checked by
+    # tests/training/test_dvc_train_stage.py); the protocol for the
+    # multi-start rule's starts.
+    deps:
+      - data/processed/re16k_t400.zarr
+      - data/processed/normalization_stats.json
+      - scripts/evaluation/compute_context_reference_crps.py
+      - src/mhd_surrogate/__init__.py
+      - src/mhd_surrogate/analysis/__init__.py
+      - src/mhd_surrogate/analysis/fields.py
+      - src/mhd_surrogate/data/__init__.py
+      - src/mhd_surrogate/data/normalization.py
+      - src/mhd_surrogate/evaluation/__init__.py
+      - src/mhd_surrogate/evaluation/protocol.py
+      - src/mhd_surrogate/evaluation/quantities.py
+      - src/mhd_surrogate/evaluation/reference.py
+      - src/mhd_surrogate/models/__init__.py
+      - src/mhd_surrogate/models/base.py
+      - src/mhd_surrogate/utils/__init__.py
+      - src/mhd_surrogate/utils/logging_config.py
+      - src/mhd_surrogate/utils/parallel.py
+    params:
+      - configs/data/re16k.yaml:
+          - zarr_store
+          - train_datasets
+          - val_dataset
+          - context_steps
+      - configs/normalization/per_channel.yaml:
+          - std_mode
+      - configs/evaluation/default.yaml:
+          - context_reference.path
+          - multistart.stride
+          - multistart.leads
+    outs:
+      - data/processed/context_reference_crps.json
+
   # The canonical model (see README "Data versioning (DVC)" -> "Training
   # stage"), in two stages: `train` fits it and stores the checkpoint,
   # `evaluate` scores the stored checkpoint into metrics.json. A change to
@@ -191,6 +234,7 @@ stages:
       - data/processed/normalization_stats.json
       - data/processed/climatology.json
       - data/processed/reference_crps.json
+      - data/processed/context_reference_crps.json
       - configs/analysis/grid.yaml
       - scripts/evaluation/evaluate_checkpoint.py
       - src/mhd_surrogate/__init__.py
@@ -221,8 +265,8 @@ stages:
       - src/mhd_surrogate/utils/jax_determinism.py
       - src/mhd_surrogate/utils/hydra_resolvers.py
     # The keys that change the scores: the pooled rollouts' length and drift
-    # band (with the climatology file above) too, and the reference of the
-    # CRPS skill scores (with its file above). ensemble_size,
+    # band (with the climatology file above) too, and the references of the
+    # CRPS skill scores (with their files above). ensemble_size,
     # member_batch and rollouts.members are left out while the canonical
     # model is deterministic (they can't change its scores: it rolls out
     # once per start), chunk sizes because they're performance knobs.
@@ -242,6 +286,7 @@ stages:
           - rollouts.steps
           - drift_band
           - reference
+          - context_reference
           - train_datasets
     metrics:
       - models/hankel_dmd/metrics.json:
