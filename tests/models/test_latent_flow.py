@@ -274,7 +274,12 @@ def test_the_protocol_streams_and_batches_its_members(fitted):
     streamed = np.concatenate(list(rollout_blocks(fitted, series[:3], 6, 4, seed=2)))
 
     assert is_stochastic(fitted)
-    np.testing.assert_allclose(members[1], fitted.predict(series[1:3], 6, seed=2), rtol=1e-5)
+    # Sampled in a batch, a member equals `predict`'s up to rounding, which
+    # on the GPU puts a value near zero more than rtol alone off (1.2e-7 on
+    # 0.0058): hence an atol, as below.
+    np.testing.assert_allclose(
+        members[1], fitted.predict(series[1:3], 6, seed=2), rtol=1e-5, atol=1e-6
+    )
     np.testing.assert_allclose(streamed, members[1], rtol=1e-5, atol=1e-6)
 
 
