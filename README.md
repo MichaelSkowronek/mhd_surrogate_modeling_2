@@ -102,13 +102,14 @@ scripts/             CLI entry points, same split (plus viz/)
   analysis/          check_*.py, run_all_checks, benchmark_backends
   viz/               make_video, make_all_videos, make_forecast_video
   training/          train, tune, train_codec
-  evaluation/        check_rollout_stability, evaluate_checkpoint, gate_checkpoint, compare_multistart, compute_reference_crps
+  evaluation/        check_rollout_stability, evaluate_checkpoint, gate_checkpoint, compare_multistart, compute_reference_crps,
+                     compute_context_reference_crps
   serving/           promote, fetch_model, check_parity, image_tag, smoke_model, smoke_check
 tests/               mirrors src/ and scripts/ (data/, analysis/, training/, evaluation/, models/, serving/, utils/, viz/)
 deploy/              Kubernetes: kind/ (the local cluster), k8s/ (Kustomize base, overlays,
                      smoke-check, monitoring),
                      argocd/ (Argo CD install + Applications), install-tools.sh, validate.sh
-dvc.yaml, dvc.lock  data pipeline (raw -> zarr -> stats, climatology, reference CRPS) and its pinned hashes
+dvc.yaml, dvc.lock  data pipeline (raw -> zarr -> stats, climatology, the references' CRPS) and its pinned hashes
 data/raw.dvc         DVC pointer to the raw .npy files (.dvc/ holds the remote config)
 configs/             Hydra tree: config.yaml (tune.yaml for the search, train_codec.yaml for codecs) + data/, dataset/, normalization/, model/, codec/, evaluation/, mlflow/, search/ groups
   analysis/          plain-YAML configs (split.yaml, grid.yaml)
@@ -371,8 +372,10 @@ domain-mean velocity that the drift band judges rollouts against (see
 "Usable rollouts"); and `reference_crps` (`scripts/evaluation/`) turns the
 training datasets' frames and the validation dataset into
 `data/processed/reference_crps.json`, the probabilistic climatology's CRPS
-that the skill scores are read against (see "Against a probabilistic
-climatology"). DVC re-runs a stage only when its
+that the skill scores are read against, and `context_reference_crps` the
+validation dataset alone into `data/processed/context_reference_crps.json`,
+the context climatology's (see "Against a probabilistic climatology" and
+"Against the context"). DVC re-runs a stage only when its
 dependencies changed: the stats stage depends on just the `train_datasets` and
 `zarr_store` keys of `configs/data/re16k.yaml` (via `params`), so editing the
 val/test names doesn't invalidate it. `dvc.lock` pins the hash of every input
@@ -408,7 +411,8 @@ Design choices:
 - **The test dataset.** `re16k_t400_5.npy` is in the tracked directory, and
   `dvc pull`/`dvc add` move its bytes around. That's versioning, not reading:
   no stage opens it, `compute_stats` and `compute_climatology` read only
-  `train_datasets`, and `reference_crps` those and the validation dataset.
+  `train_datasets`, `reference_crps` those and the validation dataset, and
+  `context_reference_crps` the validation dataset.
 - **Not in the container.** DVC is a dev dependency, so the runtime image has
   no `dvc`; run `dvc pull`/`repro` on the host, and the container sees the
   results through the `data/` bind mount (and `dvc.lock`, mounted read-only,
@@ -2264,8 +2268,10 @@ neither achievable nor the only thing worth measuring.
   model being its absolute error (see "Ensembles" below and "How candidates
   are ranked"). The selection rule's is measured from 31 starts, every 20
   frames, its CRPS averaged per lead over them (`multistart_*`, see "Skill
-  from many starts"); against a probabilistic climatology it is also a CRPS
-  skill score, reported (see "Against a probabilistic climatology" below). A NaN error counts as over it, so a forecast that blows up
+  from many starts"); against a probabilistic climatology and against the
+  context's own frames it is also a CRPS skill score, reported (see
+  "Against a probabilistic climatology" and "Against the context" below). A
+  NaN error counts as over it, so a forecast that blows up
   loses its skill there instead of scoring the whole length.
 - *Long horizon* (`diagnostics.py`): does the forecast stay on the attractor?
   Relative error of the time-averaged kinetic energy and enstrophy, the ratio
@@ -2546,15 +2552,53 @@ are computed as the scoring computes them from the per-start curves their
 evaluate runs of 2026-12-01 logged (Hankel DMD's run gives its stage's
 numbers to every digit).
 
-The reference is unconditional, and the validation realization isn't a
-random draw from it: an ensemble of the validation context's own 80
-frames, a forecast that knows only which realization it is in and not
-where in it, scores a CRPSS of about +0.09 against the pooled climatology
-over every range of frames. So part of a forecast's skill at long leads
-is the realization's own slow state (such as its bulk flow's level, see
-"Usable rollouts"), which the context gives away, not dynamics. A reference
-conditioned on the context would measure the skill beyond it; it isn't
-built.
+**Against the context** (`reference.py`, 2026-12-02). The climatology is
+unconditional, and the validation realization isn't a random draw from
+it, so part of a forecast's skill against it can be the realization's own
+slow state (its bulk flow's level, say, see "Usable rollouts"), which the
+context gives away, rather than dynamics. The *context climatology*
+measures the skill beyond that: for each start, an ensemble of the 80
+frames of context before it, the same at every lead -- a forecast that
+knows the context's statistics but not where the flow goes from there.
+Its members are consecutive frames, some 10 independent draws (the field
+decorrelates within 6-11 frames), but all 80 are what the forecaster is
+given, and the fair estimate treats them as draws like any ensemble's
+(with 80 members its correction is 1/79 of the pair term). Averaged over
+a frame's elements, both terms of the fair CRPS are mean distances
+between two frames, so one matrix of distances between the validation
+dataset's frames gives every start's ensemble at every frame: the
+`context_reference_crps` DVC stage, ~2.5 min, from the validation dataset
+alone, its starts the multi-start rule's. The scores against it are
+`multistart_context_crpss_*` and, per lead, `val.multistart_context_crpss`
+and `val.rollout_context_crpss`, reported like the climatology's.
+
+Over the multi-start frames it averages 0.422 against the climatology's
+0.479, a skill score of +0.12 (+0.08 to +0.14 per start), about the same
+at every lead (+0.10 over leads 1-10, +0.12 over leads 100-237): the
+latest frame is one member of 80, so the context helps through the
+realization's state, not by being close to the next frames. Against it
+the skill threshold 0.32 is a skill score of 0.24.
+
+| | `multistart_context_crpss_mean` | at lead 1 / 10 / 40 / 100 | `multistart_context_crpss_horizon` | pooled rollouts' curve above 0 up to lead |
+|---|---|---|---|---|
+| Hankel DMD | -0.104 | 0.64 / 0.25 / 0.03 / -0.16 | 44 | 44 |
+| latent_linear | -0.065 | 0.70 / 0.28 / 0.08 / -0.11 | 68 | 68 |
+| U-Net baseline | -1.16 | 0.93 / 0.54 / -0.54 / -1.61 | 23 | 23 |
+| flow matching run 1 | 0.215 | 0.71 / 0.38 / 0.29 / 0.19 | 237 (the cap) | 316 |
+| flow matching seed 43 | 0.179 | 0.71 / 0.38 / 0.29 / 0.15 | 237 | 377 |
+| flow matching noise 0.03 | 0.221 | 0.71 / 0.38 / 0.30 / 0.19 | 237 | 497 |
+
+Flow matching's skill over the 237 leads is mostly dynamics: it stays
+better than the context climatology at every one of them, at a skill
+score of 0.15-0.19 at lead 100, and keeps 65-71% of its mean skill score
+against the climatology (0.18-0.22 of 0.28-0.31). Its long rollouts are
+another matter: their pooled curve falls to the context climatology's at
+leads 316-497, where against the climatology it held to 645-837, so past
+there they know the realization's statistics, not its course. The linear
+models fall to the context climatology at leads 44 and 68 instead of 104
+and 132: their skill between those leads was the context's state, not
+dynamics. The U-Net falls to it at lead 23 instead of 27. The Hankel DMD
+row is again the `evaluate` stage's, the others from the logged curves.
 
 ### Relation to the literature
 
@@ -2636,8 +2680,9 @@ McGreivy & Hakim (2024) name, with weak baselines, as behind
 overoptimistic results in machine learning for fluid PDEs: of the 76
 papers they found claiming to beat a standard numerical method, 60
 compared against a weak one. The baselines here are strong on purpose: a closed-form
-Hankel DMD stays canonical until a learned model passes its gate, and the
-probabilistic climatology is what an ensemble has to beat.
+Hankel DMD stays canonical until a learned model passes its gate, the
+probabilistic climatology is what an ensemble has to beat, and the
+context climatology what its dynamics have to add to the context.
 
 References: Bouthillier et al. (2021), *Accounting for variance in
 machine learning benchmarks*, MLSys; Cawley & Talbot (2010), *On
@@ -2716,15 +2761,15 @@ file must reproduce exactly.
 Validation results (`re16k_t400_6`, 837 scored steps; RMSE in units of the
 training std):
 
-| | persistence | mean field | different realization* | probabilistic climatology† |
-|---|---|---|---|---|
-| RMSE at lead 1 / 10 / 40 | 0.51 / 1.40 / 1.23 | 0.91 / 0.90 / 0.89 | -- | -- |
-| RMSE, mean over all leads | 1.24 | 0.96 | -- | -- |
-| CRPS (absolute error) at lead 1 / 10 / 40 | 0.28 / 0.98 / 0.84 | 0.64 / 0.64 / 0.65 | -- | 0.45 / 0.45 / 0.45 |
-| energy / enstrophy error | 2% / 11% | 29% / 76% | <1% / <3% | -- |
-| divergence ratio | 1.14 | 0.16 | ~1 | -- |
-| spatial spectrum distance (x / y) | 0.08 / 0.05 | 3.9 / 2.6 | 0.02-0.03 / 0.01-0.03 | -- |
-| `u_y` period error / peak power ratio | undefined / 0 | undefined / 0 | 0.15-0.19 / 0.95-1.14 | -- |
+| | persistence | mean field | different realization* | probabilistic climatology† | context climatology‡ |
+|---|---|---|---|---|---|
+| RMSE at lead 1 / 10 / 40 | 0.51 / 1.40 / 1.23 | 0.91 / 0.90 / 0.89 | -- | -- | -- |
+| RMSE, mean over all leads | 1.24 | 0.96 | -- | -- | -- |
+| CRPS (absolute error) at lead 1 / 10 / 40 | 0.28 / 0.98 / 0.84 | 0.64 / 0.64 / 0.65 | -- | 0.45 / 0.45 / 0.45 | 0.45 / 0.45 / 0.41 |
+| energy / enstrophy error | 2% / 11% | 29% / 76% | <1% / <3% | -- | -- |
+| divergence ratio | 1.14 | 0.16 | ~1 | -- | -- |
+| spatial spectrum distance (x / y) | 0.08 / 0.05 | 3.9 / 2.6 | 0.02-0.03 / 0.01-0.03 | -- | -- |
+| `u_y` period error / peak power ratio | undefined / 0 | undefined / 0 | 0.15-0.19 / 0.95-1.14 | -- | -- |
 
 \* train datasets 0 and 10 scored against the validation targets, from
 "Forecast evaluation" above: the right dynamics, the wrong phase.
@@ -2733,6 +2778,11 @@ training std):
 score, not a model (see "Against a probabilistic climatology"). Against it
 persistence scores a skill score of ~0.37 at lead 1 and the mean field
 ~-0.43 at every lead: a point forecast pays for having no spread.
+‡ the context's 80 frames as an ensemble, its fair CRPS at the same
+frames: the reference of the context skill score, not a model (see
+"Against the context"). From this start it is no better than the
+climatology over the first 10 leads, and a skill score of ~0.09 better
+past lead 40.
 
 **Sanity check on training data.** The same evaluation also runs on the
 training datasets listed in `evaluation.train_datasets` (`re16k_t400_0` by

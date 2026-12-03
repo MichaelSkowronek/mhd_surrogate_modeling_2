@@ -15,7 +15,7 @@ from mhd_surrogate.evaluation.evaluate import (
 )
 from mhd_surrogate.evaluation.metrics import CrpsAccumulator, selection_score, skill_horizon
 from mhd_surrogate.evaluation.pooled import RELATIVE, PooledRollouts
-from mhd_surrogate.evaluation.reference import ReferenceCrps
+from mhd_surrogate.evaluation.reference import ContextReferenceCrps, ReferenceCrps
 from mhd_surrogate.evaluation.selection import selection_scores, start_ensembles
 from mhd_surrogate.evaluation.usable import UsableCheck
 from mhd_surrogate.models.baselines import Persistence
@@ -754,31 +754,56 @@ def constant_reference(series, crps=0.02, scale=(1.0, 1.0)):
     )
 
 
-def test_with_a_reference_the_scoring_reports_its_crps_skill_scores():
+def constant_context_reference(series, crps=0.04, context_steps=10, scale=(1.0, 1.0)):
+    """A context climatology scoring `crps` at every frame from each of the
+    multi-start starts 10, 15 and 20 of `series`."""
+    starts = [10, 15, 20]
+    return ContextReferenceCrps(
+        dataset="v",
+        context_steps=context_steps,
+        starts=starts,
+        crps=[[crps] * (len(series) - start) for start in starts],
+        scale=list(scale),
+    )
+
+
+def test_with_references_the_scoring_reports_the_crps_skill_scores_against_each():
     series = make_series()
     model = Offset(series, lambda lead, start: 0.01 + 0.0 * lead)
+    references = {
+        "crpss": constant_reference(series),
+        "context_crpss": constant_context_reference(series),
+    }
 
-    result = run(model, series, check=usable_check(series), reference=constant_reference(series))
+    result = run(model, series, check=usable_check(series), references=references)
 
-    # The absolute error 0.01 against the reference's 0.02 at every lead.
-    np.testing.assert_allclose(result.skill.multistart, np.full(10, 0.5), rtol=1e-3)
-    np.testing.assert_allclose(result.skill.rollouts, np.full(20, 0.5), rtol=1e-3)
-    assert result.scores["multistart_crpss_mean"] == pytest.approx(0.5, rel=1e-3)
-    assert result.scores["multistart_crpss_horizon"] == 10
-    assert result.scores["multistart_crpss_lead_5"] == pytest.approx(0.5, rel=1e-3)
-    assert "multistart_crpss_lead_100" not in result.scores
-    # Without a reference (the training datasets), none.
-    assert run(model, series).skill is None
+    # The absolute error 0.01 against the climatology's 0.02 at every lead,
+    # and against the context climatology's 0.04.
+    for name, skill in (("crpss", 0.5), ("context_crpss", 0.75)):
+        np.testing.assert_allclose(result.skills[name].multistart, np.full(10, skill), rtol=1e-3)
+        np.testing.assert_allclose(result.skills[name].rollouts, np.full(20, skill), rtol=1e-3)
+        assert result.scores[f"multistart_{name}_mean"] == pytest.approx(skill, rel=1e-3)
+        assert result.scores[f"multistart_{name}_horizon"] == 10
+        assert result.scores[f"multistart_{name}_lead_5"] == pytest.approx(skill, rel=1e-3)
+        assert f"multistart_{name}_lead_100" not in result.scores
+    # Without references (the training datasets), none.
+    assert run(model, series).skills == {}
     assert "multistart_crpss_mean" not in run(model, series).scores
 
 
-def test_a_reference_of_other_frames_or_units_is_refused():
-    series = make_series()
-
-    with pytest.raises(ValueError, match="frames"):
-        run(Persistence(), series, reference=constant_reference(series[:-1]))
-    with pytest.raises(ValueError, match="units"):
-        run(Persistence(), series, reference=constant_reference(series, scale=(1.0, 2.0)))
+@pytest.mark.parametrize(
+    "reference, match",
+    [
+        (constant_reference(make_series(29)), "frames"),
+        (constant_reference(make_series(), scale=(1.0, 2.0)), "units"),
+        (constant_context_reference(make_series(29)), "dataset"),
+        (constant_context_reference(make_series(), context_steps=9), "contexts"),
+        (constant_context_reference(make_series(), scale=(1.0, 2.0)), "units"),
+    ],
+)
+def test_a_reference_of_other_frames_or_units_is_refused(reference, match):
+    with pytest.raises(ValueError, match=match):
+        run(Persistence(), make_series(), references={"crpss": reference})
 
 
 def test_the_pooled_checks_count_the_rollouts_and_take_their_medians():

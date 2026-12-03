@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -27,7 +27,7 @@ from mhd_surrogate.evaluation.protocol import (
     start_seeds,
 )
 from mhd_surrogate.evaluation.quantities import to_device
-from mhd_surrogate.evaluation.reference import ReferenceCrps, ReferenceSkill, reference_skill
+from mhd_surrogate.evaluation.reference import ReferenceSkill, reference_skill
 from mhd_surrogate.evaluation.selection import start_ensembles
 from mhd_surrogate.evaluation.stability import QUANTITIES, stability_scores
 from mhd_surrogate.evaluation.usable import UsableCheck
@@ -146,9 +146,9 @@ class Evaluation:
     1, `members` each member's own scores (by seed) and `ensemble` the
     ensemble's per-step curves (CRPS, spread), all of the forecast from the
     context's end; `multistart` is the multi-start skill's per-start curves,
-    `rollouts` the pooled rollouts (None if not rolled out) and `skill` the
-    CRPS skill scores against the probabilistic climatology (None without
-    a reference).
+    `rollouts` the pooled rollouts (None if not rolled out) and `skills` the
+    CRPS skill scores against each reference, by its name (empty without
+    references).
     `predict_seconds` is the wall time of one member's forecast alone (no
     data reading or scoring); it's kept out of `scores`, which must be
     reproducible."""
@@ -160,7 +160,7 @@ class Evaluation:
     multistart: StartSkill
     predict_seconds: float
     rollouts: PooledRollouts | None = None
-    skill: ReferenceSkill | None = None
+    skills: dict[str, ReferenceSkill] = field(default_factory=dict)
 
     @property
     def seconds_per_frame(self) -> float:
@@ -187,7 +187,7 @@ def evaluate(
     bootstrap: BlockBootstrap | None = None,
     check: UsableCheck | None = None,
     rollout_members: int = 2,
-    reference: ReferenceCrps | None = None,
+    references: Mapping | None = None,
     chunk_t: int = DEFAULT_CHUNK_T,
     nperseg: int = NPERSEG,
 ) -> Evaluation:
@@ -219,12 +219,13 @@ def evaluate(
     (`pooled.PooledRollouts.scores`), and the rollouts themselves
     (`Evaluation.rollouts`).
 
-    With a `reference`, the probabilistic climatology's CRPS against
-    `series` (`reference.ReferenceCrps`, in units of the same `scale`),
-    the CRPS skill scores of the multi-start skill and of the pooled
-    rollouts against it (`reference.reference_skill`: the
-    `multistart_crpss_*` scores and `Evaluation.skill`'s curves), reported,
-    not selected on.
+    With `references`, reference forecasts' CRPS against `series` by the
+    name of the skill scores against them (`reference.references_from_config`:
+    the probabilistic climatology's and the context climatology's, in
+    units of the same `scale`), the CRPS skill scores of the multi-start
+    skill and of the pooled rollouts against each
+    (`reference.reference_skill`: the `multistart_<name>_*` scores and
+    `Evaluation.skills`' curves), reported, not selected on.
 
     A stochastic model forecasts an ensemble of `n_members` (a deterministic
     model has one member, whatever `n_members`) from the context's end, seeds
@@ -249,7 +250,8 @@ def evaluate(
     scores are computed from on the host.
     """
     frames = np.asarray(series[:])
-    if reference is not None:
+    references = dict(references or {})
+    for reference in references.values():
         reference.check_scores(len(frames), context_steps, scale)
     _, targets = split_context(frames, context_steps)
     starts = skill_starts(len(frames), context_steps, stride, leads)
@@ -337,9 +339,11 @@ def evaluate(
             nperseg,
         )
         scores.update(rollouts.scores())
-    skill = None
-    if reference is not None:
-        skill = reference_skill(reference, starts, multistart.crps, report_leads, rollouts)
+    skills = {
+        name: reference_skill(reference, starts, multistart.crps, report_leads, rollouts, name)
+        for name, reference in references.items()
+    }
+    for skill in skills.values():
         scores.update(skill.scores)
     return Evaluation(
         scores=scores,
@@ -349,7 +353,7 @@ def evaluate(
         multistart=multistart,
         predict_seconds=stream.first_member_seconds,
         rollouts=rollouts,
-        skill=skill,
+        skills=skills,
     )
 
 

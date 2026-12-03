@@ -1,22 +1,31 @@
 """The probabilistic climatology, the reference of the CRPS skill scores
 (src/mhd_surrogate/evaluation/reference.py)."""
 
+import json
 from itertools import combinations
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from mhd_surrogate.evaluation import reference as reference_module
 from mhd_surrogate.evaluation.metrics import CrpsAccumulator
 from mhd_surrogate.evaluation.pooled import _pooled_curve
 from mhd_surrogate.evaluation.reference import (
+    CLIMATOLOGY,
+    CONTEXT,
+    ContextReferenceCrps,
     ReferenceCrps,
     climatology_crps,
+    context_crps,
+    context_reference_crps,
     frame_crps,
+    frame_distances,
     half_pair_term,
     read_members,
     reference_crps,
     reference_skill,
+    references_from_config,
     skill_score,
 )
 
@@ -45,6 +54,17 @@ def make_reference(crps, first_frame=2, **kwargs):
         source_datasets=["a", "b"],
     )
     return ReferenceCrps(**{**fields, **kwargs})
+
+
+def make_context_reference(crps=([1.0, 2.0, 3.0, 4.0], [5.0, 6.0]), starts=(2, 4), **kwargs):
+    fields = dict(
+        dataset="v",
+        context_steps=2,
+        starts=list(starts),
+        crps=[list(curve) for curve in crps],
+        scale=[1.0, 2.0],
+    )
+    return ContextReferenceCrps(**{**fields, **kwargs})
 
 
 @pytest.mark.parametrize("chunk_t", [1, 3, 32])
@@ -136,6 +156,26 @@ def test_the_reference_records_what_it_scored_and_round_trips(tmp_path):
     assert ReferenceCrps.load(tmp_path / "ref.json") == reference
 
 
+def test_the_saved_reference_keeps_its_field_order():
+    """The DVC output's bytes: a field of the shared base would come first."""
+    assert list(json.loads(make_reference([0.5]).model_dump_json())) == [
+        "dataset",
+        "first_frame",
+        "crps",
+        "scale",
+        "member_stride",
+        "n_members",
+        "source_datasets",
+    ]
+    assert list(json.loads(make_context_reference().model_dump_json())) == [
+        "dataset",
+        "context_steps",
+        "starts",
+        "crps",
+        "scale",
+    ]
+
+
 @pytest.mark.parametrize(
     "fields, match",
     [
@@ -202,7 +242,7 @@ def test_at_gives_the_crps_at_each_starts_leads():
     np.testing.assert_array_equal(reference.at([10, 12], 3), [[1, 2, 3], [3, 4, 5]])
     with pytest.raises(ValueError, match="run past"):
         reference.at([12], 4)
-    with pytest.raises(ValueError, match="run past"):
+    with pytest.raises(ValueError, match="outside"):
         reference.at([9], 2)
 
 
@@ -284,3 +324,140 @@ def test_reference_skill_scores_the_rollouts_curve_against_the_same_starts():
             [],
             SimpleNamespace(**{**vars(rollouts), "crps_starts": count + 1}),
         )
+
+
+@pytest.mark.parametrize("chunk", [2, 64])
+def test_the_frame_distances_are_the_mean_absolute_differences_of_every_early_pair(
+    chunk, monkeypatch
+):
+    monkeypatch.setattr(reference_module, "MEMBER_CHUNK", chunk)
+    frames = np.random.default_rng(4).normal(size=(7, 2, 3, 2)).astype(np.float32)
+
+    distances = frame_distances(frames, rows=3)
+
+    for i, j in np.ndindex(7, 7):
+        if i == j or min(i, j) < 3:
+            assert distances[i, j] == pytest.approx(np.abs(frames[i] - frames[j]).mean(), rel=1e-6)
+        else:
+            assert np.isnan(distances[i, j])
+
+
+@pytest.mark.parametrize("chunk", [2, 64])
+def test_each_starts_context_climatology_is_the_ensemble_of_its_context(chunk, monkeypatch):
+    """Against the climatology's computation with the context's frames as
+    its members, the start's own frame first."""
+    monkeypatch.setattr(reference_module, "MEMBER_CHUNK", chunk)
+    truth = np.random.default_rng(5).normal(size=(14, 2, 4, 3)).astype(np.float32)
+    scale = [1.0, 2.0]
+
+    reference = context_reference_crps(truth, "v", 3, [3, 5, 9], scale)
+
+    assert reference.n_frames == 14
+    for start, curve in zip(reference.starts, reference.crps):
+        members = read_members([truth[start - 3 : start]], 1, scale)
+        assert curve == pytest.approx(climatology_crps(members, truth, start, scale), rel=1e-6)
+
+
+def test_a_context_needs_two_frames_before_its_start():
+    distances = frame_distances(numbered(6), rows=6)
+
+    with pytest.raises(ValueError, match="2 members"):
+        context_crps(distances, [3], 1)
+    with pytest.raises(ValueError, match="no 3 frames"):
+        context_crps(distances, [2], 3)
+    with pytest.raises(ValueError, match="no 3 frames"):
+        context_crps(distances, [6], 3)
+
+
+def test_the_context_reference_records_what_it_scored_and_round_trips(tmp_path):
+    reference = make_context_reference()
+    reference.save(tmp_path / "context.json")
+
+    assert reference.n_frames == 6
+    assert ContextReferenceCrps.load(tmp_path / "context.json") == reference
+
+
+@pytest.mark.parametrize(
+    "fields, match",
+    [
+        (dict(starts=[], crps=[]), "starts"),
+        (dict(starts=[2]), "starts"),
+        (dict(starts=[4, 2], crps=[[5.0, 6.0], [1.0, 2.0, 3.0, 4.0]]), "increase"),
+        (dict(starts=[1, 4], crps=[[1.0] * 5, [5.0, 6.0]]), "increase"),
+        (dict(crps=[[1.0, 2.0, 3.0], [5.0, 6.0]]), "end of the dataset"),
+        (dict(crps=[[1.0, 2.0, 0.0, 4.0], [5.0, 6.0]]), "crps"),
+        (dict(crps=[[1.0, 2.0, 3.0, 4.0], [5.0, float("inf")]]), "crps"),
+        (dict(scale=[1.0, 0.0]), "scale"),
+    ],
+)
+def test_an_inconsistent_context_reference_is_refused(fields, match):
+    with pytest.raises(ValueError, match=match):
+        make_context_reference(**fields)
+
+
+def test_the_context_reference_must_score_the_forecasts_dataset_and_contexts_in_its_units():
+    reference = make_context_reference()
+
+    reference.check_scores(6, 2, np.array([1.0, 2.0]))
+    with pytest.raises(ValueError, match="6-frame dataset"):
+        reference.check_scores(7, 2, [1.0, 2.0])
+    with pytest.raises(ValueError, match="contexts"):
+        reference.check_scores(6, 3, [1.0, 2.0])
+    with pytest.raises(ValueError, match="units"):
+        reference.check_scores(6, 2, [1.0, 1.0])
+
+
+def test_the_context_reference_gives_each_starts_own_curve():
+    reference = make_context_reference()
+
+    np.testing.assert_array_equal(reference.at([4, 2], 2), [[5, 6], [1, 2]])
+    with pytest.raises(ValueError, match="no ensemble for start 3"):
+        reference.at([3], 1)
+    with pytest.raises(ValueError, match="run past"):
+        reference.at([2, 4], 3)
+    mean, count = reference.to_the_end([2, 4], steps=100)
+    assert mean == pytest.approx([3, 4, 3, 4])
+    np.testing.assert_array_equal(count, [2, 2, 1, 1])
+    mean, count = reference.to_the_end([2, 4], steps=1)
+    assert mean == pytest.approx([3])
+    np.testing.assert_array_equal(count, [2])
+
+
+def test_the_context_reference_from_config_must_score_the_validation_contexts(tmp_path):
+    make_context_reference().save(tmp_path / "context.json")
+    make_reference([0.5] * 4).save(tmp_path / "ref.json")
+    evaluation = SimpleNamespace(
+        reference=SimpleNamespace(path=tmp_path / "ref.json", member_stride=10),
+        context_reference=SimpleNamespace(path=tmp_path / "context.json"),
+    )
+    data = SimpleNamespace(
+        train_datasets=["a", "b"], test_dataset="t", val_dataset="v", context_steps=2
+    )
+
+    references = references_from_config(evaluation, data)
+
+    assert list(references) == [CLIMATOLOGY, CONTEXT]
+    assert isinstance(references[CONTEXT], ContextReferenceCrps)
+    for changed in (dict(val_dataset="w"), dict(context_steps=3)):
+        with pytest.raises(ValueError, match="recompute"):
+            ContextReferenceCrps.from_config(
+                evaluation, SimpleNamespace(**{**vars(data), **changed})
+            )
+
+
+def test_the_skill_scores_are_named_for_their_reference():
+    reference = make_context_reference()
+
+    skill = reference_skill(
+        reference, [2, 4], np.array([[0.5, 1.0], [2.5, 3.0]]), [2], name=CONTEXT
+    )
+
+    # The averaged curve 1.5, 2 against the starts' 3, 4.
+    assert skill.multistart == pytest.approx([0.5, 0.5])
+    assert skill.scores == pytest.approx(
+        {
+            "multistart_context_crpss_mean": 0.5,
+            "multistart_context_crpss_horizon": 2,
+            "multistart_context_crpss_lead_2": 0.5,
+        }
+    )

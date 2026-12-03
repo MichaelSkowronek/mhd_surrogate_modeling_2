@@ -14,7 +14,12 @@ import mhd_surrogate.utils.hydra_resolvers  # noqa: F401
 import mlflow
 from mhd_surrogate.data.climatology import climatology_from_series, domain_mean_series
 from mhd_surrogate.data.normalization import compute_normalization_stats
-from mhd_surrogate.evaluation.reference import read_members, reference_crps
+from mhd_surrogate.evaluation.protocol import skill_starts
+from mhd_surrogate.evaluation.reference import (
+    context_reference_crps,
+    read_members,
+    reference_crps,
+)
 from mhd_surrogate.models.latent_linear import LatentLinear
 from mhd_surrogate.models.registry import load_model
 from mhd_surrogate.training import startup
@@ -69,6 +74,10 @@ def workspace(tmp_path, monkeypatch):
     members = read_members([series[k] for k in TRAIN], 10, scale)
     reference = reference_crps(members, series["v"], "v", 4, scale, 10, TRAIN)
     reference.save(tmp_path / "reference.json")
+    # The multi-start starts of the configs' 4 frames of context and 20 leads.
+    starts = skill_starts(len(series["v"]), 4, 20, 20)
+    context = context_reference_crps(series["v"], "v", 4, starts, scale)
+    context.save(tmp_path / "context_reference.json")
     (tmp_path / "configs" / "analysis").mkdir(parents=True)
     shutil.copy(ROOT / "configs" / "analysis" / "grid.yaml", tmp_path / "configs" / "analysis")
     (tmp_path / "dvc.lock").write_text("schema: '2.0'\n")
@@ -115,6 +124,7 @@ def training_config(workspace, *overrides):
                 "jax.compilation_cache_dir=null",
                 f"evaluation.drift_band.climatology={workspace / 'climatology.json'}",
                 f"evaluation.reference.path={workspace / 'reference.json'}",
+                f"evaluation.context_reference.path={workspace / 'context_reference.json'}",
                 *ROLLOUTS,
                 *overrides,
             ],
