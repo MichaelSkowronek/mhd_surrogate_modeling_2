@@ -35,7 +35,12 @@ from mhd_surrogate.evaluation.protocol import (
 )
 from mhd_surrogate.evaluation.quantities import DEFAULT_CHUNK_T, to_device
 from mhd_surrogate.evaluation.stability import DeviceQuantities
-from mhd_surrogate.evaluation.usable import DeviceRolloutQuantities, UsableCheck, rollout_scores
+from mhd_surrogate.evaluation.usable import (
+    DeviceRolloutQuantities,
+    UsableCheck,
+    band_keys,
+    rollout_scores,
+)
 
 # A rollout's scores counted rather than averaged over a validation's rollouts.
 _COUNTED = ("stable_steps", "in_band", "usable")
@@ -99,7 +104,10 @@ def selection_scores(
     `rollout_<name>` medians, and `rollouts`, `usable_rollouts` and
     `in_band_rollouts` count them; each one's `rollout_<k>_stable_steps`
     and `rollout_<k>_peak_ratio` are kept for `RunSelection`, which pools
-    them over a window.
+    them over a window, and its band scores (`rollout_<k>_<channel>_clim_
+    offset` and `_clim_std_ratio`, `usable.band_scores`) for the finalists'
+    sensitivity check (`sensitivity.window_rollouts`), which re-judges the
+    window's rollouts under another band.
 
     A stochastic model is scored as an ensemble of `members` at every start
     (the validations' seeds, `protocol.start_seeds`: each start's own, never
@@ -156,6 +164,11 @@ def selection_scores(
         "rollout_steps": float(check.steps),
         **{f"rollout_{k}_stable_steps": r["stable_steps"] for k, r in enumerate(rollouts)},
         **{f"rollout_{k}_peak_ratio": value for k, value in enumerate(peaks)},
+        **{
+            f"rollout_{k}_{key}": r[key]
+            for k, r in enumerate(rollouts)
+            for key in band_keys(check.climatology.channel_names)
+        },
         "rollouts": float(len(rollouts)),
         "in_band_rollouts": float(sum(r["in_band"] for r in rollouts)),
         "usable_rollouts": float(usable),

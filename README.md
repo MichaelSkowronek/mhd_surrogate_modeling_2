@@ -92,7 +92,7 @@ src/mhd_surrogate/   importable package, split by pipeline stage
   training/          mlflow_utils, tracking, startup, export, mlflow_model, run, scoring, gating, trainer, tuning,
                      mlflow_codec, codec_run
   evaluation/        protocol, metrics, quantities, stability, usable, selection, rollout, gate, diagnostics, ensemble, pooled, evaluate,
-                     bootstrap, reconstruction, reference
+                     bootstrap, reconstruction, reference, sensitivity
   models/            base (interface), baselines, snapshots, dmd, hankel_dmd, neural, unet, registry,
                      codec (codec interface + registry), pod_codec, latent, latent_linear, flow, latent_flow
   serving/           promotion, fetch, stream, schemas, app, client, metrics
@@ -103,7 +103,7 @@ scripts/             CLI entry points, same split (plus viz/)
   viz/               make_video, make_all_videos, make_forecast_video
   training/          train, tune, train_codec
   evaluation/        check_rollout_stability, evaluate_checkpoint, gate_checkpoint, compare_multistart, compute_reference_crps,
-                     compute_context_reference_crps
+                     compute_context_reference_crps, check_sensitivity
   serving/           promote, fetch_model, check_parity, image_tag, smoke_model, smoke_check
 tests/               mirrors src/ and scripts/ (data/, analysis/, training/, evaluation/, models/, serving/, utils/, viz/)
 deploy/              Kubernetes: kind/ (the local cluster), k8s/ (Kustomize base, overlays,
@@ -2600,6 +2600,105 @@ and 132: their skill between those leads was the context's state, not
 dynamics. The U-Net falls to it at lead 23 instead of 27. The Hankel DMD
 row is again the `evaluate` stage's, the others from the logged curves.
 
+### Does the decision survive its numbers?
+
+The rule's numbers were each set by a judgement on the data at hand: the
+skill threshold of 0.32, the usable fraction's 0.8, the stability limit
+of 2 and the drift band's 1 unit. So before a search's winner is promoted, the decision between its
+finalists is re-made with each number moved a step either side, one at a
+time (`scripts/evaluation/check_sensitivity.py`,
+`evaluation/sensitivity.py`; the steps are the evaluation config's
+`sensitivity`):
+
+| number | base | neighbours | the step |
+|---|---|---|---|
+| skill threshold | 0.32 | 0.30, 0.34 | where flow matching's horizon moves most: run 1's is 39 / 77 / 110 |
+| usable threshold | 0.8 | 0.7, 0.9 | one rollout of a 10-rollout window (0.75 or 0.85 would ask for the same 8 or 9 of 10) |
+| stability limit | 2 | 1.5, 3 | half and twice the allowed excess over the truth's largest block; no real flow comes near 1.5, blow-ups go far past 3 |
+| band offset | 1 | 0.75, 1.25 | about the bulk-flow drift that fails seed 43's rollouts: 32 / 40 / 51 of its 62 usable |
+
+Re-deciding takes no forecast, only logged scores:
+
+- The final scoring's per-start CRPS curves (`multistart/val.json`) give
+  the horizon and its tie-break at another threshold.
+- Each rollout's peak ratio, stable steps and band scores re-judge it
+  under another stability limit or band. That covers the pooled rollouts (`rollouts/val.json`) and, for an
+  iterative finalist, the rollouts of the validations around its kept
+  epoch: each validation logs them as `val_monitor.rollout_<k>_<channel>_clim_offset`
+  and `_clim_std_ratio`.
+- The fractions meet another threshold, in the ranking and in the gate.
+
+The stability limit's neighbours rest on a measurement. Across the 7
+training records and the validation one, about 8,000 frames, no
+100-frame block of energy or enstrophy exceeds 1.01 times the validation
+truth's largest, so a real flow passes even 1.5 with room to spare.
+Blow-ups go far past 3 (the U-Net's reach 28 times here). Flow matching
+sits in between: half of run 1's rollouts peak above 1.9, and they
+aren't blowing up but running hot for 3000 steps.
+
+Under another limit, whether a rollout stays stable over all its steps
+is exact: its peak ratio is over the whole rollout. How long a failing
+one stays stable is only bounded, and with it the median stable steps.
+That median ranks only finalists that fail the gate. A finalist that
+passes has most of its ranked rollouts usable (the threshold is above a
+half), so their median is all 3000 steps, and the winner never rests on
+a bound.
+
+The check is conditional on the checkpoints the base rule kept. Early stopping kept
+one epoch per run, so a variant can re-rank the finalists but not
+re-choose their epochs. Before any variant, the base rule must reproduce
+every finalist's logged fractions and horizon, or the script stops: then
+its inputs aren't the decision's.
+
+The finalists are ranked the way the rule ranks candidates, on what it
+reads after the final scoring:
+
+1. the usable fraction the gate checks against the threshold. For an
+   iterative finalist that is its window around the kept epoch; for a
+   closed-form fit, its pooled rollouts;
+2. those rollouts' median stable steps;
+3. the final scoring's multi-start skill horizon and its tie-break. A
+   finalist short of full stability goes by its median peak ratio
+   instead.
+
+The winner is the best-ranked finalist that passes the gate, both
+fractions included.
+
+Early stopping's guard doesn't apply here: an epoch none of whose own two
+rollouts is usable can't count as reaching the threshold in training,
+where those two are the only direct look at its network. A finalist's
+network has since been rolled out from every start by the final scoring,
+and the gate checks those rollouts. So among the finalists that pass the
+gate, which all reach the threshold and stay stable over a median of all
+3000 steps, the skill horizon and its tie-break decide. Steps 1 and 2
+order the finalists that fail.
+
+The base rule decides. Suppose another finalist wins under some
+neighbour. Then the finalists are inseparable at the rule's resolution,
+and that calls for more evidence (cross-validation over the
+realizations), not for the setting that gives the preferred answer. A
+decision that holds doesn't make the winner better than its scores, and
+the neighbours aren't moved after a result.
+
+Run on the kept reference checkpoints (2026-12-03), the decision holds
+under all eight neighbours: latent_linear (horizon 11) over Hankel DMD
+(9), the only two that pass the gate. Both stay within 0.93 of the
+truth's peak.
+
+The three flow-matching checkpoints were trained before the validations'
+band scores were logged. They have no window fraction, so they fail that
+check whatever the setting. Their pooled rollouts alone show where they
+stand:
+
+- noise 0.03 would pass the 0.8 check under every setting (86% with the
+  1.5 stability limit, 94-98% otherwise);
+- seed 43 would pass only with the 1.25 band (82%);
+- run 1 would pass under none: 52%, 37% at the 1.5 limit, 74% at 3.
+
+Between run 1 and noise 0.03, the threshold alone would flip the order:
+77 against 75 leads at 0.32, but 110 against 112 at 0.34. Had both passed
+the gate, the check would have called them inseparable.
+
 ### Relation to the literature
 
 No published protocol fits this project whole. Benchmarks score
@@ -2627,6 +2726,7 @@ grew them with:
 | decide on validation, read test once, refit, report every seed | selection bias in model evaluation (Cawley & Talbot 2010); variance in ML benchmarks (Bouthillier et al. 2021) |
 | the gate against the incumbent, with margins | a champion/challenger comparison with non-inferiority margins |
 | cross-validation over the realizations, in reserve | grouped cross-validation (Roberts et al. 2017) |
+| the decision re-made with each of the rule's numbers moved a step | a sensitivity (multiverse) analysis of the analyst's choices (Steegen et al. 2016) |
 
 Where it departs from them, and why:
 
@@ -2669,7 +2769,8 @@ Where it departs from them, and why:
   share one 917-frame trajectory's events. That is the largest gap, one
   of sample size rather than of metrics. Cross-validation over the
   realizations is the remedy, kept for finalists the rule can't tell
-  apart, at one training per fold.
+  apart (the sensitivity check above says when), at one training per
+  fold.
 
 One criticism from that literature applies here. The rule grew pull
 request by pull request (#95 to #112), each change a response to what
@@ -2683,6 +2784,9 @@ compared against a weak one. The baselines here are strong on purpose: a closed-
 Hankel DMD stays canonical until a learned model passes its gate, the
 probabilistic climatology is what an ensemble has to beat, and the
 context climatology what its dynamics have to add to the context.
+The rule's numbers are the other half: the sensitivity check re-makes a
+search's decision with each of them moved a step, so a winner that owes
+its place to where a line was drawn shows up before it's promoted.
 
 References: Bouthillier et al. (2021), *Accounting for variance in
 machine learning benchmarks*, MLSys; Cawley & Talbot (2010), *On
@@ -2702,7 +2806,9 @@ Well](https://arxiv.org/abs/2412.00568); Politis & Romano (1992), *A
 circular block-resampling procedure for stationary data*; Rasp et al.
 (2024), [WeatherBench 2](https://arxiv.org/abs/2308.15560); Roberts et
 al. (2017), *Cross-validation strategies for data with temporal,
-spatial, hierarchical, or phylogenetic structure*, Ecography; Tashman
+spatial, hierarchical, or phylogenetic structure*, Ecography; Steegen et
+al. (2016), *Increasing transparency through a multiverse analysis*,
+Perspectives on Psychological Science; Tashman
 (2000), *Out-of-sample tests of forecasting accuracy: an analysis and
 review*, Int. J. Forecasting; Vlachas et al. (2020),
 [arXiv:1910.05266](https://arxiv.org/abs/1910.05266); Watt-Meyer et al.
