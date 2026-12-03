@@ -147,6 +147,13 @@ def band_scores(mean_velocity: np.ndarray, climatology: Climatology) -> dict[str
     return scores
 
 
+def band_keys(channel_names) -> list[str]:
+    """The names of `band_scores`' scores, per channel."""
+    return [
+        f"{name}_{score}" for name in channel_names for score in ("clim_offset", "clim_std_ratio")
+    ]
+
+
 def in_band(scores: Mapping[str, float], check: UsableCheck) -> bool:
     """Whether `band_scores` are within the check's limits for every channel
     (a NaN is outside)."""

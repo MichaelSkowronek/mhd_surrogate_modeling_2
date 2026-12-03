@@ -290,6 +290,32 @@
 #   `context_reference_crps` DVC stage's output `path`, its starts by the
 #   multi-start rule (`multistart`).
 #
+# sensitivity: the neighbouring values of the rule's numbers that the
+#   decision between a search's finalists is re-checked under, one at a
+#   time (scripts/evaluation/check_sensitivity.py,
+#   src/mhd_surrogate/evaluation/sensitivity.py), from logged scores only.
+#   The base rule decides; another winner under any of them says the
+#   finalists are inseparable at the rule's resolution, which calls for
+#   cross-validation over the realizations. Not read by training or the
+#   scoring. Each a step either side that the data can resolve:
+#   `skill_threshold` 0.32 +- 0.02, where flow matching's horizon moves
+#   most (77 at 0.32, 39 at 0.30, 110 at 0.34 for run 1); `usable_threshold`
+#   0.8 +- 0.1, a whole rollout of a 10-rollout window (0.75 or 0.85 would
+#   need the same 8 or 9 of 10 as 0.8 and 0.9); `max_ratio`
+#   (`stability.max_ratio`) 1.5 and 3, half and twice the excess over the
+#   truth's largest block that the limit of 2 allows: no real flow comes
+#   near either (the training and validation records' 100-frame blocks
+#   stay within 1.01 times the validation truth's largest, 2026-12-03),
+#   and blow-ups go far past both (U-Net 28x), while flow matching's
+#   rollouts sit across them (run 1's peaks: median 1.90, 90th percentile
+#   4.2; usable 23, 32, 46 of 62 at 1.5, 2, 3); `max_offset`
+#   (`drift_band.max_offset`) 1 +- 0.25 units, across the drift that
+#   fails flow matching's rollouts (seed 43's pooled rollouts: 32, 40 and
+#   51 of 62 usable at 0.75, 1 and 1.25). Under another `max_ratio` a
+#   rollout's stability over all its steps is exact (its peak ratio is
+#   over the whole rollout) but a failing one's stable steps are only
+#   bounded, which orders only finalists that fail the gate.
+#
 # train_datasets: train datasets also scored the same way, logged as
 #   `train.<name>.*` -- a sanity check of the fit and the train/val gap, not
 #   a basis for decisions, with the same multi-start skill (47 starts on
@@ -342,4 +368,9 @@ gate:
   min_scores:
     usable_rollout_fraction: 0.8
     usable_fraction: 0.8
+sensitivity:
+  skill_threshold: [0.30, 0.34]
+  usable_threshold: [0.7, 0.9]
+  max_ratio: [1.5, 3.0]
+  max_offset: [0.75, 1.25]
 train_datasets: [re16k_t400_0]

@@ -553,6 +553,9 @@ def test_a_stable_rollout_outside_the_drift_band_is_not_usable():
     assert shifted["rollout_stable_steps"] == 20 and shifted["in_band_rollouts"] == 0
     assert shifted["usable_rollouts"] == 0 and shifted["rollout_u_x_clim_offset"] > 2
     assert truth["in_band_rollouts"] == truth["usable_rollouts"] == 1
+    # Each rollout's band scores, for the sensitivity check to re-judge it.
+    for key in ("u_x_clim_offset", "u_x_clim_std_ratio", "u_y_clim_offset", "u_y_clim_std_ratio"):
+        assert shifted[f"rollout_0_{key}"] == shifted[f"rollout_{key}"]
 
 
 def test_a_validations_rollouts_draw_new_seeds_and_start_at_multistart_starts():

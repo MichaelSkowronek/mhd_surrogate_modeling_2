@@ -171,6 +171,23 @@ conventions below; it shifts which tools are worth reaching for at all.
   seeds selected on validation), not a reason to loosen the limits or to
   retry until it passes. The same pull request promotes and pins the
   model (see "Serving and deployment").
+- Before a search's winner is promoted, the decision between its
+  finalists is re-made with each of the rule's numbers (skill threshold,
+  usable threshold, stability limit, band offset) moved to its
+  neighbours in `configs/evaluation/default.yaml`'s `sensitivity`, one at
+  a time (`scripts/evaluation/check_sensitivity.py`, from logged scores
+  only).
+  The finalists are ranked as the rule ranks candidates, on the
+  fraction the gate checks (`evaluate.candidate_fraction`), but without
+  the guard on an epoch's own rollouts (the gate's pooled rollouts are
+  the finalist's own), and the winner is the best that passes the gate. The base rule decides. If
+  another finalist wins under any neighbour, the finalists are
+  inseparable at the rule's resolution. That calls for more evidence
+  (cross-validation over the realizations), never for the setting that
+  gives the preferred winner, and the neighbours aren't moved after a
+  result. Each validation logs its rollouts' band scores
+  (`selection_scores`) so that an iterative finalist's window can be
+  re-judged.
 - The test evaluation applies the validation protocol unchanged: its
   starts by the rule, the same pooled rollouts, stability judged against
   the test truth's own scored frames, and the climatology and the scoring
