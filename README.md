@@ -507,9 +507,9 @@ would have become the canonical model, `metrics.json` and all. The `gate`
 stage applies the selection rule's guardrails to the canonical model itself
 (`evaluation/gate.py`), on the final scoring's pooled rollouts: at least
 80% of them usable (stable over 3000 steps, the same 100-step blocks and
-2x threshold, and in the climatological drift band), its usable fraction
-at least 0.8, and the medians of their energy and enstrophy errors and
-spectrum distances within limits (`configs/evaluation/default.yaml`,
+2x threshold, and in the climatological drift band) and the medians of
+their energy and enstrophy errors and spectrum distances within limits
+(`configs/evaluation/default.yaml`,
 `gate`; see "Pooled rollouts"). When it fails, the command exits non-zero: `dvc repro` stops and
 the stage stays stale in `dvc status`, while `gate.json` and the printed
 failures say what went wrong. That alone doesn't keep the failed model out
@@ -523,7 +523,7 @@ lock records, and `gate.json` must say `passed`. So a commit is green only if
 the gate passed on exactly the committed model and scores. The limits are **frozen when a model becomes canonical**:
 its validation scores then plus the margins a replacement may be worse by
 (0.03 on the errors, 0.05 on the spectra), currently Hankel DMD's; the
-fractions' limits are absolute and the same for every model. They are
+usable fraction's limit is absolute and the same for every model. They are
 not the last `metrics.json`: limits that followed each retrain would let
 every retrain get a margin worse than the one before and the bar drift down.
 Replacing the canonical model stays a decision made on validation runs;
@@ -575,8 +575,8 @@ run, sweep and model, with its metric histories -- exploration happens there,
 through Hydra multiruns and Ray Tune. DVC answers a different question for
 the few canonical artifacts: exactly what produced this, and is it still up
 to date? `dvc exp run` is deliberately not used for sweeps, so there aren't
-two experiment systems to look in. The final evaluation (refit the finalists
-on train + val, score them on test, see "How validation and test are used")
+two experiment systems to look in. The final evaluation (score the frozen
+finalists' checkpoints on test, see "How validation and test are used")
 will become stages too, added only once the finalists are frozen and marked
 `frozen: true`, so `dvc repro` can never re-read the test set by accident.
 
@@ -646,34 +646,28 @@ read once, at the end:
 
 1. Freeze the finalists: the baselines plus the learned models chosen on
    validation.
-2. Refit each on train + val. A refit can't early-stop (there is no held-out
-   data left), so it uses the epoch count from its tuned run, unscaled: the
-   usable fraction that vouches for that epoch count was measured per epoch,
-   and the validation dataset lengthens an epoch by only 13% (917 frames on
-   7115). An iteratively trained finalist is refit five times, with seeds
-   0-4, fixed before any test score exists. One refit is one draw, and a
-   stable validation epoch is often a lucky one (see the usable fraction
-   below): the U-Net baseline's stable fraction is 0.2, so a single refit of it would come
-   out stable about one time in five, and on that draw the table would show
-   it beating Hankel DMD against all the validation evidence; on the others,
-   a rerun with another seed would be choosing after seeing test. A
-   closed-form fit (DMD, the mean field) is the same model on every refit,
-   so it is fit once. The normalization stats are recomputed over
-   train + val as well: normalization is just the first step of fitting a
-   model, and fitting it on less data than the rest of the model would need a
-   reason of its own. (During development they stay train-only, as the
-   `compute_stats` stage computes them now; the train + val stats will be a
-   separate output when the final evaluation is built.) The baselines are
-   refit too (the mean field over all 8 datasets), so the comparison stays
-   fair.
+2. Fix what each is scored as, before any test score exists. A
+   closed-form finalist (DMD, the mean field) is the model fit on the
+   training datasets and validated, the same on every fit. An iteratively
+   trained one is five runs of its recipe, seeds 0-4, each trained on the
+   training datasets and early-stopped on validation, the served
+   checkpoint among them; their checkpoints are exempt from pruning until
+   the test evaluation has scored them. One run is one draw, and a stable validation
+   epoch is often a lucky one (see the usable fraction below): the U-Net
+   baseline's stable fraction is 0.2, so a single run of it would come out
+   stable about one time in five, and on that draw the table would show it
+   beating Hankel DMD against all the validation evidence; on the others,
+   a rerun with another seed would be choosing after seeing test. Nothing
+   is refit on train + val (below).
 3. Score all of them on test in one evaluation, and report that table. For
-   an iterative finalist it gives the share of its seeds stable on test
-   (beside its validation usable fraction, the prediction) and each score's
-   median over the seeds, every seed's scores listed with it; a mean would
-   be meaningless once one seed's energy error is in the hundreds. No seed
-   is picked. A generative finalist's seeds are training seeds; each
-   refit's ensemble is scored as on validation. Nothing is changed or chosen
-   after seeing it.
+   an iterative finalist it gives the share of its seeds whose pooled
+   rollouts on test are at least 80% usable, as the gate requires on
+   validation (beside that share on validation, the prediction), and each
+   score's median over the seeds, every seed's test scores listed beside
+   its validation ones; a mean would be meaningless once one seed's energy
+   error is in the hundreds. No seed is picked. A generative finalist's
+   seeds are training seeds; each one's ensemble is scored as on
+   validation. Nothing is changed or chosen after seeing it.
 
 The test evaluation applies the validation protocol unchanged, written
 down before it exists: its starts by the rule (every 20 frames from the
@@ -681,12 +675,38 @@ context's end, as many as are followed by 237 frames of truth; "Skill
 from many starts"), the same pooled rollouts from them, stability judged
 against the test truth's own scored frames, and the climatology and the
 scoring units (the training std) from the DVC pipeline's training
-datasets, not a refit's: they are references the scores are read
-against, not part of fitting. The test dataset's length isn't documented
-here and isn't read to plan it.
+datasets: they are references the scores are read against. The test
+dataset's length isn't documented here and isn't read to plan it.
 
 Reporting every finalist's test score side by side is the point of step 3;
 what would spoil the test set is going back to iterate after looking at it.
+
+**No refit on train + val** (dropped 2026-12-04, before any finalist
+existed). The plan had been to refit each finalist on train + val, an
+iterative one for the epoch count of its tuned run, and score the refits
+on test: one more realization to learn from, ~13% more frames. It would
+have made a worse test:
+
+- The served model is trained on the training datasets only, because the
+  gate judges it on validation. A refit's test score would describe a
+  model nobody serves, and nothing measured on validation would vouch for
+  it.
+- A refit can't be checked before test. With no held-out data left, an
+  iterative refit stops at a fixed epoch count, and whether that epoch's
+  network comes out usable is a draw (below) that only test would reveal.
+- It would be a code path run once: a learning-rate schedule that decays
+  over the fixed epoch count trains differently from the run that chose
+  it, whose schedule ran longer, and stopping inside a longer one is new
+  code, both exercised for the first time on test's behalf.
+- A skill floor for an iterative canonical model, and a margin a
+  challenger must beat the incumbent by, need the spread over training
+  seeds on validation, which the five validated runs give and refits
+  wouldn't.
+
+The normalization stats stay the training datasets' (`compute_stats`),
+as the served model's are. The window around the kept epoch (below),
+which also vouched for the refit's epoch count, stays in training on its
+other grounds, but left the gate.
 
 **How candidates are ranked.** A surrogate is useful for as long as its
 forecast stays close to the truth, and only if it stays bounded after that.
@@ -700,15 +720,16 @@ leading steps stay bounded, 3000 for a stable one), then the validation
 **skill horizon** (lead steps with CRPS <= 0.32, averaged over 31 starts
 and capped at 237 leads; see "Skill from many starts" below), ties broken
 by **CRPS at lead 10** (at the cap, by the mean CRPS over the 237 leads).
-During training, a validation of an iterative (neural) run rolls out
-twice and is judged with the rollouts of the 5 validations nearest its
-epoch (2 either side, shifted inward at the ends of the run;
-`evaluation.stability.neighbors`), all 10 pooled for the fraction and the
-stable steps, while the skill is its own; validations sharing a window
-(the first and last 3 of a run) are told apart by their own two rollouts
-and skill, and an epoch neither of whose own two is usable doesn't count
-as reaching the threshold, whatever its window's fraction. Stability comes
-first because the short-horizon scores can't see a blow-up: the first
+During training, a validation of an iterative (neural) run rolls out 8
+times (every 80 frames from frame 80) and is judged with the rollouts of
+the 5 validations nearest its epoch (2 either side, shifted inward at the
+ends of the run; `evaluation.stability.neighbors`), all 40 pooled for the
+fraction and the stable steps, while the skill is its own; validations
+sharing a window (the first and last 3 of a run) are told apart by their
+own rollouts and skill, and an epoch fewer than 7 of whose own 8 are
+usable (short of 0.8) doesn't count as reaching the threshold, whatever
+its window's fraction. Stability comes first because the short-horizon
+scores can't see a blow-up: the first
 U-Net search picked, by skill horizon alone, models whose energy is 1000x
 the truth's by the end of the validation forecast (see "First search").
 Among stable candidates, which is what a usable one has to be, the
@@ -723,36 +744,67 @@ models is what picked the first search's blow-ups. So early stopping and
 the search are pushed toward stability even while nothing is stable yet.
 A stable forecast's peak ratio isn't used: below the truth's range it
 means damping, which the stability check is deliberately one-sided about.
-The window is there because a stable epoch is usually a lucky one, and
-each validation's own rollouts are luck too: with new seeds at every
-validation both of its two survive with probability p^2 for a recipe
-whose rollouts survive with p (27% for flow matching run 1, 85% for seed
-43), so an epoch judged by its own two would be ranked mostly by its
-draws, and the window pools them for both the fraction and the stable
-steps. The pooled fraction speaks for the neighbors' networks, though,
-and an epoch's own two rollouts are the only direct look at its network:
-an epoch whose two both fail reaches 0.8 only with all 8 of its
-neighbors' usable, and among the epochs at the threshold the best skill
-is where a less stable network would win. So such an epoch is ranked by its
-window's fraction as if below the threshold, still above every window
-that is: it is kept only if no epoch reaches the threshold with a
-usable rollout of its own. Under equal networks the window's two
-failures land on that one epoch 1 time in 45, and the case arises at
-(1 - p)^2 p^8 of the epochs (0.3% for p = 0.92, 0.7% for 0.8); a wrong
-demotion moves the pick to a neighboring validation's network, whose
-window usually reaches the threshold too. Before rollouts were judged, the median U-Net run was stable on the
-validation forecast at 2 of its 30 epochs, mostly isolated ones, and only 1 of 21
-runs ended on a stable epoch. Keeping the best epoch picks such a draw,
-and the final refit (above) trains for that many epochs with no
-validation left to pick with, so each of its seeds lands on whatever that
-epoch gives. The fraction around the kept epoch is how often its
-neighborhood gives a usable network (until 2026-11-27 it was the
-**stable fraction**, the share of the window's 837-step validation
-forecasts stable, which did not predict long rollouts: of the U-Net
-checkpoints kept by stable steps and skill alone, seven isolated ones,
-fraction 0.2, passed the 3000-step rollout and three of the EMA runs'
-long stable stretches, 0.6, didn't). A closed-form fit (DMD) has no
-epochs: it is the same model on every refit.
+The window is there because early stopping and the search keep a run's
+best validation, the best of ~30 draws, and a validation's own rollouts
+are few, drawn anew each time. Judged by its own 8 alone, a recipe whose
+rollouts are usable 52% of the time (flow matching run 1's pooled
+rollouts) would have 7 of them usable at some validation in 3 runs of 4,
+and that epoch would rank on skill like a stable one's. Neighboring
+windows share most of their rollouts, so a run's windows are far fewer
+independent chances; and a network usable at an isolated epoch, which a
+retrain (a new draw of the recipe, as the DVC pipeline's is) is unlikely
+to repeat, doesn't reach the threshold: its neighbors' failures count
+against it. Before rollouts were judged, the median U-Net run was stable
+on the validation forecast at 2 of its 30 epochs, mostly isolated ones,
+and only 1 of 21 runs ended on a stable epoch. The pooled fraction speaks
+for the neighbors' networks, though, and an epoch's own rollouts are the
+only direct look at its network, while among the epochs at the threshold
+the best skill is where a less stable network would win. So an epoch
+whose own 8 fall short of 0.8 is ranked by its window's fraction as if
+below the threshold, still above every window that is: it is kept only if
+no epoch reaches the threshold with its own rollouts too. The fraction
+around the kept epoch is how often its neighborhood gives a usable
+network (until 2026-11-27 it was the **stable fraction**, the share of
+the window's 837-step validation forecasts stable, which did not predict
+long rollouts: of the U-Net checkpoints kept by stable steps and skill
+alone, seven isolated ones, fraction 0.2, passed the 3000-step rollout and
+three of the EMA runs' long stable stretches, 0.6, didn't). It estimates,
+from few rollouts of neighboring networks, what the final scoring's
+pooled rollouts measure of the kept network itself, which is why the gate
+reads those instead (until 2026-12-04 it read both, the window vouching
+for the train + val refit's epoch count). A closed-form fit (DMD) has no
+epochs: it is judged by its pooled rollouts alone.
+
+**8 rollouts per validation** (2, from frames 80 and 400, until
+2026-12-04). What matters is how often a run's *best* window reaches 0.8
+by luck. Simulated for a recipe whose rollouts are usable with
+probability p at every epoch, 30 validations per run, the share of runs
+whose best window reaches it:
+
+| rollouts per validation, guard | p = 0.52 | 0.6 | 0.65 | 0.7 | 0.75 | 0.8 | 0.9 |
+|---|---|---|---|---|---|---|---|
+| 2, one of its own usable (until 2026-12-04) | 0.60 | 0.86 | 0.95 | 0.99 | 1.00 | 1.00 | 1.00 |
+| 8, its own at least 0.8 | 0.00 | 0.06 | 0.26 | 0.63 | 0.94 | 1.00 | 1.00 |
+
+With 2, a recipe whose rollouts are usable 65% of the time (flow
+matching seed 43's) reached the threshold in 95% of runs, and half of
+all runs reached it at p = 0.5, not 0.8: the search ranked such trials on
+skill as if they were usable, for the final scoring to reject. With 8,
+half reach it at p = 0.69, a little below 0.8, which errs toward keeping
+a recipe at 0.8 (it reaches the threshold in every simulated run); the
+gate then holds the kept network itself to 0.8 on its pooled rollouts.
+More rollouts without the window don't do it: 16 per validation judged
+alone still let p = 0.52 through in 38% of runs (30 independent looks). And the guard on an epoch's own 8 is what tells
+networks apart within a run: in runs whose epochs alternate at random
+between networks usable 50% and 95% of the time, the kept epoch is a 95%
+one in 64% of runs with 2 rollouts, 71% with 8 and the old guard, and 97%
+with 8 and the new one. The guard now demotes a good network's epoch more
+often (one usable 90% of the time has 7 of 8 usable at 81% of its
+epochs), which costs only skill: the pick moves to another of its epochs
+at the threshold. Rollouts batch on the GPU: on latent flow matching (RTX
+3060) a validation took 13.4 s, 7.0 s of it its 2 rollouts; 8 take
+10.5 s, +3.5 s or ~22% of an epoch with its ~2.2 s of training (4 take
+8.0 s, 16 14.5 s).
 
 The skill is measured on the **CRPS** (2026-10-27; it was the RMSE
 before, `<= 0.5`, and the skill horizons in the result tables further down
@@ -835,9 +887,10 @@ the starts (`evaluation/bootstrap.py`: runs of 8 consecutive starts, 160
 frames, which share the trajectory's events, 1000 resamples, seeded:
 `_p05`/`_p95`), reported, not ranked on. Each start's members having seeds
 of their own, resampling the starts resamples their draws too: the
-interval covers which starts and which members, not which network a refit
-trains (run 1 and seed 43 are one recipe, 71 and 66 with 128 members per
-start). The averaged curve of flow matching is flat near the cutoff
+interval covers which starts and which members, not which network a
+retrain with another seed gives (run 1 and seed 43 are one recipe, 71 and
+66 with 128 members per start). The averaged curve of flow matching is
+flat near the cutoff
 (0.28-0.31 from lead 15 to 80, where 0.01 of CRPS is 25-50 leads of
 horizon), so finalists closer than their intervals are compared on the
 same resampled starts: `scripts/evaluation/compare_multistart.py RUN_ID
@@ -940,8 +993,9 @@ epochs.
 rollout the guardrails require was checked only on a finished candidate
 (`check_rollout_stability.py`), so early stopping and the search could keep
 an epoch whose rollouts blow up. Every validation now rolls the model out
-3000 steps from two of the multi-start starts, frames 80 and 400
-(`evaluation.rollouts`), with new seeds at each validation
+3000 steps from 8 of the multi-start starts, every 80 frames from frame
+80 (`evaluation.rollouts`; 2, from frames 80 and 400, until 2026-12-04,
+see "How candidates are ranked"), with new seeds at each validation
 (`protocol.rollout_seed`): failures follow the seed (above), so with the
 same seeds at every validation a window's fraction would measure those
 seeds. A rollout is **usable** if it is stable over all 3000 steps and its
@@ -1104,17 +1158,17 @@ model's 31: 97%, 57%, 14%). Its relative guardrails (energy, enstrophy,
 spectra, a typical rollout against the incumbent) are the median over the
 rollouts, and the reported scores of its forecast from the context's end
 the median over its members, so no single trajectory, lucky or blown up,
-decides. Its usable fraction pools the rollouts of the validations around its
-epoch, each validation's drawing new seeds (a usable sample is as much a
-lucky draw as a usable epoch): 10 rollouts, and 0.8 means 8 of them.
-During training each validation forecasts 4 members for the skill
-(`evaluation.monitor_members`, the same seeds at every validation, so
-epochs differ only by the network, and never the scored ones; why 4 and
-why seeds of their own, see "Skill from many starts"). A closed-form
-generative fit's usable fraction is the share of its pooled rollouts
-usable. The evaluation writes each member's own scores of the forecast
-from the context's end as `val.member_<seed>` (in MLflow and
-`metrics.json`), reported.
+decides. In training, its usable fraction pools the rollouts of the
+validations around its epoch, each validation's drawing new seeds (a
+usable sample is as much a lucky draw as a usable epoch): 40 rollouts,
+and 0.8 means 32 of them. During training each validation forecasts 4
+members for the skill (`evaluation.monitor_members`, the same seeds at
+every validation, so epochs differ only by the network, and never the
+scored ones; why 4 and why seeds of their own, see "Skill from many
+starts"). After training, the gate and the finalists' ranking count its
+pooled rollouts, iterative or closed-form. The evaluation writes each
+member's own scores of the forecast from the context's end as
+`val.member_<seed>` (in MLflow and `metrics.json`), reported.
 
 The mean RMSE over all leads is deliberately not used:
 after a few dozen steps every forecast of this chaotic flow has decorrelated,
@@ -1124,12 +1178,9 @@ physics scores are **guardrails**, not objectives (optimizing one directly
 invites gaming it), judged on the pooled rollouts (above): a candidate
 replaces the incumbent only if at least 80% of them are usable (stable
 over 3000 steps, no 100-step block over 2x the truth's largest energy or
-enstrophy block mean, and in the climatological drift band), its usable
-fraction is at least 0.8 (for an iterative model the window around its
-kept epoch, 8 of its 10 rollouts usable, so a refit for that many epochs
-likely is too; a closed-form fit's is the share of its pooled rollouts,
-being the same model on every refit), and the median over its pooled
-rollouts of the energy and enstrophy errors is no more than 0.03 worse
+enstrophy block mean, and in the climatological drift band) and the
+median over its pooled rollouts of the energy and enstrophy errors is no
+more than 0.03 worse
 and of the x/y spectrum distances no more than 0.05 worse than the
 incumbent's. Those tolerances are about the spread a different
 realization of the flow scores (energy <1%, enstrophy <3%, spectrum
@@ -2613,7 +2664,7 @@ time (`scripts/evaluation/check_sensitivity.py`,
 | number | base | neighbours | the step |
 |---|---|---|---|
 | skill threshold | 0.32 | 0.30, 0.34 | where flow matching's horizon moves most: run 1's is 39 / 77 / 110 |
-| usable threshold | 0.8 | 0.7, 0.9 | one rollout of a 10-rollout window (0.75 or 0.85 would ask for the same 8 or 9 of 10) |
+| usable threshold | 0.8 | 0.7, 0.9 | about two standard errors of the pooled share at 0.8 (0.05 for a generative finalist's 62 rollouts, 0.07 for a deterministic one's 31) |
 | stability limit | 2 | 1.5, 3 | half and twice the allowed excess over the truth's largest block; no real flow comes near 1.5, blow-ups go far past 3 |
 | band offset | 1 | 0.75, 1.25 | about the bulk-flow drift that fails seed 43's rollouts: 32 / 40 / 51 of its 62 usable |
 
@@ -2621,12 +2672,11 @@ Re-deciding takes no forecast, only logged scores:
 
 - The final scoring's per-start CRPS curves (`multistart/val.json`) give
   the horizon and its tie-break at another threshold.
-- Each rollout's peak ratio, stable steps and band scores re-judge it
-  under another stability limit or band. That covers the pooled rollouts (`rollouts/val.json`) and, for an
-  iterative finalist, the rollouts of the validations around its kept
-  epoch: each validation logs them as `val_monitor.rollout_<k>_<channel>_clim_offset`
-  and `_clim_std_ratio`.
-- The fractions meet another threshold, in the ranking and in the gate.
+- Each pooled rollout's peak ratio, stable steps and band scores
+  (`rollouts/val.json`) re-judge it under another stability limit or
+  band.
+- The pooled fraction meets another threshold, in the ranking and in the
+  gate.
 
 The stability limit's neighbours rest on a measurement. Across the 7
 training records and the validation one, about 8,000 frames, no
@@ -2647,31 +2697,28 @@ a bound.
 The check is conditional on the checkpoints the base rule kept. Early stopping kept
 one epoch per run, so a variant can re-rank the finalists but not
 re-choose their epochs. Before any variant, the base rule must reproduce
-every finalist's logged fractions and horizon, or the script stops: then
+every finalist's logged pooled fraction and horizon, or the script stops: then
 its inputs aren't the decision's.
 
 The finalists are ranked the way the rule ranks candidates, on what it
 reads after the final scoring:
 
-1. the usable fraction the gate checks against the threshold. For an
-   iterative finalist that is its window around the kept epoch; for a
-   closed-form fit, its pooled rollouts;
+1. the usable fraction of its pooled rollouts, the one the gate checks,
+   against the threshold;
 2. those rollouts' median stable steps;
 3. the final scoring's multi-start skill horizon and its tie-break. A
    finalist short of full stability goes by its median peak ratio
    instead.
 
-The winner is the best-ranked finalist that passes the gate, both
-fractions included.
+The winner is the best-ranked finalist that passes the gate.
 
-Early stopping's guard doesn't apply here: an epoch none of whose own two
-rollouts is usable can't count as reaching the threshold in training,
-where those two are the only direct look at its network. A finalist's
-network has since been rolled out from every start by the final scoring,
-and the gate checks those rollouts. So among the finalists that pass the
-gate, which all reach the threshold and stay stable over a median of all
-3000 steps, the skill horizon and its tie-break decide. Steps 1 and 2
-order the finalists that fail.
+Iterative or closed-form, a finalist's pooled rollouts are its own
+network's, rolled out from every start by the final scoring. Neither its
+training window nor early stopping's guard on an epoch's own rollouts
+enters: both estimate, in training, what the pooled rollouts measure. So
+among the finalists that pass the gate, which all reach the threshold
+and stay stable over a median of all 3000 steps, the skill horizon and
+its tie-break decide. Steps 1 and 2 order the finalists that fail.
 
 The base rule decides. Suppose another finalist wins under some
 neighbour. Then the finalists are inseparable at the rule's resolution,
@@ -2680,24 +2727,29 @@ realizations), not for the setting that gives the preferred answer. A
 decision that holds doesn't make the winner better than its scores, and
 the neighbours aren't moved after a result.
 
-Run on the kept reference checkpoints (2026-12-03), the decision holds
+Run on the kept reference checkpoints (2026-12-03), the decision held
 under all eight neighbours: latent_linear (horizon 11) over Hankel DMD
-(9), the only two that pass the gate. Both stay within 0.93 of the
-truth's peak.
+(9), the only two that passed the gate. Both stay within 0.93 of the
+truth's peak. The three flow-matching checkpoints were trained before the
+validations' band scores were logged, so they had no window fraction and
+failed that check whatever the setting.
 
-The three flow-matching checkpoints were trained before the validations'
-band scores were logged. They have no window fraction, so they fail that
-check whatever the setting. Their pooled rollouts alone show where they
-stand:
+Judged on their pooled rollouts alone (since 2026-12-04, when the window
+left the gate), all six are checkable, and the decision holds under all
+eight neighbours again (2026-12-04), now with flow matching noise 0.03
+the winner (horizon 75; 39 at the 0.30 threshold, 112 at 0.34):
 
-- noise 0.03 would pass the 0.8 check under every setting (86% with the
-  1.5 stability limit, 94-98% otherwise);
-- seed 43 would pass only with the 1.25 band (82%);
-- run 1 would pass under none: 52%, 37% at the 1.5 limit, 74% at 3.
+- noise 0.03 passes the 0.8 check under every setting (86% with the 1.5
+  stability limit, 94-98% otherwise);
+- seed 43 passes only with the 1.25 band (82%), its horizon 68 still
+  short of noise 0.03's;
+- run 1 passes under none: 52%, 37% at the 1.5 limit, 74% at 3.
 
 Between run 1 and noise 0.03, the threshold alone would flip the order:
 77 against 75 leads at 0.32, but 110 against 112 at 0.34. Had both passed
-the gate, the check would have called them inseparable.
+the gate, the check would have called them inseparable. These are
+reference checkpoints, not a search's finalists: the result promotes
+nothing.
 
 ### Relation to the literature
 
@@ -2723,7 +2775,7 @@ grew them with:
 | energy, enstrophy and spectrum distances | physical-consistency checks; WeatherBench 2 uses spectra to expose blurring |
 | usable 3000-step rollouts, climatological drift band | long-run stability and bias of the long-term mean, as climate emulators are judged (ACE, Watt-Meyer et al. 2023) |
 | bootstrap interval over the starts | circular block bootstrap (Künsch 1989; Politis & Romano 1992) |
-| decide on validation, read test once, refit, report every seed | selection bias in model evaluation (Cawley & Talbot 2010); variance in ML benchmarks (Bouthillier et al. 2021) |
+| decide on validation, read test once, report every seed | selection bias in model evaluation (Cawley & Talbot 2010); variance in ML benchmarks (Bouthillier et al. 2021) |
 | the gate against the incumbent, with margins | a champion/challenger comparison with non-inferiority margins |
 | cross-validation over the realizations, in reserve | grouped cross-validation (Roberts et al. 2017) |
 | the decision re-made with each of the rule's numbers moved a step | a sensitivity (multiverse) analysis of the analyst's choices (Steegen et al. 2016) |
@@ -2735,9 +2787,9 @@ Where it departs from them, and why:
   lexicographic (`selection_score`): the usable fraction against 0.8,
   the stable steps, then skill. A constraint first and an objective after
   is common. Judging an epoch by the pooled rollouts of the 5 validations
-  around it, and demoting one none of whose own rollouts is usable, is
-  this project's own, the fix for the measured problem that an epoch's
-  own two rollouts are mostly luck ("How candidates are ranked").
+  around it, and demoting one whose own rollouts fall short, is this
+  project's own, the fix for the measured problem that a run's best epoch
+  is the best of many draws ("How candidates are ranked").
 - **An absolute threshold, not a skill score.** The horizon counts the
   leads the CRPS stays at or below 0.32 training stds, as valid
   prediction time counts them under an error threshold; ECMWF's counts
@@ -3262,7 +3314,8 @@ of the domain.
   hyperparameter search's pruning) can follow the curve.
 - *Early stopping on validation:* every `eval_every` epochs the model
   forecasts 237 leads from each of the multi-start skill's 31 starts and
-  rolls out 3000 steps from frames 80 and 400, and is scored with
+  rolls out 3000 steps from 8 of them (every 80 frames from frame 80), and
+  is scored with
   `evaluation.selection_scores`: skill horizon and its tie-break CRPS (see
   "Skill from many starts"), the rollouts' stable steps, peak ratios and
   usable flags (see "Usable rollouts"), folded into one `selection_score`,
@@ -3274,9 +3327,10 @@ of the domain.
   usable fraction's tier, is `(n + 1)^2 * m^2` for `m` rollouts whose
   fraction reaches the threshold (0.8) and the fraction times that for
   ones short of it, enough to outrank everything after it. A validation
-  scored alone uses its own two rollouts; `evaluation.selection.RunSelection`
+  scored alone uses its own 8 rollouts; `evaluation.selection.RunSelection`
   ranks it with its nearest validations' rollouts pooled (the fraction,
-  the median stable steps and peak ratio) and its own skill. A validation's score is
+  the median stable steps and peak ratio) and its own skill, reaching the
+  threshold only if its own 8 do too. A validation's score is
   provisional until its 2 later neighbors are in, so its network is kept
   until then (with the best one already final); a stable epoch can still
   lose its lead to an unstable one after it. Training stops once the best
@@ -3308,7 +3362,9 @@ every epoch with the rollouts' logged medians (`rollout_<channel>_clim_offset`,
 before 2026-11-27). After
 training, the model is checkpointed, logged and scored like every model
 (`val.*`, `train.<dataset>.*`, `fit.*`, where `fit.best_epoch`,
-`fit.usable_fraction` and `fit.stopped_early` come from training), and
+`fit.usable_fraction` and `fit.stopped_early` come from training; from
+2026-11-27 to 2026-12-04 the scoring copied `fit.usable_fraction` into
+`val.usable_fraction`, which the gate read), and
 `n_parameters` is the network's weights (runs before #68 logged it as
 `fit.parameters`).
 
@@ -3861,10 +3917,11 @@ that space and back is a **codec** (`src/mhd_surrogate/models/codec.py`): an
   path in `codec.py`'s `CODECS` (imported only when built or loaded, as models
   are), and a codec checkpoint has `codec.json` instead of `model.json`, so it
   can't be loaded as a model by mistake.
-- **The final refit includes the codec.** The codec is part of fitting, so
-  the final train + val refit refits it too (its epoch count, for an
-  iterative one, fixed from its tuned run; with each of the latent model's
-  seeds) before the latent model is refit on it.
+- **A finalist keeps its codec.** With no train + val refit (dropped
+  2026-12-04, "How validation and test are used"), a latent finalist is
+  scored on test with the codec it was trained and validated with, fit on
+  the training datasets only. Its five seeds share that codec, so their
+  spread is the latent model's, the codec held fixed.
 
 **POD codec** (`models/pod_codec.py`, name `pod`): a frame's latent is its
 coefficients in the leading `rank` POD modes of the training frames -- of all

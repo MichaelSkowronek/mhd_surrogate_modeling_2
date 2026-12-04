@@ -21,12 +21,7 @@ from omegaconf import DictConfig, OmegaConf
 import mlflow
 from mhd_surrogate.data.grid import grid_spacing
 from mhd_surrogate.evaluation.bootstrap import BlockBootstrap
-from mhd_surrogate.evaluation.evaluate import (
-    Evaluation,
-    candidate_fraction,
-    evaluate,
-    train_eval_datasets,
-)
+from mhd_surrogate.evaluation.evaluate import Evaluation, evaluate, train_eval_datasets
 from mhd_surrogate.evaluation.gate import member_group
 from mhd_surrogate.evaluation.reference import references_from_config
 from mhd_surrogate.evaluation.usable import UsableCheck
@@ -112,12 +107,13 @@ def score_and_log(
     `check`, `evaluation.drift_band`'s), what the guardrails judge, the
     CRPS skill scores against the probabilistic climatology and the
     context climatology (`evaluation.reference`'s and
-    `evaluation.context_reference`'s, `reference.references_from_config`), the
-    model's `usable_fraction` or `stable_fraction`
-    (`evaluate.candidate_fraction`), left out if unknown, and, for an
-    ensemble of more than one member, each member's own scores of the
-    forecast from the context's end (`val.member_<seed>`,
-    `evaluation.gate.member_group`), reported."""
+    `evaluation.context_reference`'s, `reference.references_from_config`),
+    and, for an ensemble of more than one member, each member's own scores
+    of the forecast from the context's end (`val.member_<seed>`,
+    `evaluation.gate.member_group`), reported. An iterative model's
+    training window around its kept epoch (`fit.usable_fraction`) is its
+    training run's metric, not a score of the model: the gate judges its
+    own pooled rollouts."""
     targets = [(cfg.data.val_dataset, "val")] + [
         (name, f"train.{name}")
         for name in train_eval_datasets(
@@ -140,11 +136,6 @@ def score_and_log(
         for name, prefix in targets
     }
     scores = {prefix: result.scores for prefix, result in results.items()}
-    fraction = candidate_fraction(model, results["val"])
-    if fraction is not None:
-        name, value = fraction
-        scores["val"][name] = value
-        mlflow.log_metric(f"val.{name}", value, model_id=model_id)
     if results["val"].ensemble.size > 1:
         for seed, member in enumerate(results["val"].members):
             group = member_group("val", seed)

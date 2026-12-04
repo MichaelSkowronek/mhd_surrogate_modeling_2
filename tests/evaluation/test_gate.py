@@ -5,12 +5,11 @@ import pytest
 from mhd_surrogate.evaluation.gate import gate_failures, member_group
 
 MAX_SCORES = {"rollout_energy_rel_error": 0.3, "rollout_spectrum_x_lsd": 2.5}
-MIN_SCORES = {"usable_rollout_fraction": 0.8, "usable_fraction": 0.8}
+MIN_SCORES = {"usable_rollout_fraction": 0.8}
 SCORES = {
     "rollout_energy_rel_error": 0.2,
     "rollout_spectrum_x_lsd": 2.0,
     "usable_rollout_fraction": 1.0,
-    "usable_fraction": 1.0,
     "rollouts": 62.0,
     "usable_rollouts": 62.0,
     "stable_rollouts": 62.0,
@@ -28,9 +27,13 @@ def test_a_model_meeting_every_check_passes():
 
 
 def test_each_failed_check_is_reported():
-    assert failures(rollout_energy_rel_error=0.4, usable_fraction=0.6) == [
-        "usable_fraction 0.6 under its limit 0.8",
+    assert failures(
+        rollout_energy_rel_error=0.4, rollout_spectrum_x_lsd=2.6, usable_rollout_fraction=0.5
+    ) == [
+        "usable_rollout_fraction 0.5 under its limit 0.8 (62 of 62 rollouts usable: "
+        "62 stable over 3000 steps, 62 in the drift band)",
         "rollout_energy_rel_error 0.4 over its limit 0.3",
+        "rollout_spectrum_x_lsd 2.6 over its limit 2.5",
     ]
 
 
@@ -52,16 +55,23 @@ def test_a_missing_or_undefined_score_fails_its_check():
     assert gate_failures(scores, MAX_SCORES, MIN_SCORES) == [
         "rollout_spectrum_x_lsd nan over its limit 2.5"
     ]
-    assert failures(usable_fraction=math.nan) == ["usable_fraction nan under its limit 0.8"]
+    assert failures(rollout_energy_rel_error=math.nan) == [
+        "rollout_energy_rel_error nan over its limit 0.3"
+    ]
+    # Without the rollout counts, the fraction's message is its value alone.
+    unscored = {"rollout_energy_rel_error": 0.2, "rollout_spectrum_x_lsd": 2.0}
+    assert gate_failures(unscored, MAX_SCORES, MIN_SCORES) == [
+        "usable_rollout_fraction nan under its limit 0.8"
+    ]
 
 
 @pytest.mark.parametrize("value, passes", [(0.8, True), (0.79, False)])
 def test_a_score_at_its_minimum_passes(value, passes):
-    assert (failures(usable_fraction=value) == []) is passes
+    assert (failures(usable_rollout_fraction=value) == []) is passes
 
 
 def test_no_minimums_checks_the_maximums_alone():
-    assert gate_failures({**SCORES, "usable_fraction": 0.0}, MAX_SCORES) == []
+    assert gate_failures({**SCORES, "usable_rollout_fraction": 0.0}, MAX_SCORES) == []
 
 
 def test_member_groups_are_named_by_seed():

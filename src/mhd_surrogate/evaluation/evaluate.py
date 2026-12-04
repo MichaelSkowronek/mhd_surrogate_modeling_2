@@ -33,27 +33,6 @@ from mhd_surrogate.evaluation.stability import QUANTITIES, stability_scores
 from mhd_surrogate.evaluation.usable import UsableCheck
 
 
-def candidate_fraction(model: ForecastModel, evaluation: Evaluation) -> tuple[str, float] | None:
-    """The fraction the selection rule's check reads (CLAUDE.md, "Data
-    analysis") and its name, given the model's `evaluation` on the
-    validation dataset. An iteratively trained model's is its training
-    run's, around the epoch it kept (its `fit_info`, from
-    `evaluation.selection.RunSelection`): its `usable_fraction`, or the
-    `stable_fraction` of a checkpoint trained before the rule judged
-    rollouts. A closed-form fit is the same model on every refit, so its
-    pooled rollouts decide: the share of them usable, its
-    `usable_fraction`. None if there is neither, which fails the check."""
-    if getattr(model, "iterative", False):
-        info = getattr(model, "fit_info", {})
-        for name in ("usable_fraction", "stable_fraction"):
-            if info.get(name) is not None:
-                return name, float(info[name])
-        return None
-    if evaluation.rollouts is None:
-        return None
-    return "usable_fraction", evaluation.rollouts.usable_fraction
-
-
 def train_eval_datasets(requested: list[str], train_datasets: list[str]) -> list[str]:
     """The training datasets to also score a model on, checked to really be
     training datasets: scoring "train" on anything else would mislabel a

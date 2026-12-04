@@ -52,17 +52,20 @@ conventions below; it shifts which tools are worth reaching for at all.
 - Every decision is made on the validation dataset: hyperparameters, early
   stopping, and comparisons between models (architecture, window length,
   ...), since choosing between models is tuning too. The test dataset is
-  read once, at the end: the frozen finalists (baselines included) are
-  refit on train + val with the epoch count fixed from their tuned run
-  (unscaled) and
-  normalization stats recomputed over train + val (normalization is the first
-  step of fitting, not a separate split), an iterative one five times (seeds
-  0-4: one refit is one draw, and a stable epoch is often a lucky one; a
-  closed-form fit once), and all of them are scored on test
-  by one evaluation, reporting for an iterative finalist the share of its
-  seeds stable on test and each score's median over them, every seed's
-  scores listed and none picked. Nothing is changed or
-  chosen after seeing test scores.
+  read once, at the end, by one evaluation of the frozen finalists
+  (baselines included) as validated, trained on the training datasets
+  only: a closed-form one as fit, an iterative one as five runs of its
+  recipe (seeds 0-4, fixed in advance, each early-stopped on validation:
+  one run is one draw, and a stable epoch is often a lucky one), the
+  served checkpoint among them. It reports for an iterative finalist the
+  share of its seeds whose pooled rollouts pass the gate's usable check
+  on test and each score's median over them, every seed's test scores
+  listed beside its validation ones and none picked. Nothing is changed
+  or chosen after seeing test scores. There is no train + val refit
+  (dropped 2026-12-04): the served model must be the one the gate judged
+  on validation, a refit couldn't be checked before test (an iterative
+  one couldn't early-stop), and the seeds' spread on validation is what
+  the skill floor and a challenger's margin need.
 - Candidates are ranked on validation, first by whether the usable
   fraction of their 3000-step rollouts reaches 0.8 (usable: stable over
   all 3000 steps, `evaluation/usable.py`, and over their first 837 in the
@@ -72,20 +75,23 @@ conventions below; it shifts which tools are worth reaching for at all.
   horizon, ties broken by CRPS at lead 10 (both on the CRPS, which for a
   deterministic model is its absolute error), an unstable one by its
   peak ratio (how far its energy or enstrophy strayed, lower first)
-  instead of skill. During training each validation rolls out twice,
-  from frames 80 and 400, with new seeds at every validation
-  (`protocol.rollout_seed`: rollout failures follow the seed), and is
-  judged with the rollouts of the validations nearest its epoch pooled
-  (`evaluation/selection.py`'s `RunSelection`): an epoch's own two
-  rollouts are largely luck (both survive with p^2 for a per-rollout
-  survival p), so neither its fraction nor its stability rests on them;
-  its skill is its own, its members' seeds being the same at every
-  validation, and only validations sharing a window (at a run's ends) are
-  told apart by their own rollouts -- except that an epoch none of whose
-  own rollouts is usable doesn't count as reaching the threshold
-  (`metrics.usable_fraction_bonus`): they are the only direct look at its
-  network, and the best skill among the epochs at the threshold is where
-  a less stable one would win. The climatological drift band judges a rollout's bulk flow
+  instead of skill. During training each validation rolls out 8 times,
+  every 80 frames from frame 80 (`evaluation.rollouts.monitor_starts`),
+  with new seeds at every validation (`protocol.rollout_seed`: rollout
+  failures follow the seed), and is judged with the rollouts of the
+  validations nearest its epoch pooled (`evaluation/selection.py`'s
+  `RunSelection`): early stopping and the search keep a run's best
+  validation, the best of many draws, so judged by its own rollouts alone
+  a recipe usable half the time would reach the threshold somewhere in
+  most runs, and a network usable only at an isolated epoch is a draw a
+  retrain won't repeat; neither its fraction nor its stability rests on
+  its own rollouts alone. Its skill is its own, its members' seeds being
+  the same at every validation, and only validations sharing a window (at
+  a run's ends) are told apart by their own rollouts -- except that an
+  epoch whose own rollouts' usable fraction falls short of the threshold
+  doesn't count as reaching it (`metrics.usable_fraction_bonus`): they
+  are the only direct look at its network, and the best skill among the
+  epochs at the threshold is where a less stable one would win. The climatological drift band judges a rollout's bulk flow
   against the real flow's range rather than the validation truth, which
   covers only the frames a rollout from the context's end does: each
   channel's domain-mean velocity within 1 unit of the training records'
@@ -145,12 +151,10 @@ conventions below; it shifts which tools are worth reaching for at all.
   a served forecast is broken. A candidate replaces the incumbent only if
   at least 80% of its pooled rollouts are usable (absolute: a rollout that
   blows up or drifts is a broken forecast, served to whoever asks for
-  that context and seed, whichever check it fails), its usable fraction
-  is at least 0.8 (absolute; an iterative model's that of the window
-  around its kept epoch, how likely a refit is to come out usable; a
-  closed-form fit's the share of its pooled rollouts, being the same
-  model on every refit), and the median over its pooled rollouts of the
-  energy and enstrophy errors is no more than 0.03 worse and of the
+  that context and seed, whichever check it fails; an iterative model's
+  training window, an estimate of the same from its neighbors' rollouts,
+  isn't gated) and the median over its pooled rollouts of the energy and
+  enstrophy errors is no more than 0.03 worse and of the
   spectrum distances no more than 0.05 worse than the incumbent's (about
   the spread a different realization scores). The domain-mean velocity's
   band against the validation truth (`u_x_mean_offset`, ...) is reported
@@ -159,9 +163,9 @@ conventions below; it shifts which tools are worth reaching for at all.
   model on one start. The gate has no skill floor while the canonical
   model is closed-form (a retrain reproduces it); when an iterative model
   becomes canonical its multi-start skill horizon gets one, its score less
-  the spread of its five final refits' seeds.
+  the spread of its five finalist seeds' horizons on validation.
 - When a model becomes canonical, freeze its validation scores plus those
-  margins (and the absolute fractions) as the DVC `gate` stage's limits
+  margins (and the absolute fraction) as the DVC `gate` stage's limits
   (`configs/evaluation/default.yaml`, `gate.max_scores` and
   `gate.min_scores`, checked on `metrics.json` alone). They change only
   with the next switch or when what a score measures changes (as with the
@@ -178,21 +182,21 @@ conventions below; it shifts which tools are worth reaching for at all.
   a time (`scripts/evaluation/check_sensitivity.py`, from logged scores
   only).
   The finalists are ranked as the rule ranks candidates, on the
-  fraction the gate checks (`evaluate.candidate_fraction`), but without
-  the guard on an epoch's own rollouts (the gate's pooled rollouts are
-  the finalist's own), and the winner is the best that passes the gate. The base rule decides. If
+  fraction the gate checks, their pooled rollouts' (the network's own,
+  from every start: no training window and no guard on an epoch's own
+  rollouts), and the winner is the best that passes the gate. The base rule decides. If
   another finalist wins under any neighbour, the finalists are
   inseparable at the rule's resolution. That calls for more evidence
   (cross-validation over the realizations), never for the setting that
   gives the preferred winner, and the neighbours aren't moved after a
   result. Each validation logs its rollouts' band scores
-  (`selection_scores`) so that an iterative finalist's window can be
-  re-judged.
+  (`selection_scores`), so a run's windows can be re-judged under
+  another band.
 - The test evaluation applies the validation protocol unchanged: its
   starts by the rule, the same pooled rollouts, stability judged against
   the test truth's own scored frames, and the climatology and the scoring
-  units (the training std) from the DVC pipeline's training datasets, not
-  a refit's: they are references, not part of fitting. The test dataset's
+  units (the training std) from the DVC pipeline's training datasets:
+  they are references the scores are read against. The test dataset's
   length isn't documented and must not be read to plan it.
 - `scripts/analysis/*.py` scripts read `configs/analysis/split.yaml` (via
   `--config`) and analyze each configured dataset's full recorded length
@@ -251,7 +255,9 @@ conventions below; it shifts which tools are worth reaching for at all.
   no logged model; they're already KILLED and tagged `pruned`, which is
   distinct from `checkpoint_pruned`. The same goes for a trial the search's
   time budget (`search.time_budget_s`) stopped, tagged `time_budget`
-  instead: it was cut short, not judged worse.
+  instead: it was cut short, not judged worse. A finalist's seed runs,
+  which the test evaluation scores, keep their checkpoints until it has
+  run.
 - Codecs aren't pruned by reconstruction scores alone (the latent models
   choose between them). Once no latent model will train on a codec any
   more, its checkpoint may go, since latent checkpoints carry a copy, but

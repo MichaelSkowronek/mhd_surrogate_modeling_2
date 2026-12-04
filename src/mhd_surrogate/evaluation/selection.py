@@ -105,9 +105,8 @@ def selection_scores(
     `in_band_rollouts` count them; each one's `rollout_<k>_stable_steps`
     and `rollout_<k>_peak_ratio` are kept for `RunSelection`, which pools
     them over a window, and its band scores (`rollout_<k>_<channel>_clim_
-    offset` and `_clim_std_ratio`, `usable.band_scores`) for the finalists'
-    sensitivity check (`sensitivity.window_rollouts`), which re-judges the
-    window's rollouts under another band.
+    offset` and `_clim_std_ratio`, `usable.band_scores`), so that a run's
+    rollouts can be re-judged under another band.
 
     A stochastic model is scored as an ensemble of `members` at every start
     (the validations' seeds, `protocol.start_seeds`: each start's own, never
@@ -274,28 +273,34 @@ class RunSelection:
     """The selection rule over one training run's validations: which one's
     network early stopping keeps, and the run's score in the search.
 
-    A network whose rollouts are usable at one epoch and not at the next is
-    a lucky draw: a refit for the same number of epochs (the final train +
-    val refit, a retrain) is likely to land on an unusable one. And each
-    validation rolls out with new seeds, so its own two rollouts are
-    largely luck too (both survive with probability p^2 for a per-rollout
-    survival p: 27% for run 1). So a validation is judged with the
+    A validation's own rollouts are few (`evaluation.rollouts`'
+    `monitor_starts`: 8), drawn anew at every validation, and early
+    stopping and the search keep a run's best validation, the best of many
+    draws: judged by its own 8 alone, a recipe whose rollouts are usable 52%
+    of the time has at least 7 of them usable at some validation in 3 of 4
+    30-validation runs, and its best validation would then rank on skill
+    like a stable one. So a validation is judged with the
     `2 * neighbors + 1` validations nearest it (itself included), shifted
-    inward at the ends of the run so that every validation is judged with
-    as many (fewer only while the run has fewer), their rollouts pooled:
-    its `usable_fraction` is the share of them usable (stable over their
-    whole length and in the drift band, `usable.rollout_scores`), and its
-    score is `metrics.selection_score` with that fraction against
-    `threshold` as the first key, then the median of those rollouts' stable
-    steps (and, for an unstable median, of their peak ratios), then the
-    validation's own skill -- its members' seeds are the same at every
-    validation, so on skill epochs compare like with like. A validation
-    none of whose own rollouts is usable doesn't count as reaching the
-    threshold (`metrics.usable_fraction_bonus`): its window's fraction
-    speaks for its neighbors' networks, and the best skill among the
-    windows reaching it is where a less stable network would win. It is
-    kept only if no validation reaches the threshold with a usable rollout
-    of its own.
+    inward at the ends of the run so that every validation is judged with as
+    many (fewer only while the run has fewer), their rollouts pooled: its
+    `usable_fraction` is the share of them usable (stable over their whole
+    length and in the drift band, `usable.rollout_scores`), and its score is
+    `metrics.selection_score` with that fraction against `threshold` as the
+    first key, then the median of those rollouts' stable steps (and, for an
+    unstable median, of their peak ratios), then the validation's own skill
+    -- its members' seeds are the same at every validation, so on skill
+    epochs compare like with like. Neighboring windows share most of their
+    rollouts, so a run's windows are far fewer independent chances to get
+    lucky than its validations; and a network usable at an isolated epoch,
+    which a retrain (a new draw of the recipe) is unlikely to repeat,
+    doesn't reach the threshold: its neighbors' failures count against it. A
+    validation whose own rollouts' usable fraction falls short of the
+    threshold doesn't count as reaching it
+    (`metrics.usable_fraction_bonus`): its window's fraction speaks for its
+    neighbors' networks, its own rollouts for its own, and the best skill
+    among the windows reaching it is where a less stable network would win.
+    It is kept only if no validation reaches the threshold with its own
+    rollouts too.
 
     Each validation's scores need `selection_score` and, to be judged with
     a window (`neighbors` above 0), `multistart_crps_skill_horizon`,
@@ -384,7 +389,7 @@ class RunSelection:
             # Rollouts in a full window: the run's rollouts per validation
             # are fixed.
             n_forecasts=self.size * int(scores["rollouts"]),
-            own_usable=scores["usable_rollouts"] > 0,
+            own_fraction=scores["usable_rollouts"] / scores["rollouts"],
         )
 
     def rank(self, index: int) -> tuple[float, float]:

@@ -12,13 +12,11 @@ Re-deciding takes no forecast, only logged scores:
 
 - the skill horizon and its tie-break at another threshold, from the final
   scoring's per-start CRPS curves (`multistart/val.json`);
-- every rollout re-judged usable under another stability limit or band
-  (`rejudged`), from its peak ratio, stable steps and band scores: the
-  final scoring's pooled rollouts (`rollouts/val.json`) and, for an
-  iterative finalist, the rollouts of the validations around its kept
-  epoch (`window_rollouts`, logged per validation by
-  `selection.selection_scores`);
-- the fractions against another threshold, in the ranking and the gate.
+- every rollout of the final scoring's pooled rollouts (`rollouts/val.json`)
+  re-judged usable under another stability limit or band (`rejudged`),
+  from its peak ratio, stable steps and band scores;
+- their usable fraction against another threshold, in the ranking and the
+  gate.
 
 Under another stability limit, whether a rollout stays stable over all its
 steps is exact (its peak ratio is over the whole rollout), but how many
@@ -34,26 +32,20 @@ kept one network per run and dropped the rest, so a variant re-ranks the
 finalists but can't re-choose their epochs.
 
 The decision (`decide`) ranks the finalists by `metrics.selection_score` on
-what the rule reads after the final scoring: the usable fraction the gate
-checks (`evaluate.candidate_fraction`: an iterative finalist's window
-around its kept epoch, a closed-form fit's pooled rollouts) against the
-threshold, then those rollouts' median stable steps, then the final
-scoring's multi-start skill horizon (8 members per start) with its
-tie-break -- or, short of full stability, their median peak ratio --
-without early stopping's guard against an epoch none of whose own
-rollouts is usable (`metrics.usable_fraction_bonus`'s `own_usable`). In
-training those two rollouts are the only direct look at the epoch's
-network; a finalist's network has since been rolled out from every start
-by the final scoring, whose rollouts the gate checks. So among the
-finalists that pass the gate, all reaching the threshold with a median of
-all the steps, the skill horizon and its tie-break decide. The winner is
-the best-ranked finalist that passes the gate
-(`gate.gate_failures`: both fractions at least the threshold, the pooled
-rollouts' relative physics medians within the limits); the incumbent is a
-finalist like the others and passes its own limits by construction. An
-iterative finalist trained before its window's band scores were logged
-has no fraction to show: it fails that check, as the gate fails a missing
-score, and ranks as if none of its rollouts were usable.
+what the rule reads after the final scoring: the usable fraction of the
+pooled rollouts, the one the gate checks, against the threshold, then
+those rollouts' median stable steps, then the final scoring's multi-start
+skill horizon (8 members per start) with its tie-break -- or, short of
+full stability, their median peak ratio. Iterative or closed-form, a
+finalist's pooled rollouts are its network's own, from every start, so
+neither its training window nor early stopping's guard on an epoch's own
+rollouts enters. Among the finalists that pass the gate, all reaching the
+threshold with a median of all the steps, the skill horizon and its
+tie-break decide. The winner is the best-ranked finalist that passes the
+gate (`gate.gate_failures`: the pooled usable fraction at least the
+threshold, the pooled rollouts' relative physics medians within the
+limits); the incumbent is a finalist like the others and passes its own
+limits by construction.
 
 The base rule decides. A different winner under a neighbouring setting
 says the finalists are inseparable at the rule's resolution, which calls
@@ -63,7 +55,6 @@ setting that gives the preferred answer.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
@@ -71,21 +62,21 @@ import numpy as np
 
 from mhd_surrogate.evaluation.gate import gate_failures
 from mhd_surrogate.evaluation.metrics import capped_skill, member_median, selection_score
-from mhd_surrogate.evaluation.selection import RunSelection
-from mhd_surrogate.evaluation.usable import UsableCheck, band_keys, in_band
+from mhd_surrogate.evaluation.usable import UsableCheck, in_band
 
 # The rule's numbers a variant may move (`RuleSettings`' fields, the names
 # the evaluation config's `sensitivity` lists their neighbours under).
 KNOBS = ("skill_threshold", "usable_threshold", "max_ratio", "max_offset")
-# The gate's absolute checks: the fractions, both against the usable threshold.
-FRACTIONS = ("usable_rollout_fraction", "usable_fraction")
+# The gate's absolute check: the pooled rollouts' usable fraction, against
+# the usable threshold.
+FRACTION = "usable_rollout_fraction"
 
 
 @dataclass(frozen=True)
 class RuleSettings:
     """The numbers a variant of the rule moves: the skill threshold (a
-    CRPS), the threshold of the usable fraction (in the ranking and both of
-    the gate's fractions), the stability limit (`UsableCheck.max_ratio`)
+    CRPS), the threshold of the usable fraction (in the ranking and the
+    gate), the stability limit (`UsableCheck.max_ratio`)
     and the drift band's offset limit."""
 
     skill_threshold: float
@@ -107,29 +98,23 @@ class RuleSettings:
 class Finalist:
     """What the decision reads of one finalist, all of it logged: `curves`,
     the final scoring's multi-start CRPS per start (row) and lead; `pooled`,
-    its pooled rollouts' scores (`pooled.PooledRollouts.rollouts`); `steps`,
-    the rollouts' length; and for an `iterative` finalist, `window`, the
-    rollouts its usable fraction pools (`window_rollouts`; None if they
-    weren't logged)."""
+    its pooled rollouts' scores (`pooled.PooledRollouts.rollouts`); and
+    `steps`, the rollouts' length."""
 
     name: str
     curves: np.ndarray
     pooled: list[dict[str, float]]
     steps: int
-    iterative: bool = False
-    window: list[dict[str, float]] | None = None
 
 
 @dataclass(frozen=True)
 class Judgement:
-    """One finalist under one setting: its usable fraction (NaN if unknown)
-    and its pooled rollouts', the median stable steps of the rollouts it is
-    ranked on (a lower bound unless `stable_steps_known`, see `rejudged`),
-    its skill horizon and tie-break, its `selection_score` (on that bound)
-    and why it fails the gate (empty if it passes)."""
+    """One finalist under one setting: its pooled rollouts' usable fraction
+    and median stable steps (a lower bound unless `stable_steps_known`, see
+    `rejudged`), its skill horizon and tie-break, its `selection_score` (on
+    that bound) and why it fails the gate (empty if it passes)."""
 
     usable_fraction: float
-    pooled_fraction: float
     stable_steps: float
     stable_steps_known: bool
     horizon: int
@@ -272,38 +257,29 @@ def judge(
     scored_ratio = check.max_ratio
     check = replace(check, max_ratio=settings.max_ratio, max_offset=settings.max_offset)
     pooled = rejudged(finalist.pooled, check, finalist.steps, scored_ratio)
-    pooled_fraction = float(np.mean([r["usable"] for r in pooled]))
-    if not finalist.iterative:
-        ranked, fraction = pooled, pooled_fraction
-    elif finalist.window is not None:
-        ranked = rejudged(finalist.window, check, finalist.steps, scored_ratio)
-        fraction = float(np.mean([r["usable"] for r in ranked]))
-    else:
-        ranked, fraction = pooled, math.nan
+    fraction = float(np.mean([r["usable"] for r in pooled]))
     horizon, tie_break = capped_skill(
         np.asarray(finalist.curves, dtype=np.float64).mean(axis=0),
         settings.skill_threshold,
         tie_break_lead,
     )
-    stable_steps = member_median([r["stable_steps"] for r in ranked])
-    known = stable_steps == member_median([r["stable_steps_high"] for r in ranked])
+    stable_steps = member_median([r["stable_steps"] for r in pooled])
+    known = stable_steps == member_median([r["stable_steps_high"] for r in pooled])
     score = selection_score(
         horizon,
         tie_break,
         stable_steps,
         finalist.steps,
-        member_median([peak_ratio(r) for r in ranked]),
-        0.0 if math.isnan(fraction) else fraction,
+        member_median([peak_ratio(r) for r in pooled]),
+        fraction,
         settings.usable_threshold,
         n_forecasts=n_forecasts,
     )
-    gated = {"usable_rollout_fraction": pooled_fraction, "usable_fraction": fraction}
+    gated = {FRACTION: fraction}
     for key in max_scores:
         gated[key] = member_median([r[key.removeprefix("rollout_")] for r in pooled])
-    failures = gate_failures(gated, max_scores, dict.fromkeys(FRACTIONS, settings.usable_threshold))
-    return Judgement(
-        fraction, pooled_fraction, stable_steps, known, horizon, tie_break, score, failures
-    )
+    failures = gate_failures(gated, max_scores, {FRACTION: settings.usable_threshold})
+    return Judgement(fraction, stable_steps, known, horizon, tie_break, score, failures)
 
 
 def decide(
@@ -323,9 +299,7 @@ def decide(
         raise ValueError(f"the finalists need distinct names, got {names}")
     if len({f.steps for f in finalists}) != 1:
         raise ValueError("the finalists' rollouts differ in length: their scores don't compare")
-    n_forecasts = max(
-        len(f.window if f.iterative and f.window is not None else f.pooled) for f in finalists
-    )
+    n_forecasts = max(len(f.pooled) for f in finalists)
     judgements = {
         f.name: judge(f, settings, check, max_scores, tie_break_lead, n_forecasts)
         for f in finalists
@@ -351,51 +325,3 @@ def sensitivity(
             for label, settings in variants(base, neighbours)
         ]
     )
-
-
-def validations(metrics: Mapping[str, Sequence[tuple[int, float]]]) -> list[dict[str, float]]:
-    """A training run's validations in order, from its logged metric
-    histories (`metrics[key]`, (step, value) pairs, the `val_monitor.`
-    prefix dropped, plus `epoch`): every key's value at each step where a
-    `selection_score` was logged, the step order being the validations'."""
-    if "selection_score" not in metrics:
-        raise ValueError("no validation scores (selection_score) in the run's history")
-    steps = sorted({step for step, _ in metrics["selection_score"]})
-    by_step: dict[int, dict[str, float]] = {step: {} for step in steps}
-    for key, history in metrics.items():
-        for step, value in history:
-            if step in by_step:
-                by_step[step][key] = float(value)
-    return [by_step[step] for step in steps]
-
-
-def kept_index(history: Sequence[Mapping[str, float]], epoch: int) -> int:
-    """The index of the validation at `epoch` (the run's kept one)."""
-    matches = [i for i, scores in enumerate(history) if scores.get("epoch") == epoch]
-    if len(matches) != 1:
-        raise ValueError(f"{len(matches)} validations at epoch {epoch}, expected 1")
-    return matches[0]
-
-
-def window_rollouts(
-    history: Sequence[Mapping[str, float]],
-    index: int,
-    neighbors: int,
-    channel_names: Sequence[str],
-) -> list[dict[str, float]] | None:
-    """The rollouts an iterative finalist's usable fraction pools: those of
-    the validations around its kept validation `index` in its run's
-    `history` (`selection.RunSelection`'s window, the run being over), each
-    with its stable steps, peak ratio and band scores. None if the run
-    didn't log their band scores (trained before `selection_scores` did)."""
-    keys = ["stable_steps", "peak_ratio", *band_keys(channel_names)]
-    rollouts = []
-    for i in RunSelection(neighbors, history).window(index):
-        scores = history[i]
-        if "rollouts" not in scores:
-            return None
-        for k in range(int(scores["rollouts"])):
-            if any(f"rollout_{k}_{key}" not in scores for key in keys):
-                return None
-            rollouts.append({key: scores[f"rollout_{k}_{key}"] for key in keys})
-    return rollouts

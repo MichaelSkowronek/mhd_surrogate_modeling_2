@@ -81,8 +81,8 @@
 #   `resamples` resamples drawn from `seed`.
 #   Each start's members have seeds of their own (`ensemble_size` below),
 #   so resampling the starts resamples the members' draws too: the interval
-#   covers which starts and which draws, not which network a refit trains.
-#   Reported, not selected on.
+#   covers which starts and which draws, not which network a retrain with
+#   another seed gives. Reported, not selected on.
 #
 # stability: how long a forecast stays bounded
 #   (src/mhd_surrogate/evaluation/stability.py). The forecast is cut into
@@ -97,32 +97,50 @@
 #   2 * neighbors + 1 validations nearest it (shifted inward at the ends of
 #   the run), its usable fraction being the share of their rollouts usable
 #   (`rollouts` below), all of them pooled
-#   (src/mhd_surrogate/evaluation/selection.py's RunSelection): a network
-#   usable at one epoch and not the next is a lucky draw a refit for the
-#   same epochs is unlikely to repeat, and so is a usable sample. 2 (5
-#   validations, a sixth of a 30-epoch schedule) separated a lone stable
-#   epoch (0.2) from a stable stretch (0.6-1.0) in the U-Net runs; 1 can't
-#   tell a lone one (0.33) from much, 3 spans enough of the learning-rate
-#   schedule that the neighbors are no longer much the same network.
+#   (src/mhd_surrogate/evaluation/selection.py's RunSelection): they keep a
+#   run's best validation, the best of many draws, and a validation's own
+#   rollouts are few, so judged alone a recipe usable half the time would
+#   show a usable validation somewhere in most runs; and a network usable
+#   at one epoch and not the next is a lucky draw a retrain is unlikely to
+#   repeat. 2 (5 validations, a sixth of a 30-epoch schedule) separated a
+#   lone stable epoch (0.2) from a stable stretch (0.6-1.0) in the U-Net
+#   runs; 1 can't tell a lone one (0.33) from much, 3 spans enough of the
+#   learning-rate schedule that the neighbors are no longer much the same
+#   network.
 #
 # rollouts: what early stopping and the search judge stability by (CLAUDE.md,
 #   "Data analysis"; selection.py's monitor_rollouts): every validation
 #   rolls a model out for `steps` steps, past the data, from each of
-#   `monitor_starts` frames after the context's end (frames 80 and 400 of
-#   the validation dataset; multiples of `multistart.stride`, each drawing
-#   its seed from that start's range), with a new seed at every validation
-#   (protocol.py's rollout_seed: failures follow the seed, so with one seed
-#   at every validation the usable fraction would measure that seed). A
-#   rollout is usable if it is stable over all `steps` and, over its first
-#   `drift_band.window_steps`, in the climatological drift band;
-#   `rollout_stable_steps` is the median over a validation's rollouts
-#   (`usable_threshold` below for how they rank).
+#   `monitor_starts` frames after the context's end (every 80 frames from
+#   frame 80 to frame 640 of the validation dataset; multiples of
+#   `multistart.stride`, each drawing its seed from that start's range),
+#   with a new seed at every validation (protocol.py's rollout_seed:
+#   failures follow the seed, so with one seed at every validation the
+#   usable fraction would measure that seed). A rollout is usable if it is
+#   stable over all `steps` and, over its first `drift_band.window_steps`,
+#   in the climatological drift band; `rollout_stable_steps` is the median
+#   over a validation's rollouts (`usable_threshold` below for how they
+#   rank). 8 (2, frames 80 and 400, until 2026-12-04): a run keeps its best
+#   validation, so what matters is how often the best of its ~30 windows
+#   reaches 0.8 by luck. Simulated for a recipe whose rollouts are usable
+#   with probability p at every epoch (30 validations), the best window
+#   reached it at p = 0.52 / 0.65 / 0.7 in 60% / 95% / 99% of runs with 2
+#   rollouts per validation (and the guard then: one of its own usable),
+#   in 0% / 26% / 63% with 8 (and `usable_threshold`'s guard below), and at
+#   p = 0.75 / 0.8 still in 94% / 100% (the kept flow-matching
+#   checkpoints' pooled rollouts are usable 52%, 65% and 97% of the time):
+#   half the runs reach it at p = 0.5 with 2, at p = 0.69 with 8.
+#   In a run whose epochs alternate at random between networks usable 50%
+#   and 95% of the time, the kept one is a 95% one in 97% of runs with 8
+#   (64% with 2). Rollouts batch well: on latent flow matching (RTX 3060,
+#   2026-12-04) a validation took 13.4 s, its 2 rollouts 7.0 s of it; 4
+#   took 8.0 s, 8 10.5 s (+3.5 s, ~22% of an epoch), 16 14.5 s.
 #   The final scoring rolls out from every `multistart` start instead
 #   (src/mhd_surrogate/evaluation/pooled.py, the validation dataset only):
 #   `members` trajectories per start for a stochastic model, its scoring
 #   seeds 1000 k and 1000 k + 1 (whose first leads are two of the skill's
 #   members), one for a deterministic model -- 62 and 31 rollouts on the
-#   validation dataset -- what the gate's absolute checks count and its
+#   validation dataset -- what the gate's absolute check counts and its
 #   relative scores take the median of (`gate` below). 2 per start: at a
 #   per-rollout survival of 0.9 the share of 62 has a standard error of
 #   ~0.04; one per start would test one seed per context, as served by
@@ -159,15 +177,16 @@
 #
 # usable_threshold: the selection rule's first key (metrics.py's
 #   selection_score): every validation whose window's rollouts (pooled over
-#   the `stability.neighbors` window, 10 rollouts) are usable at least this
+#   the `stability.neighbors` window, 40 rollouts) are usable at least this
 #   often ranks above every one that aren't, these by their fraction; then
 #   the pooled rollouts' median stable steps, then the validation's own
-#   skill. Pooled because a validation's own two rollouts, with new seeds,
-#   are largely luck (both survive with p^2 for a per-rollout survival p).
-#   0.8 as the stable fraction's floor was: 8 of a window's 10 rollouts.
-#   A validation neither of whose own two is usable doesn't count as
-#   reaching it (ranked by its fraction below the threshold, still above
-#   every window short of it): they are the only direct look at its network.
+#   skill. 0.8 as the stable fraction's floor was. A validation whose own
+#   rollouts are usable less often than this (7 of its 8 reach it) doesn't
+#   count as reaching it (ranked by its window's fraction below the
+#   threshold, still above every window short of it): its own are the only
+#   direct look at its network, and the window's fraction speaks for its
+#   neighbors'. The same threshold judges the final scoring's pooled
+#   rollouts (`gate` below) and the finalists (`sensitivity`).
 #
 # ensemble_size: members a stochastic (generative) model forecasts when it
 #   is scored: from the context's end seeds 0..n-1, and from each
@@ -185,7 +204,7 @@
 #   fail the physics), and no single member, lucky or blown up, decides.
 #   Each member's own validation scores are kept too (`val.member_<seed>`,
 #   of the forecast from the context's end), reported: the gate's absolute
-#   checks count the pooled `rollouts` instead. A deterministic model has a
+#   check counts the pooled `rollouts` instead. A deterministic model has a
 #   single member whatever this says, so it doesn't change their scores.
 # monitor_members: members a stochastic model forecasts at every validation
 #   during training (src/mhd_surrogate/training/run.py's ValidationMonitor:
@@ -239,7 +258,7 @@
 #   checked on its validation scores in metrics.json alone, those of the
 #   final scoring's pooled `rollouts`: every `min_scores` score at or above
 #   its limit, every `max_scores` one at or below it.
-#   `min_scores` are absolute. `usable_rollout_fraction` >= 0.8: at least
+#   `min_scores` is absolute. `usable_rollout_fraction` >= 0.8: at least
 #   80% of the pooled rollouts usable, stable over all their steps and in
 #   the climatological drift band -- a rollout that blows up or drifts is a
 #   broken forecast, served to whoever asks for that context and seed,
@@ -247,13 +266,12 @@
 #   a stochastic model's 62 would pass 99% of the time at q = 0.1, 53% at
 #   q = 0.2 and 4% at q = 0.3 (a deterministic model's 31: 97%, 57%, 14%);
 #   the kept flow-matching checkpoints' rollouts are usable 52% (run 1),
-#   65% (seed 43) and 97% (noise 0.03) of the time (2026-11-26).
-#   `usable_fraction` >= 0.8: the selection rule's, for an iterative model
-#   its training window around the kept epoch (8 of the 10 rollouts of the
-#   5 validations nearest it usable, `stability.neighbors`), so a refit for
-#   that many epochs is likely usable as well; a closed-form fit (Hankel
-#   DMD) is the same model on every refit, and its fraction is the share of
-#   its pooled rollouts usable.
+#   65% (seed 43) and 97% (noise 0.03) of the time (2026-11-26). The
+#   pooled rollouts are the stored network's own, from every start; an
+#   iterative model's training window around its kept epoch, an estimate
+#   of the same from few rollouts of its neighbors, isn't gated (it was
+#   until 2026-12-04, when the final train + val refit it vouched for was
+#   dropped).
 #   `max_scores` are relative: the median over the pooled rollouts' first
 #   `drift_band.window_steps` steps against the validation truth's scored
 #   frames, a typical rollout against the canonical model's -- frozen when
@@ -267,8 +285,8 @@
 #   span 0.206-0.264). The gate has no skill floor yet: a closed-form fit's
 #   retrain is the same model. Once an iterative model is canonical, its
 #   multi-start skill horizon gets one, its score less the spread of its
-#   five final refits' seeds (seeds 42 and 43 of flow matching differed by
-#   15% in horizon).
+#   five finalist seeds' horizons on validation (seeds 42 and 43 of flow
+#   matching differed by 15% in horizon).
 #
 # reference: the probabilistic climatology, the reference forecast of the
 #   CRPS skill scores (`multistart_crpss_*`; reported, not selected on;
@@ -300,8 +318,9 @@
 #   scoring. Each a step either side that the data can resolve:
 #   `skill_threshold` 0.32 +- 0.02, where flow matching's horizon moves
 #   most (77 at 0.32, 39 at 0.30, 110 at 0.34 for run 1); `usable_threshold`
-#   0.8 +- 0.1, a whole rollout of a 10-rollout window (0.75 or 0.85 would
-#   need the same 8 or 9 of 10 as 0.8 and 0.9); `max_ratio`
+#   0.8 +- 0.1, two standard errors of the pooled rollouts' share at 0.8
+#   for a stochastic model's 62 (0.05; 1.4 for a deterministic model's 31),
+#   the fraction the finalists are ranked and gated on; `max_ratio`
 #   (`stability.max_ratio`) 1.5 and 3, half and twice the excess over the
 #   truth's largest block that the limit of 2 allows: no real flow comes
 #   near either (the training and validation records' 100-frame blocks
@@ -338,7 +357,7 @@ stability:
   neighbors: 2
 rollouts:
   steps: 3000
-  monitor_starts: [0, 320]
+  monitor_starts: [0, 80, 160, 240, 320, 400, 480, 560]
   members: 2
 drift_band:
   climatology: data/processed/climatology.json
@@ -367,7 +386,6 @@ gate:
     rollout_spectrum_y_lsd: 2.197
   min_scores:
     usable_rollout_fraction: 0.8
-    usable_fraction: 0.8
 sensitivity:
   skill_threshold: [0.30, 0.34]
   usable_threshold: [0.7, 0.9]

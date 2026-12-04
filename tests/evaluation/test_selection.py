@@ -96,7 +96,7 @@ def test_the_score_pools_the_windows_rollouts_but_keeps_the_validations_skill():
     # The third's own rollout blew up: it doesn't count as reaching the
     # threshold, but the window's median still judges it stable.
     assert selection.score(2) == pytest.approx(
-        selection_score(1.0, 0.5, N_STEPS, N_STEPS, 1.0, 2 / 3, 0.6, 3, own_usable=False)
+        selection_score(1.0, 0.5, N_STEPS, N_STEPS, 1.0, 2 / 3, 0.6, 3, own_fraction=0.0)
     )
     assert selection.score(2) > history[2]["selection_score"]
 
@@ -112,6 +112,20 @@ def test_an_epoch_whose_own_rollouts_both_failed_does_not_win_on_its_neighbors()
     assert all(selection.usable_fraction(i) == pytest.approx(0.8) for i in range(5))
     assert selection.best() == 1
     assert selection.score(2) < min(selection.score(i) for i in (0, 1, 3, 4))
+
+
+def test_an_epoch_whose_own_rollouts_fall_short_does_not_win_on_its_neighbors():
+    skills = (1.0, 3.0, 9.0, 2.0, 1.0)
+    history = [validation(k, 8, skill=s) for k, s in zip((8, 8, 6, 8, 8), skills)]
+    selection = RunSelection(2, history)
+
+    # One window of 38 of 40 usable rollouts, well above the threshold; the
+    # best skill's own are usable 6 times of 8, short of it.
+    assert all(selection.usable_fraction(i) == pytest.approx(38 / 40) for i in range(5))
+    assert selection.best() == 1
+    # With 7 of its own 8 usable it reaches the threshold, and wins.
+    history[2] = validation(7, 8, skill=9.0)
+    assert RunSelection(2, history).best() == 2
 
 
 def test_an_epoch_whose_own_rollouts_failed_is_kept_if_no_other_reaches_the_threshold():
