@@ -192,8 +192,9 @@ def test_an_iterative_model_reports_every_validation_and_records_its_run(workspa
         run.data.metrics
     )
     assert "fit.usable_fraction" in run.data.metrics
-    # The final scoring reports the kept window's usable fraction.
-    assert scores["val"]["usable_fraction"] == run.data.metrics["fit.usable_fraction"]
+    # The kept window's usable fraction is the training run's: the final
+    # scoring reports the network's own pooled rollouts instead.
+    assert "usable_fraction" not in scores["val"] and "usable_rollout_fraction" in scores["val"]
     record = json.loads((workspace / "out" / "training_state" / "mlflow_run.json").read_text())
     assert record["run_id"] == run.info.run_id
     assert "resume" not in record["config"]
@@ -318,14 +319,13 @@ def test_export_dir_gets_the_checkpoint_and_metrics(workspace):
     metrics = json.loads((workspace / "export" / "metrics.json").read_text())
     assert set(metrics) == {"val", "train.a"}
     # Validation is rolled out from every multi-start start (frames 4, 24,
-    # ..., 184 for 20 leads every 20 frames), 200 steps each, a closed-form
-    # fit's usable fraction the share of them usable; the training dataset
-    # gets the skill only.
+    # ..., 184 for 20 leads every 20 frames), 200 steps each; the training
+    # dataset gets the skill only.
     val = metrics["val"]
     assert val["rollouts"] == 10 and val["rollout_steps"] == 200
     assert "rollout_temporal_u_y_lsd" in val and "rollout_u_y_mean_offset" not in val
-    assert val["usable_fraction"] == val["usable_rollout_fraction"]
     assert val["usable_rollout_fraction"] == val["usable_rollouts"] / 10
+    assert "usable_fraction" not in val
     assert "rollouts" not in metrics["train.a"] and "usable_fraction" not in metrics["train.a"]
     assert (workspace / "export" / "model" / "model.json").exists()
     run, client = only_run(workspace)

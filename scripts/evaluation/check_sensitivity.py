@@ -6,17 +6,15 @@ config's `sensitivity`).
 Each finalist is named by the MLflow run that scored it in full -- an
 `evaluate_checkpoint.py` run, or a training run with `evaluation.final=true`
 -- whose artifacts hold its multi-start curves (`multistart/val.json`) and
-pooled rollouts (`rollouts/val.json`). An iterative finalist's validations
-come from the run that trained it: the scoring run itself, or the source
-run of the logged model an evaluate run scored (`evaluates_model_id`).
+pooled rollouts (`rollouts/val.json`). Iterative or closed-form, a finalist
+is judged on those alone: the pooled rollouts are its own network's.
 Logged scores only: no model is loaded and no data is read, the
 climatology aside (the band's channels and its other limit).
 
 Every run must have been scored under the config's stability and band
 limits (its logged params), and before the variants the base rule must
 reproduce what the scoring logged (every finalist's pooled usable fraction
-and skill horizon, and an iterative one's window fraction), or the inputs
-aren't the decision's.
+and skill horizon), or the inputs aren't the decision's.
 
 Usage:
     uv run scripts/evaluation/check_sensitivity.py \\
@@ -27,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import math
 from pathlib import Path
 
@@ -37,23 +34,17 @@ from hydra import compose, initialize_config_dir
 import mhd_surrogate.utils.hydra_resolvers  # noqa: F401  (before the config resolves)
 import mlflow
 from mhd_surrogate.evaluation.sensitivity import (
-    FRACTIONS,
+    FRACTION,
     Finalist,
     RuleSettings,
     SensitivityReport,
-    kept_index,
     sensitivity,
-    validations,
-    window_rollouts,
 )
 from mhd_surrogate.evaluation.usable import UsableCheck
 from mhd_surrogate.utils.logging_config import add_log_level_arg, setup_logging
 from mlflow import MlflowClient
 
-log = logging.getLogger(__name__)
-
 CONFIGS = Path(__file__).resolve().parents[2] / "configs"
-MONITOR = "val_monitor."
 
 
 def parse_args() -> argparse.Namespace:
@@ -80,18 +71,7 @@ def artifact(run_id: str, path: str, tracking_uri: str) -> dict:
     return json.loads(Path(local).read_text())
 
 
-def training_run(client: MlflowClient, run):
-    """The run that trained the scored checkpoint: the run itself if it
-    validated during training, else the source run of the logged model it
-    scored; None if there is neither."""
-    if f"{MONITOR}selection_score" in run.data.metrics:
-        return run
-    model_id = run.data.tags.get("evaluates_model_id")
-    if model_id is None:
-        return None
-    return client.get_run(client.get_logged_model(model_id).source_run_id)
-
-
+HORIZON = "multistart_crps_skill_horizon"
 # The logged params of the limits a variant re-judges rollouts against:
 # every run must have scored its rollouts under the config's own.
 LIMITS = ("evaluation.stability.max_ratio", "evaluation.drift_band.max_offset")
@@ -111,12 +91,7 @@ def check_limits(name: str, run, base: RuleSettings) -> None:
 
 
 def load_finalist(
-    client: MlflowClient,
-    name: str,
-    run_id: str,
-    check: UsableCheck,
-    base: RuleSettings,
-    tracking_uri: str,
+    client: MlflowClient, name: str, run_id: str, base: RuleSettings, tracking_uri: str
 ) -> tuple[Finalist, dict[str, float]]:
     """The finalist scored by `run_id`, and what that scoring logged that
     the base rule must reproduce."""
@@ -124,62 +99,23 @@ def load_finalist(
     check_limits(name, run, base)
     multistart = artifact(run_id, "multistart/val.json", tracking_uri)
     pooled = artifact(run_id, "rollouts/val.json", tracking_uri)
-    metrics = run.data.metrics
-    logged = {
-        key: metrics[f"val.{key}"]
-        for key in ("usable_rollout_fraction", "multistart_crps_skill_horizon")
-    }
-    trained = training_run(client, run)
-    if trained is None:
-        log.warning("%s: no training run found; judged as a closed-form fit", name)
-    iterative = trained is not None and "fit.best_epoch" in trained.data.metrics
-    if iterative:
-        check_limits(name, trained, base)
-    window = None
-    if iterative and f"{MONITOR}rollouts" in trained.data.metrics:
-        run_id = trained.info.run_id
-        histories = {
-            key.removeprefix(MONITOR): [
-                (m.step, m.value) for m in client.get_metric_history(run_id, key)
-            ]
-            for key in trained.data.metrics
-            if key.startswith(MONITOR)
-        }
-        histories["epoch"] = [(m.step, m.value) for m in client.get_metric_history(run_id, "epoch")]
-        history = validations(histories)
-        index = kept_index(history, trained.data.metrics["fit.best_epoch"])
-        neighbors = int(trained.data.params["evaluation.stability.neighbors"])
-        window = window_rollouts(history, index, neighbors, check.climatology.channel_names)
-    if iterative and window is None:
-        log.warning(
-            "%s: its validations' band scores weren't logged (trained before they were): "
-            "no window fraction, which fails the check",
-            name,
-        )
-    elif window is not None and "fit.usable_fraction" in trained.data.metrics:
-        logged["usable_fraction"] = trained.data.metrics["fit.usable_fraction"]
+    logged = {key: run.data.metrics[f"val.{key}"] for key in (FRACTION, HORIZON)}
     finalist = Finalist(
         name=name,
         curves=np.asarray(multistart["crps"], dtype=np.float64),
         pooled=pooled["rollouts"],
         steps=int(pooled["steps"]),
-        iterative=iterative,
-        window=window,
     )
     return finalist, logged
 
 
 def check_reproduced(report: SensitivityReport, logged: dict[str, dict[str, float]]) -> None:
     """Raise unless the base rule reproduces every finalist's logged
-    fractions and skill horizon."""
+    pooled usable fraction and skill horizon."""
     base = report.base.judgements
     mismatches = []
     for name, scores in logged.items():
-        judged = {
-            "usable_rollout_fraction": base[name].pooled_fraction,
-            "multistart_crps_skill_horizon": base[name].horizon,
-            "usable_fraction": base[name].usable_fraction,
-        }
+        judged = {FRACTION: base[name].usable_fraction, HORIZON: base[name].horizon}
         for key, value in scores.items():
             if not math.isclose(judged[key], value, rel_tol=1e-9, abs_tol=1e-12):
                 mismatches.append(f"{name}: {key} {judged[key]:g}, logged {value:g}")
@@ -187,21 +123,15 @@ def check_reproduced(report: SensitivityReport, logged: dict[str, dict[str, floa
         raise ValueError("the base rule doesn't reproduce the scoring: " + "; ".join(mismatches))
 
 
-def print_report(report: SensitivityReport, kinds: dict[str, str]) -> None:
+def print_report(report: SensitivityReport) -> None:
     for label, decision in report.decisions:
         print(f"\n{label}: winner {decision.winner or 'none (no finalist passes the gate)'}")
-        print(
-            f"  {'finalist':<20} {'kind':<12} {'fraction':>8} {'pooled':>7} {'stable':>7} "
-            f"{'horizon':>7}  gate"
-        )
+        print(f"  {'finalist':<20} {'fraction':>8} {'stable':>7} {'horizon':>7}  gate")
         for name in decision.order:
             j = decision.judgements[name]
             gate = "passes" if j.passes else "fails: " + "; ".join(j.failures)
             stable = f"{j.stable_steps:g}" if j.stable_steps_known else f">={j.stable_steps:g}"
-            print(
-                f"  {name:<20} {kinds[name]:<12} {j.usable_fraction:>8.3f} "
-                f"{j.pooled_fraction:>7.3f} {stable:>7} {j.horizon:>7d}  {gate}"
-            )
+            print(f"  {name:<20} {j.usable_fraction:>8.3f} {stable:>7} {j.horizon:>7d}  {gate}")
     flips = report.flips()
     print()
     if flips:
@@ -227,26 +157,21 @@ def main() -> None:
         evaluation.stability.max_ratio,
         evaluation.drift_band.max_offset,
     )
-    if dict(evaluation.gate.min_scores) != dict.fromkeys(FRACTIONS, base.usable_threshold):
+    if dict(evaluation.gate.min_scores) != {FRACTION: base.usable_threshold}:
         raise ValueError(
             f"the gate's min_scores {dict(evaluation.gate.min_scores)} aren't the usable "
-            f"threshold {base.usable_threshold} on {list(FRACTIONS)}, which a variant moves"
+            f"threshold {base.usable_threshold} on {FRACTION}, which a variant moves"
         )
     check = UsableCheck.from_config(evaluation, cfg.data)
     client = MlflowClient(tracking_uri=args.tracking_uri)
 
-    finalists, logged, kinds = [], {}, {}
+    finalists, logged = [], {}
     for spec in args.finalist:
         name, sep, run_id = spec.partition("=")
         if not sep or not name or not run_id:
             raise ValueError(f"--finalist {spec!r} is not NAME=RUN_ID")
-        finalist, logged[name] = load_finalist(client, name, run_id, check, base, args.tracking_uri)
+        finalist, logged[name] = load_finalist(client, name, run_id, base, args.tracking_uri)
         finalists.append(finalist)
-        kinds[name] = (
-            ("iterative" if finalist.window is not None else "iterative*")
-            if finalist.iterative
-            else "closed-form"
-        )
     neighbours = {knob: list(values) for knob, values in evaluation.sensitivity.items()}
     report = sensitivity(
         finalists,
@@ -263,12 +188,11 @@ def main() -> None:
         f"{base.max_offset:g}; neighbours one at a time: {neighbours}"
     )
     print(
-        "stable: the median stable steps of the rollouts a finalist is ranked on ('>=': "
-        "only bounded under another stability limit, which orders failing finalists only)"
+        "fraction and stable: the pooled rollouts' usable fraction and median stable steps "
+        "('>=': only bounded under another stability limit, which orders failing finalists "
+        "only)"
     )
-    if any(kind == "iterative*" for kind in kinds.values()):
-        print("iterative*: no window fraction logged (trained before it was), counted as failing")
-    print_report(report, kinds)
+    print_report(report)
 
 
 if __name__ == "__main__":

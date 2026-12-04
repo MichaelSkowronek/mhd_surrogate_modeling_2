@@ -116,7 +116,6 @@
     "u_y_mean_std_ratio": 0.413372,
     "u_y_peak_power_ratio": 0.168768,
     "u_y_period_error": 0.0392329,
-    "usable_fraction": 1.0,
     "usable_rollout_fraction": 1.0,
     "usable_rollouts": 31.0
   }

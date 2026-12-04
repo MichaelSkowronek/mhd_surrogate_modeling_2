@@ -7,19 +7,21 @@ stage (`scripts/evaluation/gate_checkpoint.py`, after `evaluate`) fails
 `dvc repro` unless the stored checkpoint's scores (`metrics.json`'s `val`)
 still pass what made it canonical (CLAUDE.md, "Data analysis"):
 
-- every score in `min_scores` at or above its limit: the absolute checks,
+- every score in `min_scores` at or above its limit: the absolute check,
   the share of the final scoring's pooled rollouts usable
   (`usable_rollout_fraction`, `evaluation.pooled`: stable over all their
-  steps and in the climatological drift band) and the selection rule's
-  `usable_fraction` (an iterative model's training window around the kept
-  epoch: how likely a refit is to come out usable as well);
+  steps and in the climatological drift band), the stored network's own
+  rollouts from every start. (The training window around an iterative
+  model's kept epoch isn't checked: it estimates, from few rollouts of
+  neighboring networks, what the pooled rollouts measure of the network
+  itself.)
 - every score in `max_scores` at or below its limit: the relative physics
   scores, the median over the pooled rollouts.
 
 The gate reads `metrics.json` alone: the `evaluate` stage's rollouts are
 what it judges, so it neither loads the model nor reads the data.
 
-The absolute checks count rollouts rather than taking a typical one: a
+The absolute check counts rollouts rather than taking a typical one: a
 rollout that blows up or drifts is a broken forecast, served to whoever
 asks for that context and seed, whichever check it fails. The `max_scores`
 limits are relative to the canonical model's scores, a typical rollout's
@@ -28,7 +30,7 @@ against it, so they're checked on the medians.
 The limits are frozen when a model becomes canonical: its validation scores
 then plus the margins a replacement may be worse by (0.03 on the energy and
 enstrophy errors, 0.05 on the spectrum distances), and the absolute
-fractions. Not the latest `metrics.json`: limits that followed every
+fraction. Not the latest `metrics.json`: limits that followed every
 retrain would let each one get a margin worse than the last. Replacing the
 canonical model stays a human decision; this checks that a retrain of it
 still meets the bar that decision set.

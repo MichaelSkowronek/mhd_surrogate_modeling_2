@@ -8,20 +8,17 @@ import pytest
 
 from mhd_surrogate.data.climatology import Climatology
 from mhd_surrogate.evaluation.metrics import selection_score
-from mhd_surrogate.evaluation.selection import RunSelection
 from mhd_surrogate.evaluation.sensitivity import (
+    FRACTION,
     KNOBS,
     Finalist,
     RuleSettings,
     decide,
     judge,
-    kept_index,
     peak_ratio,
     rejudged,
     sensitivity,
-    validations,
     variants,
-    window_rollouts,
 )
 from mhd_surrogate.evaluation.usable import UsableCheck
 
@@ -171,21 +168,47 @@ def test_a_rollouts_peak_ratio_is_the_larger_of_its_two_or_the_logged_one():
     assert peak_ratio({"peak_ratio": 2.0}) == 2.0
 
 
-def test_a_closed_form_finalist_is_judged_on_its_pooled_rollouts():
+def test_a_finalist_is_judged_on_its_pooled_rollouts():
     pooled = [rollout()] * 3 + [rollout(offset=1.1)]
 
     judgement = judge(closed("dmd", pooled), BASE, CHECK, MAX_SCORES, 10, n_forecasts=4)
 
-    assert judgement.usable_fraction == judgement.pooled_fraction == 0.75
+    assert judgement.usable_fraction == 0.75
     assert judgement.horizon == 22
-    # 0.75 is under 0.8: ranked by its fraction, and failing both checks.
+    # 0.75 is under 0.8: ranked by its fraction, and failing the gate's
+    # absolute check.
     assert judgement.score == pytest.approx(
         selection_score(22, 0.195, 20, 20, 1.0, 0.75, 0.8, n_forecasts=4)
     )
-    assert [f.split()[0] for f in judgement.failures] == [
-        "usable_rollout_fraction",
-        "usable_fraction",
-    ]
+    assert [f.split()[0] for f in judgement.failures] == [FRACTION] == ["usable_rollout_fraction"]
+
+
+def test_a_finalist_reaching_the_threshold_needs_no_rollout_of_a_given_start():
+    # No guard on its first rollouts (early stopping's on an epoch's own):
+    # its pooled rollouts are all its network's own.
+    first_failed = closed("flow", [rollout(stable=5)] * 2 + [rollout()] * 8)
+
+    judgement = judge(first_failed, BASE, CHECK, MAX_SCORES, 10, n_forecasts=10)
+
+    assert judgement.usable_fraction == 0.8 and judgement.passes
+    assert judgement.score == pytest.approx(
+        selection_score(22, 0.195, 20, 20, 1.0, 0.8, 0.8, n_forecasts=10)
+    )
+
+
+def test_finalists_with_more_or_fewer_pooled_rollouts_are_weighted_alike():
+    """A deterministic finalist pools one rollout per start, a generative
+    one two: both fractions' tiers are weighted for the larger count, and
+    the more skilful one short of the threshold ranks below the other."""
+    deterministic = closed("dmd", [rollout()] * 3 + [rollout(offset=1.1)], rising(0.055))
+    generative = closed("flow", [rollout()] * 7 + [rollout(offset=1.1)])
+
+    decision = decide([deterministic, generative], BASE, CHECK, MAX_SCORES, 10)
+
+    assert decision.order == ["flow", "dmd"] and decision.winner == "flow"
+    assert decision.judgements["dmd"].score == pytest.approx(
+        selection_score(27, 0.145, 20, 20, 1.0, 0.75, 0.8, n_forecasts=8)
+    )
 
 
 def test_the_gate_reads_the_pooled_rollouts_relative_medians():
@@ -193,63 +216,8 @@ def test_the_gate_reads_the_pooled_rollouts_relative_medians():
 
     judgement = judge(closed("worse", worse), BASE, CHECK, MAX_SCORES, 10, n_forecasts=3)
 
-    assert judgement.pooled_fraction == 1.0
+    assert judgement.usable_fraction == 1.0
     assert judgement.failures == ["rollout_energy_rel_error 0.4 over its limit 0.3"]
-
-
-def window(usable, offset=0.5):
-    """A window of rollouts, usable or not: the kept validation's own two
-    first, then its neighbors'."""
-    return [
-        {
-            "stable_steps": 20.0 if u else 5.0,
-            "peak_ratio": 1.0 if u else 3.0,
-            **{f"{c}_clim_{s}": offset for c in ("u_x", "u_y") for s in ("offset", "std_ratio")},
-        }
-        for u in usable
-    ]
-
-
-def test_an_iterative_finalist_is_ranked_on_its_window_and_gated_on_both():
-    kept = Finalist("flow", rising(), [rollout()] * 4, 20, True, window([1] * 8 + [0] * 2))
-
-    judgement = judge(kept, BASE, CHECK, MAX_SCORES, 10, n_forecasts=10)
-
-    assert judgement.usable_fraction == 0.8 and judgement.pooled_fraction == 1.0
-    assert judgement.passes
-    assert judgement.score == pytest.approx(
-        selection_score(22, 0.195, 20, 20, 1.0, 0.8, 0.8, n_forecasts=10)
-    )
-
-
-def test_a_finalist_is_not_demoted_for_its_kept_epochs_own_rollouts():
-    # Neither of the kept validation's own two rollouts is usable, which
-    # early stopping's guard would hold against it; the final scoring's
-    # pooled rollouts, all usable here, are its network's own.
-    own_failed = Finalist(
-        "own_failed", rising(), [rollout()] * 4, 20, True, window([0, 0] + [1] * 8)
-    )
-    steady = Finalist("steady", rising(first=0.205), [rollout()] * 4, 20, True, window([1] * 10))
-
-    decision = decide([steady, own_failed], BASE, CHECK, MAX_SCORES, 10)
-
-    assert decision.judgements["own_failed"].usable_fraction == 0.8
-    assert decision.judgements["own_failed"].score == pytest.approx(
-        selection_score(22, 0.195, 20, 20, 1.0, 0.8, 0.8, n_forecasts=10)
-    )
-    assert decision.winner == "own_failed"
-
-
-def test_an_iterative_finalist_without_its_window_fails_the_fraction_check():
-    old = Finalist("old", rising(), [rollout()] * 4, 20, iterative=True, window=None)
-
-    judgement = judge(old, BASE, CHECK, MAX_SCORES, 10, n_forecasts=4)
-
-    assert math.isnan(judgement.usable_fraction)
-    assert [f.split()[0] for f in judgement.failures] == ["usable_fraction"]
-    assert judgement.score == pytest.approx(
-        selection_score(22, 0.195, 20, 20, 1.0, 0.0, 0.8, n_forecasts=4)
-    )
 
 
 def test_the_winner_is_the_best_ranked_finalist_that_passes_the_gate():
@@ -309,7 +277,7 @@ def test_a_tighter_stability_limit_can_drop_a_hotter_finalist():
     assert report.base.winner == "hot"
     assert report.flips() == ["max_ratio 1.5"]
     assert report.verdict_changes() == {"max_ratio 1.5": ["hot"]}
-    assert dict(report.decisions)["max_ratio 1.5"].judgements["hot"].pooled_fraction == 0.0
+    assert dict(report.decisions)["max_ratio 1.5"].judgements["hot"].usable_fraction == 0.0
 
 
 def test_a_decision_on_a_clear_margin_holds_under_every_neighbour():
@@ -341,64 +309,3 @@ def test_the_skill_threshold_moves_the_horizons_and_can_reorder_them():
     }
     assert [d.winner for _, d in report.decisions] == ["late", "early", "late"]
     assert report.flips() == ["skill_threshold 0.3"]
-
-
-def test_the_validations_are_the_steps_with_a_selection_score_in_order():
-    metrics = {
-        "selection_score": [(20, 2.0), (10, 1.0)],
-        "rollouts": [(10, 2.0), (20, 2.0)],
-        "epoch": [(5, 1.0), (10, 2.0), (15, 3.0), (20, 4.0)],
-    }
-
-    history = validations(metrics)
-
-    assert history == [
-        {"selection_score": 1.0, "rollouts": 2.0, "epoch": 2.0},
-        {"selection_score": 2.0, "rollouts": 2.0, "epoch": 4.0},
-    ]
-    assert kept_index(history, 4) == 1
-    with pytest.raises(ValueError, match="0 validations at epoch 3"):
-        kept_index(history, 3)
-    with pytest.raises(ValueError, match="selection_score"):
-        validations({"epoch": [(5, 1.0)]})
-
-
-def validation(epoch, usable):
-    """A validation's logged scores, its rollouts usable or not."""
-    scores = {"epoch": float(epoch), "rollouts": float(len(usable)), "rollout_steps": 20.0}
-    scores["usable_rollouts"] = float(sum(usable))
-    for k, u in enumerate(usable):
-        scores[f"rollout_{k}_stable_steps"] = 20.0 if u else 5.0
-        scores[f"rollout_{k}_peak_ratio"] = 1.0 if u else 3.0
-        for c in ("u_x", "u_y"):
-            scores[f"rollout_{k}_{c}_clim_offset"] = 0.5
-            scores[f"rollout_{k}_{c}_clim_std_ratio"] = 0.5
-    return scores
-
-
-def test_the_window_rejudged_under_the_base_rule_is_the_runs_own_fraction():
-    usable = [[0, 0], [1, 0], [1, 1], [1, 1], [0, 1], [1, 1], [0, 0]]
-    history = [validation(epoch, u) for epoch, u in enumerate(usable, start=1)]
-
-    rollouts = window_rollouts(history, 3, 2, ["u_x", "u_y"])
-
-    assert len(rollouts) == 10
-    assert set(rollouts[0]) == {
-        "stable_steps",
-        "peak_ratio",
-        *(f"{c}_clim_{s}" for c in ("u_x", "u_y") for s in ("offset", "std_ratio")),
-    }
-    assert np.mean([r["usable"] for r in rejudged(rollouts, CHECK, 20, 2.0)]) == pytest.approx(
-        RunSelection(2, history).usable_fraction(3)
-    )
-    # At the end of the run the window shifts inward.
-    assert len(window_rollouts(history, 6, 2, ["u_x", "u_y"])) == 10
-
-
-def test_a_run_that_logged_no_band_scores_has_no_window():
-    history = [validation(1, [1, 1]), validation(2, [1, 1])]
-    del history[1]["rollout_1_u_y_clim_std_ratio"]
-    old = [{"epoch": 1.0, "selection_score": 1.0}]
-
-    assert window_rollouts(history, 0, 2, ["u_x", "u_y"]) is None
-    assert window_rollouts(old, 0, 2, ["u_x", "u_y"]) is None

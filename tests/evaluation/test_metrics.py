@@ -271,26 +271,31 @@ def test_with_a_threshold_of_one_only_every_rollout_usable_ranks_by_skill():
     assert score(1.0, 0) > score(4 / 5, 20) > score(3 / 4, 20)
 
 
-def test_a_candidate_none_of_whose_own_rollouts_is_usable_does_not_reach_the_threshold():
-    n_steps, m = 20, 10
+def test_a_candidate_whose_own_rollouts_fall_short_does_not_reach_the_threshold():
+    n_steps, m = 20, 40
 
-    def score(fraction, skill, own_usable=True):
-        return selection_score(
-            skill, 0.0, n_steps, n_steps, WITHIN, fraction, 0.8, m, own_usable=own_usable
-        )
+    def score(fraction, skill, own=None):
+        return selection_score(skill, 0.0, n_steps, n_steps, WITHIN, fraction, 0.8, m, own)
 
-    # At the threshold with its own two failed: below every window reaching
-    # it with a usable rollout of its own, whatever its skill...
-    assert score(0.8, 20, own_usable=False) < score(0.8, 0)
+    # A window at the threshold with its own 8 usable 6 times: below every
+    # window reaching it with its own at the threshold too, whatever its
+    # skill...
+    assert score(0.8, 20, own=6 / 8) < score(0.8, 0, own=7 / 8)
     # ...but above every window below the threshold.
-    assert score(0.8, 0, own_usable=False) > score(0.7, 20)
+    assert score(0.8, 0, own=6 / 8) > score(0.775, 20, own=1.0)
     # Below the threshold its fraction counts as before.
-    assert score(0.7, 5, own_usable=False) == score(0.7, 5)
+    assert score(0.7, 5, own=0.0) == score(0.7, 5, own=1.0)
+    # Its own at the threshold or above: the window's fraction decides.
+    assert score(0.8, 5, own=0.8) == score(0.8, 5, own=1.0) == score(1.0, 5, own=1.0)
+    # Without an own fraction it is judged by its own rollouts alone.
+    assert score(0.8, 5) == score(0.8, 5, own=0.8)
 
 
-def test_a_fraction_of_one_includes_the_candidates_own_usable_rollouts():
-    with pytest.raises(ValueError, match="own usable rollouts"):
-        selection_score(7, 0.5, 20, 20, WITHIN, 1.0, 0.8, 10, own_usable=False)
+def test_a_fraction_of_one_includes_all_of_the_candidates_own_rollouts():
+    with pytest.raises(ValueError, match="all of the candidate's own rollouts"):
+        selection_score(7, 0.5, 20, 20, WITHIN, 1.0, 0.8, 10, own_fraction=0.5)
+    with pytest.raises(ValueError, match="own_fraction"):
+        selection_score(7, 0.5, 20, 20, WITHIN, 0.5, 0.8, 10, own_fraction=1.5)
 
 
 def test_the_usable_fraction_ranks_before_stability():

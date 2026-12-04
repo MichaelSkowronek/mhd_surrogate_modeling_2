@@ -18,7 +18,6 @@ VAL_SCORES = {
     "rollout_spectrum_x_lsd": 0.1,
     "rollout_spectrum_y_lsd": 0.1,
     "usable_rollout_fraction": 1.0,
-    "usable_fraction": 1.0,
     "rollouts": 31.0,
     "usable_rollouts": 31.0,
     "stable_rollouts": 31.0,
@@ -93,10 +92,12 @@ def test_too_few_usable_pooled_rollouts_fail(export):
     ]
 
 
-def test_a_usable_fraction_under_its_minimum_fails(export):
+def test_a_training_window_fraction_is_not_gated(export):
+    # An iterative model's window around its kept epoch, as metrics.json
+    # held it until 2026-12-04: the pooled rollouts are what the gate judges.
     write_val_scores(export, {**VAL_SCORES, "usable_fraction": 0.6})
 
-    assert run_gate(config(export)).failures == ["usable_fraction 0.6 under its limit 0.8"]
+    assert run_gate(config(export)).passed
 
 
 def test_the_gate_needs_an_export_dir(export):

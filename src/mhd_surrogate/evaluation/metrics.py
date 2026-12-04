@@ -321,14 +321,14 @@ def selection_score(
     usable_fraction: float = 0.0,
     threshold: float = 0.8,
     n_forecasts: int = 1,
-    own_usable: bool = True,
+    own_fraction: float | None = None,
 ) -> float:
     """One number that ranks candidates like the selection rule (CLAUDE.md,
     "Data analysis"): first by whether the `usable_fraction` of the rollouts
     a candidate is judged with reaches `threshold` -- every one that does
-    above every one that doesn't, these by their fraction; a candidate none
-    of whose own rollouts is usable (`own_usable` False) doesn't count as
-    reaching it -- then by those
+    above every one that doesn't, these by their fraction; a candidate
+    judged with others' rollouts too counts as reaching it only if its own
+    rollouts' usable fraction, `own_fraction`, does as well -- then by those
     rollouts' stable steps (how long they stay bounded, `evaluation.usable`)
     and, for a stable candidate, by skill horizon and, as a tie-break, a
     CRPS (`capped_skill`'s, of the multi-start skill), for an unstable one
@@ -340,9 +340,10 @@ def selection_score(
     candidate is judged with (`selection.RunSelection`: those of the
     validations nearest it in its training run), `usable_fraction` their
     share usable, of at most `n_forecasts`; `skill` and the CRPS the
-    candidate's own, and `own_usable` whether any of its own rollouts is
-    usable (`usable_fraction_bonus`). The default fraction 0 scores a
-    candidate by its stability and skill alone.
+    candidate's own, and `own_fraction` the share of its own rollouts
+    usable, None if it is judged by its own rollouts alone
+    (`usable_fraction_bonus`). The default fraction 0 scores a candidate by
+    its stability and skill alone.
 
     The CRPS term c / (1 + c) lies in [0, 1) and grows with c, so it orders
     equal skill horizons without ever outweighing one step of skill (an
@@ -372,9 +373,10 @@ def selection_score(
     Scores are comparable only for the same `n_forecasts` and `threshold`
     too, and only under the same rule: the score follows the rule as it
     changes (the stable fraction, the peak ratio, the CRPS, the multi-start
-    skill and the usable fraction each changed it), so runs scored before a
-    change don't compare with runs after."""
-    tier = usable_fraction_bonus(usable_fraction, threshold, n_steps, n_forecasts, own_usable)
+    skill, the usable fraction and its guard on a candidate's own rollouts
+    each changed it), so runs scored before a change don't compare with
+    runs after."""
+    tier = usable_fraction_bonus(usable_fraction, threshold, n_steps, n_forecasts, own_fraction)
     c = crps_at_tie_break_lead
     if math.isnan(c):
         return float("-inf")
@@ -403,7 +405,7 @@ def usable_fraction_bonus(
     threshold: float,
     n_steps: int,
     n_forecasts: int,
-    own_usable: bool = True,
+    own_fraction: float | None = None,
 ) -> float:
     """What `selection_score` adds for a usable fraction, its first key:
     W = (n_steps + 1)^2 n_forecasts^2 if the fraction reaches `threshold`,
@@ -415,22 +417,28 @@ def usable_fraction_bonus(
     reaches it above them, either way by more than the stability, skill and
     CRPS terms span, (n_steps + 1)^2.
 
-    A candidate none of whose own rollouts is usable (`own_usable` False)
-    gets the fraction times W even at the threshold. Its fraction then says
-    that its neighbors' networks are usable, while its own rollouts are the
-    only direct evidence about its network, and the highest skill among the
-    candidates reaching the threshold is where a less stable network would
-    win. Its fraction still puts it above every candidate below the
-    threshold, so it is kept only if no candidate reaches the threshold
-    with a usable rollout of its own. (With none of its own usable, its
-    fraction is below 1.)"""
+    A candidate judged with its neighbors' rollouts too
+    (`selection.RunSelection`'s window) whose own rollouts' usable fraction
+    `own_fraction` falls short of the threshold gets the fraction times W
+    even when the window's reaches it. The window's fraction then speaks
+    for its neighbors' networks, while its own rollouts are the only direct
+    evidence about its network, and the highest skill among the candidates
+    reaching the threshold is where a less stable network would win. Its
+    fraction still puts it above every candidate below the threshold, so it
+    is kept only if no candidate reaches the threshold with its own
+    rollouts too. (Its own falling short, its window's fraction is below
+    1.) `own_fraction` None: the candidate is judged by its own rollouts
+    alone, `usable_fraction`."""
     if not 0.0 <= usable_fraction <= 1.0:
         raise ValueError(f"usable_fraction must be in [0, 1], got {usable_fraction}")
     if not 0.0 < threshold <= 1.0:
         raise ValueError(f"threshold must be in (0, 1], got {threshold}")
     if n_forecasts < 1:
         raise ValueError(f"n_forecasts must be >= 1, got {n_forecasts}")
-    if not own_usable and usable_fraction == 1.0:
-        raise ValueError("a usable fraction of 1 includes the candidate's own usable rollouts")
+    own = usable_fraction if own_fraction is None else own_fraction
+    if not 0.0 <= own <= 1.0:
+        raise ValueError(f"own_fraction must be in [0, 1], got {own}")
+    if usable_fraction == 1.0 and own < 1.0:
+        raise ValueError("a usable fraction of 1 includes all of the candidate's own rollouts")
     weight = float((n_steps + 1) ** 2 * n_forecasts**2)
-    return weight if usable_fraction >= threshold and own_usable else usable_fraction * weight
+    return weight if usable_fraction >= threshold and own >= threshold else usable_fraction * weight

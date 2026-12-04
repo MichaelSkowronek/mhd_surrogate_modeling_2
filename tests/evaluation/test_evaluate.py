@@ -1,6 +1,5 @@
 import json
 import time
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -9,12 +8,11 @@ from mhd_surrogate.data.climatology import climatology_from_series, domain_mean_
 from mhd_surrogate.evaluation.bootstrap import BlockBootstrap
 from mhd_surrogate.evaluation.evaluate import (
     StartSkill,
-    candidate_fraction,
     evaluate,
     train_eval_datasets,
 )
 from mhd_surrogate.evaluation.metrics import CrpsAccumulator, selection_score, skill_horizon
-from mhd_surrogate.evaluation.pooled import RELATIVE, PooledRollouts
+from mhd_surrogate.evaluation.pooled import RELATIVE
 from mhd_surrogate.evaluation.reference import ContextReferenceCrps, ReferenceCrps
 from mhd_surrogate.evaluation.selection import selection_scores, start_ensembles
 from mhd_surrogate.evaluation.usable import UsableCheck
@@ -668,49 +666,6 @@ def test_start_skill_pools_the_starts_calibration_and_is_json_ready():
     assert record["spread"] == spread.tolist()
     assert record["seeds"] == [[0, 1, 2], [1000, 1001, 1002]]
     assert set(record) == {"starts", "members", "seeds", "crps", "spread", "ensemble_mean_rmse"}
-
-
-class Trained:
-    """An iteratively trained model whose training recorded `fit_info`."""
-
-    iterative = True
-
-    def __init__(self, fit_info):
-        self.fit_info = fit_info
-
-
-def pooled(*usable):
-    """Pooled rollouts, those of `usable` usable."""
-    rollouts = [{"stable_steps": 20.0, "in_band": 1.0, "usable": float(u)} for u in usable]
-    return PooledRollouts(20, [10], [[0]], rollouts, np.zeros(20), np.ones(20))
-
-
-def test_a_closed_form_models_fraction_is_the_share_of_its_pooled_rollouts_usable():
-    model = Growing(make_series(), 1.0)
-
-    assert candidate_fraction(model, SimpleNamespace(rollouts=pooled(1, 1))) == (
-        "usable_fraction",
-        1.0,
-    )
-    assert candidate_fraction(model, SimpleNamespace(rollouts=pooled(1, 0, 1, 1))) == (
-        "usable_fraction",
-        0.75,
-    )
-    # Not rolled out: unknown.
-    assert candidate_fraction(model, SimpleNamespace(rollouts=None)) is None
-
-
-def test_an_iterative_models_fraction_is_its_training_runs():
-    evaluation = SimpleNamespace(rollouts=pooled(0))
-    usable = Trained({"usable_fraction": 0.6, "stable_fraction": 0.9})
-    assert candidate_fraction(usable, evaluation) == ("usable_fraction", 0.6)
-    # Trained before the rule judged rollouts: the stable fraction it has.
-    assert candidate_fraction(Trained({"stable_fraction": 0.7}), evaluation) == (
-        "stable_fraction",
-        0.7,
-    )
-    # From before either: unknown, not its own rollouts'.
-    assert candidate_fraction(Trained({"best_epoch": 3.0}), evaluation) is None
 
 
 def test_the_final_scoring_rolls_out_from_every_start_past_the_data():
