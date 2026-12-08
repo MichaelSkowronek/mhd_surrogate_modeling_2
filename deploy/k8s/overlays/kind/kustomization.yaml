@@ -22,7 +22,7 @@ resources:
 images:
   - name: mhd-surrogate-serve
     newName: ghcr.io/michaelskowronek/mhd-surrogate-serve
-    newTag: "16c478e382500b36"
+    newTag: "b17424cb1aaaf3c8"
 configMapGenerator:
   - name: serving-model
     namespace: mhd-serving

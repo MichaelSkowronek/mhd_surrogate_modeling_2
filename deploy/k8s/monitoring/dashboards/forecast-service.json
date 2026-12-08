@@ -315,7 +315,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Forecast energy / context energy",
-      "description": "Each streamed block's mean kinetic energy over the context's. The validation truth's 100-step blocks stay at 1.00-1.05; Hankel DMD's forecast decays to 0.72 (it damps). A blow-up grows it; the selection rule's stability check fails a block at 2x the truth's largest.",
+      "description": "Each streamed block's mean kinetic energy over the context's. The real flow's 100-step blocks stay at 0.91-1.07 from every frame of the training and validation datasets; Hankel DMD's 3000-step forecasts from the selection rule's 31 validation starts damp to ~0.7 and never exceed 0.93. A blow-up grows it; the selection rule's stability check fails a block at 2x the truth's largest.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -364,7 +364,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Context mean shift (training stds)",
-      "description": "A context's per-channel mean minus the training data's, in training standard deviations. Training and validation contexts stay within +-0.025.",
+      "description": "A context's per-channel mean minus the training data's, in training standard deviations. Every 4-frame window of the training and validation datasets stays within +-0.03.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -404,7 +404,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "Context std / training std",
-      "description": "A context's per-channel standard deviation over the training data's. Training and validation contexts stay at 0.83-1.22.",
+      "description": "A context's per-channel standard deviation over the training data's. Every 4-frame window of the training and validation datasets stays at 0.78-1.24.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
