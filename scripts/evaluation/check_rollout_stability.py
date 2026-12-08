@@ -7,9 +7,9 @@ rollout's stable steps). This looks at one start, the dataset's context:
 it rolls the model out for `--steps` steps (as the forecast protocol
 does), one `--block-steps` block at a time, and prints each block's mean
 kinetic energy and enstrophy against the truth's: the ratio of the block
-mean to the truth's largest block mean over the scored steps, the same
-reference the selection rule uses, so the blocks show where a rollout
-blows up and how. A block over `--max-ratio` is marked; the summary gives
+mean to the truth's largest mean over `--block-steps` consecutive scored
+steps, the same reference the selection rule uses, so the blocks show
+where a rollout blows up and how. A block over `--max-ratio` is marked; the summary gives
 the first one. A stochastic model is rolled out once per member
 (`--members`, seeds 0, 1, ...); the blocks are printed for a single
 member, a summary per member for several, with the share stable against
@@ -159,8 +159,8 @@ def main() -> None:
     print(f"{model.name} on {dataset}: {args.steps}-step rollout from the context")
     for q in QUANTITIES:
         print(
-            f"  true {q}, {args.block_steps}-step block means over the scored "
-            f"{targets.shape[0]} steps: {reference[q].min():.4g} - {reference[q].max():.4g}"
+            f"  true {q}: largest {args.block_steps}-step mean over the scored "
+            f"{targets.shape[0]} steps {reference[q]:.4g}"
         )
     if len(rollouts) > 1:
         print(f"{'member':>6} {'stable steps':>12} {'peak energy':>12} {'peak enstrophy':>15}")
@@ -191,7 +191,7 @@ def main() -> None:
 
 
 def print_blocks(rollout, n_steps: int, block_steps: int, max_ratio: float) -> None:
-    """One rollout's block means and their ratios to the truth's largest."""
+    """One rollout's block means and their ratios to the truth's reference."""
     blocks, ratios = rollout.blocks, rollout.ratios
     print(f"{'steps':>12} {'energy':>10} {'ratio':>8} {'enstrophy':>10} {'ratio':>8}")
     for i, first in enumerate(range(0, n_steps, block_steps)):

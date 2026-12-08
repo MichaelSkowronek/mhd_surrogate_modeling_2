@@ -15,6 +15,12 @@ from mhd_surrogate.evaluation.metrics import CrpsAccumulator, selection_score, s
 from mhd_surrogate.evaluation.pooled import RELATIVE
 from mhd_surrogate.evaluation.reference import ContextReferenceCrps, ReferenceCrps
 from mhd_surrogate.evaluation.selection import selection_scores, start_ensembles
+from mhd_surrogate.evaluation.stability import (
+    block_means,
+    energy_and_enstrophy,
+    largest_window_mean,
+    stability_reference,
+)
 from mhd_surrogate.evaluation.usable import UsableCheck
 from mhd_surrogate.models.baselines import Persistence
 
@@ -74,6 +80,14 @@ def make_series(n=30):
     return rng.normal(size=(n, 2, 8, 6))
 
 
+def true_peak_ratio(series, context_steps=10, block_steps=5):
+    """The energy peak ratio of a forecast that is the truth: its largest
+    block counted from its first step over the truth's largest mean over
+    as many steps anywhere, at most 1."""
+    energy = energy_and_enstrophy(series[context_steps:], DX, DY)["energy"]
+    return block_means(energy, block_steps).max() / largest_window_mean(energy, block_steps)
+
+
 def run(model, series, **kwargs):
     defaults = dict(
         context_steps=10,
@@ -103,7 +117,8 @@ def test_a_perfect_forecast_has_zero_error_and_full_skill():
     assert result.scores["crps_skill_horizon"] == 20
     assert result.scores["energy_rel_error"] == pytest.approx(0.0, abs=1e-12)
     assert result.scores["stable_steps"] == 20
-    assert result.scores["energy_peak_ratio"] == pytest.approx(1.0)
+    assert result.scores["energy_peak_ratio"] == pytest.approx(true_peak_ratio(series), rel=1e-5)
+    assert result.scores["energy_peak_ratio"] <= 1.0
     # From starts 10, 15 and 20, 10 leads each: the skill is capped there.
     assert result.multistart.starts == [10, 15, 20]
     assert result.scores["multistart_starts"] == 3
@@ -433,7 +448,7 @@ def test_one_blown_up_member_does_not_decide_an_ensembles_stability():
 
     assert [m["stable_steps"] for m in result.members] == [20, 5, 20]
     assert result.scores["stable_steps"] == 20
-    assert result.scores["energy_peak_ratio"] == pytest.approx(1.0)
+    assert result.scores["energy_peak_ratio"] == pytest.approx(true_peak_ratio(series), rel=1e-5)
 
 
 class BatchedNoisyOracle(NoisyOracle):
@@ -693,6 +708,10 @@ def test_the_final_scoring_rolls_out_from_every_start_past_the_data():
     assert rollouts.crps_starts.tolist() == [3.0] * 10 + [2.0] * 5 + [1.0] * 5
     record = json.loads(json.dumps(rollouts.as_dict()))
     assert record["starts"] == [10, 15, 20] and len(record["rollouts"]) == 3
+    # What every rollout was judged against: the truth's scored frames'
+    # largest 5-step means.
+    expected = stability_reference(energy_and_enstrophy(series[10:], DX, DY), 5)
+    assert record["stability_reference"] == pytest.approx(expected, rel=1e-5)
     # The training datasets are scored without them.
     assert run(model, series).rollouts is None
     assert "rollouts" not in run(model, series).scores

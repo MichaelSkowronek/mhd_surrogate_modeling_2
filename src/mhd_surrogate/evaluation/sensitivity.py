@@ -55,6 +55,7 @@ setting that gives the preferred answer.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
@@ -70,6 +71,11 @@ KNOBS = ("skill_threshold", "usable_threshold", "max_ratio", "max_offset")
 # The gate's absolute check: the pooled rollouts' usable fraction, against
 # the usable threshold.
 FRACTION = "usable_rollout_fraction"
+# How far two finalists' stability references may lie apart and still be
+# the same truth's under the same definition: each is reduced in float32 on
+# the device its finalist was scored on (the CPU's and the GPU's validation
+# references agree to 1e-8, 2026-12-08).
+REFERENCE_RTOL = 1e-6
 
 
 @dataclass(frozen=True)
@@ -98,13 +104,15 @@ class RuleSettings:
 class Finalist:
     """What the decision reads of one finalist, all of it logged: `curves`,
     the final scoring's multi-start CRPS per start (row) and lead; `pooled`,
-    its pooled rollouts' scores (`pooled.PooledRollouts.rollouts`); and
-    `steps`, the rollouts' length."""
+    its pooled rollouts' scores (`pooled.PooledRollouts.rollouts`);
+    `steps`, the rollouts' length; and `reference`, the stability reference
+    their peak ratios are over (`PooledRollouts.stability_reference`)."""
 
     name: str
     curves: np.ndarray
     pooled: list[dict[str, float]]
     steps: int
+    reference: Mapping[str, float]
 
 
 @dataclass(frozen=True)
@@ -299,6 +307,11 @@ def decide(
         raise ValueError(f"the finalists need distinct names, got {names}")
     if len({f.steps for f in finalists}) != 1:
         raise ValueError("the finalists' rollouts differ in length: their scores don't compare")
+    if not same_reference([f.reference for f in finalists]):
+        raise ValueError(
+            "the finalists' rollouts were judged against different stability references: "
+            "their peak ratios don't compare"
+        )
     n_forecasts = max(len(f.pooled) for f in finalists)
     judgements = {
         f.name: judge(f, settings, check, max_scores, tie_break_lead, n_forecasts)
@@ -307,6 +320,17 @@ def decide(
     order = sorted(names, key=lambda name: -judgements[name].score)
     winner = next((name for name in order if judgements[name].passes), None)
     return Decision(judgements, order, winner)
+
+
+def same_reference(references: Sequence[Mapping[str, float]]) -> bool:
+    """Whether every one of `references` (quantity -> value) names the same
+    quantities with the same values, within `REFERENCE_RTOL`."""
+    first = references[0]
+    return all(
+        set(other) == set(first)
+        and all(math.isclose(other[q], first[q], rel_tol=REFERENCE_RTOL) for q in first)
+        for other in references[1:]
+    )
 
 
 def sensitivity(

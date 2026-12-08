@@ -12,9 +12,13 @@ Logged scores only: no model is loaded and no data is read, the
 climatology aside (the band's channels and its other limit).
 
 Every run must have been scored under the config's stability and band
-limits (its logged params), and before the variants the base rule must
-reproduce what the scoring logged (every finalist's pooled usable fraction
-and skill horizon), or the inputs aren't the decision's.
+limits (its logged params), its rollouts judged against the same stability
+reference as every other finalist's (recorded with them since 2026-12-08,
+when the reference became the truth's largest 100-step mean; a run scored
+before has none and is refused: re-score its checkpoint), and before the
+variants the base rule must reproduce what the scoring logged (every
+finalist's pooled usable fraction and skill horizon), or the inputs aren't
+the decision's.
 
 Usage:
     uv run scripts/evaluation/check_sensitivity.py \\
@@ -99,12 +103,19 @@ def load_finalist(
     check_limits(name, run, base)
     multistart = artifact(run_id, "multistart/val.json", tracking_uri)
     pooled = artifact(run_id, "rollouts/val.json", tracking_uri)
+    if "stability_reference" not in pooled:
+        raise ValueError(
+            f"{name}: run {run_id} judged its rollouts against the truth's 100-step blocks "
+            "counted from its first scored frame, before the reference became its largest "
+            "100-step mean (2026-12-08): re-score the checkpoint"
+        )
     logged = {key: run.data.metrics[f"val.{key}"] for key in (FRACTION, HORIZON)}
     finalist = Finalist(
         name=name,
         curves=np.asarray(multistart["crps"], dtype=np.float64),
         pooled=pooled["rollouts"],
         steps=int(pooled["steps"]),
+        reference=pooled["stability_reference"],
     )
     return finalist, logged
 

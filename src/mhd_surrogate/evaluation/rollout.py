@@ -32,8 +32,8 @@ from mhd_surrogate.evaluation.quantities import DEFAULT_CHUNK_T, to_device
 from mhd_surrogate.evaluation.stability import (
     QUANTITIES,
     DeviceQuantities,
-    block_means,
     first_failing_step,
+    stability_reference,
 )
 
 
@@ -148,20 +148,21 @@ class RolloutStability:
 
     `blocks` maps each of `QUANTITIES` to the rollout's block means (one per
     `block_steps`-step block of its `n_steps`), `reference` to the truth's
-    block means over the scored steps; a block's ratio is its mean over the
-    truth's largest, the same reference the selection rule's
-    `stable_steps` uses, so the first blocks reproduce it.
+    largest `block_steps`-step mean over the scored steps
+    (`stability.stability_reference`); a block's ratio is its mean over
+    that, the same reference the selection rule's `stable_steps` uses, so
+    the first blocks reproduce it.
     """
 
     blocks: dict[str, np.ndarray]
-    reference: dict[str, np.ndarray]
+    reference: dict[str, float]
     n_steps: int
     block_steps: int
     max_ratio: float
 
     @property
     def ratios(self) -> dict[str, np.ndarray]:
-        return {q: self.blocks[q] / self.reference[q].max() for q in QUANTITIES}
+        return {q: self.blocks[q] / self.reference[q] for q in QUANTITIES}
 
     @property
     def stable_steps(self) -> int:
@@ -197,7 +198,7 @@ def rollout_stability(
     truth = truth.series()
     return RolloutStability(
         blocks=rollout_block_means(model, context, n_steps, block_steps, dx, dy, chunk_t, seed),
-        reference={q: block_means(truth[q], block_steps) for q in QUANTITIES},
+        reference=stability_reference(truth, block_steps),
         n_steps=n_steps,
         block_steps=block_steps,
         max_ratio=max_ratio,

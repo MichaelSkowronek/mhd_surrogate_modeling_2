@@ -736,8 +736,9 @@ Among stable candidates, which is what a usable one has to be, the
 rule is usable fraction, skill horizon and CRPS at lead 10; among unstable ones,
 lasting longer wins, then straying less: the **peak ratio** (the
 rollouts' largest 100-step block mean of energy or enstrophy over the
-truth's), lower first, in place of skill. Most unstable forecasts last 0
-or 100 steps (362 of the U-Net runs' 524 unstable validations) while
+truth's largest 100-frame mean), lower first, in place of skill. Most
+unstable forecasts last 0 or 100 steps (362 of the U-Net runs' 524
+unstable validations) while
 their peaks range from 3x to 60,000x; skill can't tell a forecast that
 strays 3x from one that blows up 1000x, and optimizing it among unstable
 models is what picked the first search's blow-ups. So early stopping and
@@ -822,13 +823,30 @@ the U-Net's RMSE saturates at ~1.45, Hankel DMD's damped forecast's at
 ~0.82. A member's RMSE would rank a generative model's realistic samples
 below the smooth forecasts they're meant to beat; the CRPS is proper, its
 spread term credits an ensemble whose members disagree as much as they
-miss, and two members estimate it without bias. 0.32 is half the mean
-field's CRPS (0.64 over the first 40 leads), as RMSE 0.5 was about half its
-RMSE (0.9). The absolute error of the logged U-Net and Hankel DMD runs is
-0.51-0.65x their RMSE at their RMSE horizon, so at 0.32 Hankel DMD keeps
-its horizon of 7 and the U-Nets gain 0 to 3 steps (their sharper forecasts
-have heavier-tailed errors, which the RMSE squares). Persistence now has
-one step of skill (CRPS 0.28 at lead 1, RMSE 0.51), the mean field none.
+miss, and two members estimate it without bias. 0.32 was set as half the
+mean field's CRPS from frame 80, the one start scored then (0.64 over the
+first 40 leads), as RMSE 0.5 was about half its RMSE (0.9). The absolute
+error of the logged U-Net and Hankel DMD runs is 0.51-0.65x their RMSE at
+their RMSE horizon, so at 0.32 Hankel DMD kept its horizon of 7 and the
+U-Nets gained 0 to 3 steps (their sharper forecasts have heavier-tailed
+errors, which the RMSE squares). Persistence now has one step of skill
+(CRPS 0.28 at lead 1, RMSE 0.51), the mean field none.
+
+Once the skill came from many starts (below), the anchor turned out to
+rest on frame 80, the mean field's easiest start. Averaged over the 31
+starts its CRPS over the first 40 leads is 0.70 (0.65-0.74 per start), so
+half of it would be 0.35. The threshold stays at 0.32 (2026-12-08) on
+another basis, the CRPS skill score against the probabilistic
+climatology ("Against a probabilistic climatology"): 0.32 is a skill
+score of 0.33, measured over every scored frame rather than one start's
+first leads (ECMWF's headline score uses 0.25, which would be 0.358
+here). It also measures flow matching more finely than 0.35. Where run
+1's and noise 0.03's averaged curves cross 0.32 they rise 0.0006-0.0007 a
+lead, against 0.0003-0.0004 at 0.35, so their horizons' 5-95% intervals
+over the starts are half as wide (31 and 35 leads, against 70 and 61;
+seed 43's are 30 at both). Persistence keeps its one step from every
+start (0.24-0.31 at lead 1), and the mean field has none at any scored
+frame (0.63-0.75).
 
 **Skill from many starts** (2026-11-24). Until then the skill horizon was
 that of one forecast, from the end of the context (frame 80), and one
@@ -1177,8 +1195,8 @@ the DMD rank sweep it ranks the smoothest, lowest-rank model first. The
 physics scores are **guardrails**, not objectives (optimizing one directly
 invites gaming it), judged on the pooled rollouts (above): a candidate
 replaces the incumbent only if at least 80% of them are usable (stable
-over 3000 steps, no 100-step block over 2x the truth's largest energy or
-enstrophy block mean, and in the climatological drift band) and the
+over 3000 steps, no 100-step block over 2x the truth's largest 100-frame
+energy or enstrophy mean, and in the climatological drift band) and the
 median over its pooled rollouts of the energy and enstrophy errors is no
 more than 0.03 worse
 and of the x/y spectrum distances no more than 0.05 worse than the
@@ -2335,13 +2353,27 @@ neither achievable nor the only thing worth measuring.
   below).
 - *Stability* (`stability.py`): how long does the forecast stay bounded?
   The forecast is cut into 100-step blocks, and a block fails when its mean
-  kinetic energy or enstrophy exceeds 2x the truth's largest block mean
-  (`evaluation.stability` in `configs/evaluation/default.yaml`).
-  `stable_steps` is where the first failing block starts (all 837 steps if
-  none fails), and `energy_peak_ratio` / `enstrophy_peak_ratio` are the
-  forecast's largest block mean over the truth's, i.e. how far it strayed.
-  The truth's own block means vary by ~5% (energy) and ~18% (enstrophy) on
-  the validation dataset, so a 2x excess is a blow-up, not noise. The check
+  kinetic energy or enstrophy exceeds 2x the truth's largest mean over 100
+  consecutive scored frames (`evaluation.stability` in
+  `configs/evaluation/default.yaml`). `stable_steps` is where the first
+  failing block starts (all 837 steps if none fails), and
+  `energy_peak_ratio` / `enstrophy_peak_ratio` are the forecast's largest
+  block mean over that reference, i.e. how far it strayed. The truth's
+  own 100-frame means vary by ~4% (energy) and ~14% (enstrophy) on the
+  validation dataset, so a 2x excess is a blow-up, not noise. The
+  reference is the truth's largest window wherever it starts (since
+  2026-12-08), not its largest block counted from its first scored frame.
+  Those blocks end in a remainder, 37 frames on the validation dataset (its
+  length set by the dataset's, unknown for the test dataset), whose mean
+  strays further than a whole block's: it held the validation truth's
+  largest, 0.6% (energy) and 5.1% (enstrophy) above any 100 consecutive
+  frames'. A validation forecast's peak ratios rose by as much, and the
+  window makes no difference to whether a rollout is usable but for one of
+  flow matching run 1's 62 pooled rollouts (31 usable, from 32), re-judged
+  from the kept checkpoints' logged peak ratios. The pooled rollouts
+  record the reference they were judged against (`rollouts/val.json`),
+  and the finalists' sensitivity check refuses rollouts judged against
+  another (below). The check
   is one-sided: a forecast that damps toward a smooth state is bounded, just
   wrong, and the guardrails below judge that. Its energy and enstrophy are
   reduced on the device with the rest, cheap enough for every validation
@@ -2378,7 +2410,7 @@ or how it left the truth's range. This script looks at one start, the
 dataset's context: it rolls a model out for `--steps` steps (1500 by
 default), one block at a time (only one block in memory), and prints each
 block's mean energy and enstrophy and their ratio to the truth's largest
-block mean -- the selection rule's reference, so its first blocks
+100-frame mean -- the selection rule's reference, so its first blocks
 reproduce `stable_steps`. A stochastic model is rolled out once per member
 (`--members`, the evaluation's 8 by default), a summary line per member,
 with the share stable against the 80% of the pooled rollouts the gate
@@ -2665,7 +2697,7 @@ time (`scripts/evaluation/check_sensitivity.py`,
 |---|---|---|---|
 | skill threshold | 0.32 | 0.30, 0.34 | where flow matching's horizon moves most: run 1's is 39 / 77 / 110 |
 | usable threshold | 0.8 | 0.7, 0.9 | about two standard errors of the pooled share at 0.8 (0.05 for a generative finalist's 62 rollouts, 0.07 for a deterministic one's 31) |
-| stability limit | 2 | 1.5, 3 | half and twice the allowed excess over the truth's largest block; no real flow comes near 1.5, blow-ups go far past 3 |
+| stability limit | 2 | 1.5, 3 | half and twice the allowed excess over the truth's largest 100-frame mean; no real flow comes near 1.5, blow-ups go far past 3 |
 | band offset | 1 | 0.75, 1.25 | about the bulk-flow drift that fails seed 43's rollouts: 32 / 40 / 51 of its 62 usable |
 
 Re-deciding takes no forecast, only logged scores:
@@ -2679,12 +2711,19 @@ Re-deciding takes no forecast, only logged scores:
   gate.
 
 The stability limit's neighbours rest on a measurement. Across the 7
-training records and the validation one, about 8,000 frames, no
-100-frame block of energy or enstrophy exceeds 1.01 times the validation
-truth's largest, so a real flow passes even 1.5 with room to spare.
-Blow-ups go far past 3 (the U-Net's reach 28 times here). Flow matching
-sits in between: half of run 1's rollouts peak above 1.9, and they
-aren't blowing up but running hot for 3000 steps.
+training records and the validation one, about 8,000 frames, no 100
+consecutive frames' energy or enstrophy mean exceeds 1.03 times the
+validation truth's largest, so a real flow passes even 1.5 with room to
+spare. Blow-ups go far past 3 (the U-Net's reach 30 times here). Flow
+matching sits in between: half of run 1's rollouts peak above 1.99, and
+they aren't blowing up but running hot for 3000 steps.
+
+The check compares finalists' logged rollouts, so they must have been
+judged against the same stability reference: each finalist's pooled
+rollouts record theirs, and the script refuses finalists whose references
+differ, or a run scored before the reference became the truth's largest
+100-frame mean (2026-12-08), which records none: its checkpoint needs
+re-scoring.
 
 Under another limit, whether a rollout stays stable over all its steps
 is exact: its peak ratio is over the whole rollout. How long a failing
@@ -2798,8 +2837,9 @@ Where it departs from them, and why:
   so the skill score is reported beside it. Published thresholds are no
   less arbitrary (ECMWF's 25%; valid prediction time at 0.4, 0.5 or 0.9;
   PDE-Refiner's correlation time at 0.8 or 0.9, Lippe et al. 2023); this
-  one is half the mean field's CRPS, and the guardrails' margins are the
-  spread a different realization scores.
+  one was set as half the mean field's CRPS from one start and is kept as
+  a skill score of a third, and the guardrails' margins are the spread a
+  different realization scores.
 - **The CRPS, not a pointwise error.** Valid prediction time uses a
   normalized RMSE and The Well a VRMSE; once the phase is lost both favor
   a forecast smoothed toward the mean, which is why the horizon moved to

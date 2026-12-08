@@ -17,6 +17,7 @@ from mhd_surrogate.evaluation.sensitivity import (
     judge,
     peak_ratio,
     rejudged,
+    same_reference,
     sensitivity,
     variants,
 )
@@ -71,8 +72,11 @@ def rising(first=0.105, step=0.01, leads=41, starts=2):
     return np.stack([curve - 0.01, curve + 0.01][:starts]) if starts == 2 else curve[None]
 
 
-def closed(name, pooled, curves=None):
-    return Finalist(name, rising() if curves is None else curves, pooled, steps=20)
+REFERENCE = {"energy": 0.9439, "enstrophy": 29.52}
+
+
+def closed(name, pooled, curves=None, reference=REFERENCE):
+    return Finalist(name, rising() if curves is None else curves, pooled, 20, reference)
 
 
 def test_the_variants_move_one_knob_at_a_time_in_the_rules_order():
@@ -247,9 +251,28 @@ def test_finalists_need_distinct_names_and_rollouts_of_one_length():
         decide([a, a], BASE, CHECK, MAX_SCORES, 10)
     with pytest.raises(ValueError, match="distinct names"):
         decide([], BASE, CHECK, MAX_SCORES, 10)
-    longer = Finalist("b", rising(), [rollout()], steps=30)
+    longer = Finalist("b", rising(), [rollout()], 30, REFERENCE)
     with pytest.raises(ValueError, match="length"):
         decide([a, longer], BASE, CHECK, MAX_SCORES, 10)
+
+
+def test_finalists_judged_against_different_stability_references_dont_compare():
+    """Blocks counted from the first scored frame, as until 2026-12-08, put
+    the validation truth's enstrophy reference 5% higher."""
+    a = closed("a", [rollout()])
+    old = closed("b", [rollout()], reference={"energy": 0.9496, "enstrophy": 31.03})
+
+    with pytest.raises(ValueError, match="stability references"):
+        decide([a, old], BASE, CHECK, MAX_SCORES, 10)
+
+
+def test_the_same_reference_reduced_on_another_device_is_the_same():
+    """Within `REFERENCE_RTOL`: float32 reductions differ in their last digits."""
+    other_device = {q: value * (1 + 1e-8) for q, value in REFERENCE.items()}
+
+    assert same_reference([REFERENCE, other_device, REFERENCE])
+    assert not same_reference([REFERENCE, {**REFERENCE, "enstrophy": 29.52 * 1.001}])
+    assert not same_reference([REFERENCE, {"energy": 0.9439}])
 
 
 def test_a_flip_names_the_setting_that_changes_the_winner():

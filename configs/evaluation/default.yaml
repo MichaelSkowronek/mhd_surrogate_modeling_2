@@ -17,20 +17,30 @@
 #   for placing its own where the truth has none -- and so favors forecasts
 #   that smooth toward the mean (the U-Net's RMSE saturates at ~1.45, Hankel
 #   DMD's damped forecast's at ~0.82); the CRPS is proper, credits an
-#   ensemble's spread, and is unbiased from two members on. 0.32 is half the
-#   mean field's CRPS (0.64 over the first 40 leads), as RMSE 0.5 was about
-#   half the mean field's RMSE (0.9). A member's absolute error is 0.51-0.65x
-#   its RMSE at the RMSE horizon (the logged U-Net and Hankel DMD runs), so
-#   0.32 keeps Hankel DMD's horizon at 7 and moves the U-Nets' by 0 to +3
-#   (sharper forecasts have heavier-tailed errors, less of them squared).
-#   Persistence stays under it for one step (0.28 at lead 1; an RMSE of 0.51
-#   was just over 0.5), the mean field for none. In the standard terms of a
-#   CRPS skill score against the probabilistic climatology (`reference`
-#   below, 0.477 on average over the validation dataset's scored frames),
-#   0.32 is a skill score of 0.33 (ECMWF's headline ensemble score uses
-#   0.25), and against the context climatology (`context_reference`, 0.422
-#   over the multi-start frames) one of 0.24. Kept absolute rather than
-#   relative to either: relative to the climatology it is the same rule
+#   ensemble's spread, and is unbiased from two members on. 0.32 was set
+#   (2026-10-27) as half the mean field's CRPS from frame 80, the one start
+#   then scored (0.64 over the first 40 leads), as RMSE 0.5 was about half
+#   the mean field's RMSE (0.9): a member's absolute error is 0.51-0.65x its
+#   RMSE at the RMSE horizon (the logged U-Net and Hankel DMD runs), so 0.32
+#   kept Hankel DMD's horizon at 7 and moved the U-Nets' by 0 to +3 (sharper
+#   forecasts have heavier-tailed errors, less of them squared). Frame 80 is
+#   the mean field's easiest start, though: averaged over the `multistart`
+#   starts its CRPS over the first 40 leads is 0.70 (0.65-0.74 per start,
+#   0.63-0.75 per scored frame), half of it 0.35. 0.32 stays (2026-12-08) on
+#   the standard terms of a CRPS skill score against the probabilistic
+#   climatology (`reference` below, 0.477 on average over the validation
+#   dataset's scored frames): a skill score of 0.33 (ECMWF's headline
+#   ensemble score uses 0.25, 0.358 here), measured over every scored frame
+#   rather than one start's first leads; against the context climatology
+#   (`context_reference`, 0.422 over the multi-start frames) it is one of
+#   0.24. And flow matching's averaged curves cross it more steeply than
+#   0.35 (run 1 and noise 0.03: 0.0006-0.0007 a lead, against
+#   0.0003-0.0004), so their horizons' 5-95% intervals over the starts are
+#   half as wide (31 and 35 leads, against 70 and 61; seed 43's 30 at
+#   both). Persistence stays under it for one step from every start
+#   (0.24-0.31 at lead 1; an RMSE of 0.51 from frame 80 was just over 0.5),
+#   the mean field at no scored frame. Kept absolute rather than relative
+#   to either reference: relative to the climatology it is the same rule
 #   (0.3185-0.322 per lead, horizons within 1), and relative to the context
 #   climatology it would follow that reference's own per-lead wiggles
 #   (0.307-0.331), which moved flow matching's horizons by up to 7 leads
@@ -87,12 +97,20 @@
 # stability: how long a forecast stays bounded
 #   (src/mhd_surrogate/evaluation/stability.py). The forecast is cut into
 #   `block_steps`-step blocks; a block fails when its mean kinetic energy or
-#   enstrophy exceeds `max_ratio` times the validation truth's largest
-#   block mean, and `stable_steps` counts the steps before the first
-#   failing block. The truth's own 100-step block means vary by ~5%
-#   (energy) and ~18% (enstrophy) on the validation dataset, so 2x is a
-#   blow-up, not noise. The same blocks and threshold judge the validation
-#   forecast and the `rollouts`.
+#   enstrophy exceeds `max_ratio` times the validation truth's largest mean
+#   over `block_steps` consecutive scored frames, and `stable_steps` counts
+#   the steps before the first failing block. The truth's own 100-frame
+#   means vary by ~4% (energy) and ~14% (enstrophy) on the validation
+#   dataset, so 2x is a blow-up, not noise. The same blocks, reference and
+#   threshold judge the validation forecast and the `rollouts`. The
+#   reference is the truth's largest window wherever it starts (since
+#   2026-12-08), not its largest block counted from frame 80: those end in a
+#   remainder, its length set by the dataset's (37 frames on validation),
+#   whose mean strays further: it held the validation truth's largest, 0.6%
+#   (energy) and 5.1% (enstrophy) above any 100 consecutive frames'.
+#   Re-judged from their logged peak ratios against the window, the kept
+#   checkpoints' pooled rollouts keep their usable counts but flow matching
+#   run 1's (31 of 62, from 32).
 #   `neighbors`: early stopping and the search judge a validation with the
 #   2 * neighbors + 1 validations nearest it (shifted inward at the ends of
 #   the run), its usable fraction being the share of their rollouts usable
@@ -322,12 +340,12 @@
 #   for a stochastic model's 62 (0.05; 1.4 for a deterministic model's 31),
 #   the fraction the finalists are ranked and gated on; `max_ratio`
 #   (`stability.max_ratio`) 1.5 and 3, half and twice the excess over the
-#   truth's largest block that the limit of 2 allows: no real flow comes
-#   near either (the training and validation records' 100-frame blocks
-#   stay within 1.01 times the validation truth's largest, 2026-12-03),
-#   and blow-ups go far past both (U-Net 28x), while flow matching's
-#   rollouts sit across them (run 1's peaks: median 1.90, 90th percentile
-#   4.2; usable 23, 32, 46 of 62 at 1.5, 2, 3); `max_offset`
+#   truth's largest 100-frame mean that the limit of 2 allows: no real flow
+#   comes near either (every training and validation record's 100-frame
+#   means stay within 1.03 times the validation truth's largest,
+#   2026-12-08), and blow-ups go far past both (U-Net 30x), while flow
+#   matching's rollouts sit across them (run 1's peaks: median 1.99, 90th
+#   percentile 4.4; usable 22, 31, 43 of 62 at 1.5, 2, 3); `max_offset`
 #   (`drift_band.max_offset`) 1 +- 0.25 units, across the drift that
 #   fails flow matching's rollouts (seed 43's pooled rollouts: 32, 40 and
 #   51 of 62 usable at 0.75, 1 and 1.25). Under another `max_ratio` a

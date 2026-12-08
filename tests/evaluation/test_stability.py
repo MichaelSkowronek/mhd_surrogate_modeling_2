@@ -6,6 +6,8 @@ from mhd_surrogate.evaluation.stability import (
     block_means,
     energy_and_enstrophy,
     first_failing_step,
+    largest_window_mean,
+    stability_reference,
     stability_scores,
 )
 
@@ -31,6 +33,46 @@ def test_block_means_reject_an_empty_block():
         block_means(np.ones(3), 0)
 
 
+def test_the_largest_window_mean_is_over_every_window_wherever_it_starts():
+    values = np.array([1.0, 2.0, 6.0, 4.0, 1.0, 1.0, 3.0])
+
+    # Windows of 2: 1.5, 4, 5, 2.5, 1, 2 -- the largest straddles the
+    # blocks counted from the first step (1.5, 5, 1, 3).
+    assert largest_window_mean(values, 2) == pytest.approx(5.0)
+    assert largest_window_mean(values, 1) == pytest.approx(6.0)
+    assert largest_window_mean(values, 7) == pytest.approx(18.0 / 7)
+
+
+def test_a_short_remainder_doesnt_set_the_largest_window_mean():
+    """Blocks counted from the first step end in a remainder whose mean
+    strays further than a whole block's: it set the reference until
+    2026-12-08 (`block_means(...).max()` here 10, the remainder's)."""
+    values = np.array([4.0, 4.0, 4.0, 4.0, 3.0, 3.0, 3.0, 3.0, 10.0])
+
+    assert block_means(values, 4).max() == pytest.approx(10.0)
+    # The last 4 steps' mean, (3 * 3 + 10) / 4, is the largest whole window's.
+    assert largest_window_mean(values, 4) == pytest.approx(4.75)
+
+
+def test_a_series_shorter_than_the_window_is_its_own_mean():
+    assert largest_window_mean(np.array([1.0, 2.0, 6.0]), 5) == pytest.approx(3.0)
+
+
+def test_the_largest_window_mean_rejects_an_empty_window_or_series():
+    with pytest.raises(ValueError, match="window_steps"):
+        largest_window_mean(np.ones(3), 0)
+    with pytest.raises(ValueError, match="non-empty"):
+        largest_window_mean(np.array([]), 2)
+    with pytest.raises(ValueError, match="non-empty"):
+        largest_window_mean(np.ones((3, 2)), 2)
+
+
+def test_the_stability_reference_is_each_quantitys_largest_window_mean():
+    true = series_of([1.0, 3.0, 2.0, 2.0], [5.0, 1.0, 1.0, 1.0])
+
+    assert stability_reference(true, 2) == pytest.approx({"energy": 2.5, "enstrophy": 3.0})
+
+
 def test_energy_and_enstrophy_match_the_diagnostics_and_do_not_depend_on_the_chunk():
     rng = np.random.default_rng(0)
     series = rng.normal(size=(7, 2, 6, 5)).astype(np.float32)
@@ -50,8 +92,8 @@ def test_a_forecast_within_the_truths_range_is_stable_for_its_whole_length():
     scores = stability_scores(predicted, true, block_steps=4, max_ratio=2.0)
 
     assert scores["stable_steps"] == 10
-    # Truth's largest block mean is the 2-step remainder, (1.889 + 2) / 2.
-    assert scores["energy_peak_ratio"] == pytest.approx(1.5 / (17.0 / 9 + 2.0) * 2)
+    # The truth's largest 4-step mean is its last 4 steps', 1 + 7.5 / 9.
+    assert scores["energy_peak_ratio"] == pytest.approx(1.5 / (1.0 + 7.5 / 9))
 
 
 def test_stable_steps_is_the_start_of_the_first_block_over_the_threshold():
