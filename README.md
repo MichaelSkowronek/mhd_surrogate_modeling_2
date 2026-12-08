@@ -32,18 +32,24 @@ first model with dynamics, DMD, beats both (see "DMD"), and time-delay
 (Hankel) DMD with 4 frames of context beats DMD (see "Hankel DMD") -- it is
 the canonical model. The first neural network, a U-Net, is built and
 trained, with early stopping on validation, resumable training and a Ray
-Tune hyperparameter search (Optuna + ASHA; see "U-Net"). Its first search
-beats Hankel DMD on the short horizon (skill horizon 15 vs 7) but its long
-rollouts blow up, failing the physics guardrails, so Hankel DMD stays
-canonical. Selection now ranks by how long a forecast stays bounded first
-(see "How candidates are ranked"), and with noise on its training inputs
-the U-Net is stable over 3000-step rollouts and passes every guardrail
-(skill horizon 10-12 against Hankel DMD's 7; see "Input noise"), making it
-the candidate to replace Hankel DMD as the canonical model.
-Serving is being built: the canonical model is promoted from the experiment
-store to a model registry on the tracking server and served by a FastAPI
-service that streams forecasts, on a local Kubernetes cluster that Argo CD
-deploys from `main` (see "Serving").
+Tune hyperparameter search (Optuna + ASHA; see "U-Net"); stabilized by
+noise on its training inputs, it is the neural baseline. Candidates are
+judged from many starts (see "How candidates are ranked"): the skill
+horizon from 31 starts on the validation dataset, every 20 frames, and
+stability and the physics guardrails on 3000-step rollouts from each, a
+rollout counting only if it stays bounded and its bulk flow stays within
+the training records' range. Under that rule the U-Net fails the gate
+(its bulk flow leaves that range in all 31 rollouts), while a linear
+model in a POD codec's latent space passes it and outranks Hankel DMD
+(skill horizon 11 against 9; see "Latent models"). The first generative
+model, latent flow matching, reaches horizons of 68-77, and one of its
+three kept checkpoints has the gate's 80% of usable rollouts (60 of 62;
+see "Pooled rollouts"). Its hyperparameter search is next; Hankel DMD
+stays canonical until the switch is decided after it. Serving is built: the
+canonical model is promoted from the experiment store to a model registry
+on the tracking server and served by a FastAPI service that streams
+forecasts, on a local Kubernetes cluster that Argo CD deploys from
+`main`, monitored by Prometheus, its alerts mailed (see "Serving").
 
 ## Setup
 
@@ -890,8 +896,10 @@ and `metrics.json`): `multistart_crps_skill_horizon`,
 `multistart_crps_lead_<n>` at the report leads, `multistart_crps_mean`
 (the tie-break at the cap) and `multistart_starts`. The forecast from the
 context's end keeps its scores under their old names
-(`crps_skill_horizon`, `crps_lead_<n>`, ...): the stability scores and the
-guardrails are still its, and its skill is reported, not ranked on;
+(`crps_skill_horizon`, `crps_lead_<n>`, its physics and stability scores,
+...), reported, neither ranked on nor gated: the stability check and the
+guardrails judged it until 2026-11-27 and judge the pooled rollouts from
+every start since ("Usable rollouts" and "Pooled rollouts" below);
 `selection_score`, the rule as one number, changes with the rule as it
 always has. Scored this way on the validation dataset, horizon (5-95% over
 the starts; from frame 80 alone): Hankel DMD 9 (8-10; 7), latent_linear 11
@@ -2311,10 +2319,14 @@ it ships.
 
 ## Forecast evaluation
 
-A surrogate is judged by forecasting a held-out dataset's whole series (917
+A surrogate is scored by forecasting a held-out dataset's whole series (917
 steps for the validation dataset), so that every model -- one-step
 autoregressive, whole-series, or a baseline that ignores its input -- is
-scored on the same targets. The code is in `src/mhd_surrogate/evaluation/`.
+scored on the same targets. The selection rule judges it from many starts:
+its skill from a forecast every 20 frames ("Skill from many starts"), its
+stability and physics on 3000-step rollouts from each ("Pooled
+rollouts"); the forecast from the context's end is reported. The code is
+in `src/mhd_surrogate/evaluation/`.
 
 **Protocol** (`protocol.py`). The first `context_steps = 80` steps of the
 dataset (`configs/data/re16k.yaml`) are context only and are never scored; the
@@ -2356,9 +2368,13 @@ neither achievable nor the only thing worth measuring.
   kinetic energy or enstrophy exceeds 2x the truth's largest mean over 100
   consecutive scored frames (`evaluation.stability` in
   `configs/evaluation/default.yaml`). `stable_steps` is where the first
-  failing block starts (all 837 steps if none fails), and
-  `energy_peak_ratio` / `enstrophy_peak_ratio` are the forecast's largest
-  block mean over that reference, i.e. how far it strayed. The truth's
+  failing block starts, and `energy_peak_ratio` / `enstrophy_peak_ratio`
+  are the forecast's largest block mean over that reference, i.e. how far
+  it strayed. Of the forecast from the context's end they are reported
+  (`stable_steps` all 837 steps if no block fails); the rule judges
+  3000-step rollouts from every start by the same blocks (their median
+  `rollout_stable_steps` and the share usable, see "Usable rollouts" and
+  "Pooled rollouts"). The truth's
   own 100-frame means vary by ~4% (energy) and ~14% (enstrophy) on the
   validation dataset, so a 2x excess is a blow-up, not noise. The
   reference is the truth's largest window wherever it starts (since
@@ -2397,8 +2413,11 @@ neither achievable nor the only thing worth measuring.
   `u_y_mean_std_ratio` how much it varies, both in units of the truth's own
   variability over time (~0 and ~1 for a forecast on the truth's statistics);
   `u_x_mean_offset` and `u_x_mean_std_ratio` do the same for the bulk
-  streamwise flow. Unlike the other oscillation scores they are guardrails
-  (at most 1 and 2, see "How candidates are ranked"). SPOD would give mode shapes rather than
+  streamwise flow. They were guardrails (at most 1 and 2) until
+  2026-11-27; now they are reported for the forecast from the context's
+  end, the one like-for-like comparison with the truth, and the rollouts'
+  bulk flow is judged against the training records' range instead (the
+  climatological drift band, see "Usable rollouts"). SPOD would give mode shapes rather than
   a score (it needs mode matching between prediction and truth and an
   eigendecomposition per frequency), so it stays a plotting diagnostic.
 
@@ -2458,8 +2477,9 @@ ensemble. Every score of a trajectory above -- RMSE, the long-horizon and
 temporal scores, stability -- is the median over the members (each one
 trajectory, as `predict` gives it; the ensemble *mean* would be smooth and
 fail the physics), a member that produced NaN counting as the worst, and
-each member's own scores are kept too: the absolute guardrails count the
-members that pass (see "How candidates are ranked"). The ensemble adds:
+each member's own scores are kept too (`val.member_<seed>`), reported: the
+gate's absolute check counts the pooled rollouts from every start instead
+(see "Pooled rollouts"). The ensemble adds:
 
 - *CRPS* per lead time (`crps_mean`, `crps_lead_<n>`): E|X - y| - E|X -
   X'|/2 over members X, X' and truth y, per pixel. A proper score -- it is
@@ -3434,9 +3454,13 @@ time), ~10 GB peak overall.
 search") and stabilized with input noise (see "Input noise"). Before the
 noise: on the short horizon it beat Hankel DMD by a wide margin (skill
 horizon 15 vs 7), but its long rollouts were unstable and it failed the
-physics guardrails. With noise 0.1 it is stable over 3000-step rollouts
-(3 seeds of 3) and passes every guardrail with skill horizon 10-12; Hankel
-DMD stays canonical until that switch is decided (see "Input noise"). The
+physics guardrails. With noise 0.1 it was stable over 3000-step rollouts
+(3 seeds of 3, then 4 of 5) and passed the guardrails of the time with
+skill horizon 10-12 on 3 draws of 5, so Hankel DMD stayed canonical (see
+"Robustness across seeds"). Judged from every start, as candidates are
+since 2026-11-27, it fails the gate: its bulk flow loses ~7%, so none of
+its 31 pooled rollouts stays in the climatological drift band
+(multi-start skill horizon 17; see "Usable rollouts"). The
 defaults in `configs/model/unet.yaml` are the hand-picked starting point
 plus input noise 0.1 and the full 30-epoch schedule for every run (patience
 30, so early stopping never ends a run: stable steps flip between epochs,
@@ -4054,10 +4078,13 @@ optional ridge penalty. On a POD codec with `window=1` it is DMD without the
 eigenvalue stabilization (a test checks it forecasts a known linear system
 like DMD), and with more it's the latent analog of Hankel DMD without the
 delay truncation; `fit.spectral_radius` and `fit.unstable_modes` show
-whether a long forecast can grow. It is there to exercise the latent path
-end to end, not as a contender; on the real data (a smoke run on the POD
-codec at rank 750) it trains in ~30 s, and its checkpoint, codec included,
-streams a stable 3000-step rollout.
+whether a long forecast can grow. It was built to exercise the latent
+path end to end, not as a contender; on the real data (a smoke run on the
+POD codec at rank 750) it trains in ~30 s, and its checkpoint, codec
+included, streams a stable 3000-step rollout. Judged from many starts it
+turned out a contender after all: with a 4-frame window it outranks
+Hankel DMD (multi-start skill horizon 11 against 9, all 31 pooled
+rollouts usable) and passes the gate.
 
 #### Latent flow matching
 
@@ -4069,7 +4096,7 @@ uv run --extra gpu scripts/training/train.py model=latent_flow model.codec=model
 **`latent_flow`** (`models/latent_flow.py`) is the first generative model,
 and deliberately a cheap one: the project's probabilistic baseline, there to
 put the ensemble machinery (the CRPS skill horizon, member medians, the
-gate's member count, seeded serving) to work on a real sampler before
+gate's seeded rollouts, seeded serving) to work on a real sampler before
 anything expensive is built on it. It samples the next step of a codec's
 latents by flow matching (`models/flow.py`; Lipman et al. 2023, "Flow
 Matching for Generative Modeling"; Liu et al. 2023, "Flow Straight and
@@ -4385,8 +4412,11 @@ is finite and shaped right). The DVC stage `serve_parity` checks it against
 the real model instead (`src/mhd_surrogate/serving/parity.py`): it runs the
 canonical checkpoint's validation forecast through the service in process
 -- the app with the deployment's defaults, the `.npy` stream, the client
-reading it back -- and compares it with the forecast of the evaluation
-protocol, the one the scores and the gate are of.
+reading it back -- and compares it with the evaluation protocol's forecast
+from the same context, seed 0 (`evaluation/protocol.py`'s `forecast`): the
+validation forecast from the context's end, which the scoring reports (the
+gate judges the checkpoint by its rollouts from every start, see "Pooled
+rollouts").
 
 - **The serving code is a dependency.** The stage's deps are what it runs
   (all of `serving/`, plus what it imports; checked like the other stages'
@@ -4626,14 +4656,24 @@ labeled ConfigMap.
     in units of the training data's (`mhd_context_mean_shift`,
     `mhd_context_std_ratio`), the training set's normalization statistics,
     which promotion attaches to the registered version (`reference_stats`)
-    and fetch hands the server. Training and validation contexts (4-frame
-    windows) stay within +-0.025 training stds of the mean and at 0.83-1.22
-    times the std.
+    and fetch hands the server. Every 4-frame window of the training and
+    validation datasets stays within +-0.03 training stds of the mean
+    (-0.027 to +0.025) and at 0.78-1.24 times the std; a channel's 5th
+    and 95th percentiles over those windows, which the alerts read, are
+    within +-0.019 and 0.88-1.12. (Measured on 3 of the 7 training
+    datasets and the validation dataset until 2026-12-08: +-0.025 and
+    0.83-1.22.)
   - *Forecast energy*: each streamed block's mean kinetic energy over the
     context's (`mhd_forecast_energy_ratio`), the quantity the selection
-    rule's stability check bounds. The validation truth's 100-step blocks
-    stay at 1.00-1.05 times its context's; Hankel DMD's 3000-step forecast
-    decays to 0.72 (it damps) and never exceeds 0.85. A blow-up grows it.
+    rule's stability check bounds. A request's context may end anywhere,
+    so the basis is measured from many starts: the real flow's 100-step
+    blocks stay at 0.97-1.05 times their 4-frame context's from every
+    frame of the validation dataset and 0.91-1.07 from every frame of the
+    training datasets; Hankel DMD's 3000-step forecasts from the selection
+    rule's 31 validation starts damp to ~0.7 (each one's median block
+    0.69-0.73, the lowest block of all 0.69) and never exceed 0.93. A
+    blow-up grows it. (Measured from frame 80 alone until 2026-12-08: the
+    truth 1.00-1.05, Hankel DMD 0.72-0.85.)
   - *Probes stay out.* Synthetic requests -- the post-sync smoke check, any
     `ForecastClient(...).forecast(..., probe=True)` -- carry an `X-Probe`
     header: they count as service traffic but not in the two proxies,
@@ -4649,10 +4689,10 @@ labeled ConfigMap.
   | `ForecastServiceDown` (critical) | no server answered a scrape for 5 min | |
   | `ForecastsFailing` | a forecast failed mid-stream within 15 min | |
   | `ForecastServiceSaturated` | over 20% of forecast requests got 503 in 15 min | one forecast per pod: add replicas |
-  | `ForecastBlowUp` (critical) | a block had over 2x its context's energy in 15 min | the stability check's 2x; truth <= 1.05x, Hankel DMD <= 0.85x |
-  | `ForecastCollapse` | the median block energy fell below 0.5x the context's in 1 h | Hankel DMD damps to 0.72x, no lower |
-  | `ForecastInputDrift` | a channel's 5th/95th percentile mean shift beyond +-0.1 training stds in 1 h | train and val contexts within +-0.025 |
-  | `ForecastInputScaleDrift` | a channel's 5th/95th percentile std ratio outside 0.7-1.5 in 1 h | train and val contexts at 0.83-1.22 |
+  | `ForecastBlowUp` (critical) | a block had over 2x its context's energy in 15 min | the stability check's 2x; real flows <= 1.07x (every start), Hankel DMD <= 0.93x (31 starts) |
+  | `ForecastCollapse` | the median block energy fell below 0.5x the context's in 1 h | Hankel DMD damps to 0.69-0.73x (31 starts), real flows >= 0.91x (every start) |
+  | `ForecastInputDrift` | a channel's 5th/95th percentile mean shift beyond +-0.1 training stds in 1 h | train and val windows within +-0.03 (5th/95th percentiles +-0.019) |
+  | `ForecastInputScaleDrift` | a channel's 5th/95th percentile std ratio outside 0.7-1.5 in 1 h | train and val windows at 0.78-1.24 (5th/95th percentiles 0.88-1.12) |
 
   `tests/serving/test_alert_rules.py` runs promtool's rule unit tests on
   synthetic series of the server's own metrics -- its buckets, its label

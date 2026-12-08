@@ -617,8 +617,8 @@ stages:
       size: 6419
     - path: src/mhd_surrogate/serving
       hash: md5
-      md5: 9ac9cec1ef25666b2d460391af862783.dir
-      size: 60418
+      md5: 104e2425863d71c25507f2df94d39783.dir
+      size: 60701
       nfiles: 9
     - path: src/mhd_surrogate/training/__init__.py
       hash: md5

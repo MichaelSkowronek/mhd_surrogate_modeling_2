@@ -4,12 +4,14 @@ The body of the DVC `serve_parity` stage (`scripts/serving/serve_parity.py`).
 It runs the canonical checkpoint's validation forecast through the forecast
 service in process -- the FastAPI app with the deployment's defaults, the
 `.npy` stream, the client reading it back (`serving/app.py`, `stream.py`,
-`client.py`) -- and compares it with the forecast of the evaluation
-protocol (`evaluation/protocol.py`'s `forecast`), the one the scores and
-the gate are of. The stage's deps are the serving code it runs, so a change
-to that code re-runs it (CI's dvc.lock check) and must pass: the serving
-code is checked against the real model before it merges, where CI's smoke
-deploy only has a toy one.
+`client.py`) -- and compares it with the evaluation protocol's forecast
+from the same context, seed 0 (`evaluation/protocol.py`'s `forecast`): the
+validation forecast from the context's end, which the scoring reports (the
+gate judges the checkpoint by its rollouts from every start,
+`evaluation/pooled.py`). The stage's deps are the serving code it runs, so
+a change to that code re-runs it (CI's dvc.lock check) and must pass: the
+serving code is checked against the real model before it merges, where
+CI's smoke deploy only has a toy one.
 
 It forecasts on the CPU (the stage runs with JAX_PLATFORMS=cpu), as the
 deployed pod does. The service streams the forecast in blocks, which for

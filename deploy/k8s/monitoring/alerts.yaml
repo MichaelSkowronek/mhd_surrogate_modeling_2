@@ -58,8 +58,10 @@ spec:
             summary: A forecast block had over twice its context's kinetic energy.
             description: >-
               The selection rule's stability check fails a block at 2x the
-              truth's largest; the validation truth's blocks stay at
-              1.00-1.05x their context's, Hankel DMD's forecast at 0.72-0.85x.
+              truth's largest; the real flow's blocks stay at 0.91-1.07x
+              their context's from every frame of the training and validation
+              datasets, Hankel DMD's 3000-step forecasts at 0.69-0.93x from
+              the selection rule's 31 validation starts.
         - alert: ForecastCollapse
           expr: >-
             histogram_quantile(0.5, sum by (le) (rate(mhd_forecast_energy_ratio_bucket[1h])))
@@ -70,8 +72,11 @@ spec:
           annotations:
             summary: Forecasts' median block energy fell below half their context's in 1 hour.
             description: >-
-              Hankel DMD's forecast damps to 0.72x its context's energy and
-              no lower; the validation truth stays at 1.00-1.05x.
+              Hankel DMD's 3000-step forecasts from the selection rule's 31
+              validation starts damp to 0.69-0.73x their context's energy
+              (each one's median block), the lowest block of all 0.69x; the real
+              flow stays at 0.91-1.07x from every frame of the training and
+              validation datasets.
         - alert: ForecastInputDrift
           expr: >-
             histogram_quantile(0.95, sum by (le, channel) (rate(mhd_context_mean_shift_bucket[1h])))
@@ -85,8 +90,9 @@ spec:
           annotations:
             summary: Contexts' channel means moved beyond 0.1 training stds in 1 hour.
             description: >-
-              Training and validation contexts (4-frame windows) stay within
-              0.025 training stds of the training mean.
+              Every 4-frame window of the training and validation datasets
+              stays within 0.03 training stds of the training mean, a
+              channel's 5th and 95th percentiles within 0.019.
         - alert: ForecastInputScaleDrift
           expr: >-
             histogram_quantile(0.95, sum by (le, channel) (rate(mhd_context_std_ratio_bucket[1h])))
@@ -100,5 +106,6 @@ spec:
           annotations:
             summary: Contexts' channel stds left 0.7-1.5 times the training std in 1 hour.
             description: >-
-              Training and validation contexts (4-frame windows) stay at
-              0.83-1.22 times the training std.
+              Every 4-frame window of the training and validation datasets
+              stays at 0.78-1.24 times the training std, a channel's 5th and
+              95th percentiles at 0.88-1.12.

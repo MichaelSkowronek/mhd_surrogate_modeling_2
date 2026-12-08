@@ -497,7 +497,10 @@ conventions below; it shifts which tools are worth reaching for at all.
   (`exported_endpoint`).
 - Thresholds of the model alerts (`deploy/k8s/monitoring/alerts.yaml`) are
   decisions like the selection rule's guardrails: proposed with their
-  measured basis, never changed to silence an alert. Every alert has
+  measured basis, never changed to silence an alert. The basis covers the
+  contexts a request may send (every window of the training and
+  validation datasets; a model's rollouts from the multi-start starts),
+  not one forecast or some of the datasets. Every alert has
   promtool cases (`tests/serving/test_alert_rules.py`) that it fires when
   it should and not otherwise.
 - Every alert rule carries `team: mhd-surrogate`, its only route to email
