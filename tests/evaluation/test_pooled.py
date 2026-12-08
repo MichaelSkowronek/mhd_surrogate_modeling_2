@@ -23,8 +23,11 @@ def rollout(stable, in_band=1.0, energy=0.1, peaks=(1.0, 1.0)):
     }
 
 
+REFERENCE = {"energy": 0.9439, "enstrophy": 29.52}
+
+
 def pooled(*rollouts):
-    return PooledRollouts(20, [10], [[0]], list(rollouts), np.zeros(3), np.ones(3))
+    return PooledRollouts(20, [10], [[0]], list(rollouts), np.zeros(3), np.ones(3), REFERENCE)
 
 
 def test_the_pooled_scores_count_the_checks_and_take_the_medians():
@@ -56,6 +59,7 @@ def test_pooled_rollouts_are_json_ready():
     assert record["steps"] == 20 and record["starts"] == [10] and record["seeds"] == [[0]]
     assert record["rollouts"] == [rollout(20)]
     assert record["crps"] == [0.0, 0.0, 0.0] and record["crps_starts"] == [1.0, 1.0, 1.0]
+    assert record["stability_reference"] == REFERENCE
 
 
 def test_pooled_rollouts_start_after_the_context():

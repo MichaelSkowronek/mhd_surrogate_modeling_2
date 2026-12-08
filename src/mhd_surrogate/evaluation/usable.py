@@ -3,9 +3,9 @@ whole length and, over its first `window_steps` steps, in the
 climatological drift band.
 
 - Stable: no `block_steps`-step block whose mean energy or enstrophy
-  exceeds `max_ratio` times the validation truth's largest block mean
-  (`stability.py`'s blocks and threshold, now over a rollout longer than
-  the truth).
+  exceeds `max_ratio` times the validation truth's largest mean over
+  `block_steps` consecutive steps (`stability.py`'s blocks, reference and
+  threshold, now over a rollout longer than the truth).
 - In the band: each channel's domain-mean velocity
   (`quantities.device_domain_mean`) over the rollout's first
   `window_steps` steps is at most `max_offset` units from the real flow's
@@ -44,13 +44,18 @@ import numpy as np
 
 from mhd_surrogate.data.climatology import Climatology, block_std
 from mhd_surrogate.evaluation.quantities import device_domain_mean, device_energy_and_enstrophy
-from mhd_surrogate.evaluation.stability import QUANTITIES, block_means, first_failing_step
+from mhd_surrogate.evaluation.stability import (
+    QUANTITIES,
+    block_means,
+    first_failing_step,
+    stability_reference,
+)
 
 
 @dataclass(frozen=True)
 class UsableCheck:
     """What makes a rollout usable: `steps` steps stable against `max_ratio`
-    times the truth's largest `block_steps`-step block mean, and the first
+    times the truth's largest `block_steps`-step mean, and the first
     `climatology.window_steps` in the band (`max_offset`, `max_std_ratio`
     units of the `climatology`). `slow_from` is where the slow-variability
     ratio's windows start (past the rollout's initial transient)."""
@@ -218,11 +223,8 @@ def rollout_scores(
     n = len(rollout["energy"])
     if n != check.steps:
         raise ValueError(f"a rollout of {n} steps, expected {check.steps}")
-    ratios = {
-        q: block_means(rollout[q], check.block_steps)
-        / block_means(truth[q], check.block_steps).max()
-        for q in QUANTITIES
-    }
+    reference = stability_reference(truth, check.block_steps)
+    ratios = {q: block_means(rollout[q], check.block_steps) / reference[q] for q in QUANTITIES}
     stable = first_failing_step(ratios, check.block_steps, check.max_ratio, n)
     climatology, window = check.climatology, check.climatology.window_steps
     mean_velocity = rollout["mean_velocity"]

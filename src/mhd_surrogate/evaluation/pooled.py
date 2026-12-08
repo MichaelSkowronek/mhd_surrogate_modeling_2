@@ -50,7 +50,7 @@ from mhd_surrogate.evaluation.diagnostics import (
 from mhd_surrogate.evaluation.metrics import DeviceCrpsAccumulator, member_median
 from mhd_surrogate.evaluation.protocol import ForecastModel, StartBlocks
 from mhd_surrogate.evaluation.quantities import to_device
-from mhd_surrogate.evaluation.stability import QUANTITIES
+from mhd_surrogate.evaluation.stability import QUANTITIES, stability_reference
 from mhd_surrogate.evaluation.usable import DeviceRolloutQuantities, UsableCheck, rollout_scores
 
 # The relative scores of a rollout's first window against the validation
@@ -77,9 +77,13 @@ _NOT_MEDIANS = ("start", "seed", "in_band", "usable")
 class PooledRollouts:
     """The rollouts of `steps` steps from `starts` (frames), by each start's
     `seeds`: every rollout's scores (`rollouts`, with its `start` frame and
-    `seed`), and the CRPS against the truth per lead (index 0 = lead 1, as
+    `seed`), the CRPS against the truth per lead (index 0 = lead 1, as
     far as the earliest start's truth reaches) averaged over the starts
-    whose truth reaches it, `crps_starts` of them."""
+    whose truth reaches it, `crps_starts` of them, and the
+    `stability_reference` every rollout's block means were judged against
+    (`stability.stability_reference`: the truth's largest mean of each
+    quantity over a block's steps), so that rollouts re-judged together
+    (`sensitivity.py`) can be checked to share it."""
 
     steps: int
     starts: list[int]
@@ -87,6 +91,7 @@ class PooledRollouts:
     rollouts: list[dict[str, float]]
     crps: np.ndarray
     crps_starts: np.ndarray
+    stability_reference: dict[str, float]
 
     @property
     def usable_fraction(self) -> float:
@@ -125,6 +130,7 @@ class PooledRollouts:
             "rollouts": [dict(r) for r in self.rollouts],
             "crps": self.crps.tolist(),
             "crps_starts": self.crps_starts.tolist(),
+            "stability_reference": dict(self.stability_reference),
         }
 
 
@@ -205,6 +211,7 @@ def pooled_rollouts(
         rollouts=rollouts,
         crps=crps,
         crps_starts=counts,
+        stability_reference=stability_reference(reference, check.block_steps),
     )
 
 

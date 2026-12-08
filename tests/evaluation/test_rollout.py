@@ -196,7 +196,7 @@ class Growing:
         return np.stack([context[-1] * self.factor ** (k + 1) for k in range(n_steps)])
 
 
-def test_rollout_stability_rates_the_rollout_against_the_truths_largest_block():
+def test_rollout_stability_rates_the_rollout_against_the_truths_largest_mean():
     rng = np.random.default_rng(2)
     frame = rng.normal(size=(2, 6, 5))
     context, targets = np.stack([frame] * 3), np.stack([frame] * 6)
@@ -211,7 +211,9 @@ def test_rollout_stability_rates_the_rollout_against_the_truths_largest_block():
     assert rollout.scores() == pytest.approx(
         {"stable_steps": 2.0, "energy_peak_ratio": 4.0, "enstrophy_peak_ratio": 4.0}
     )
-    assert len(rollout.reference["energy"]) == 6  # the truth's own blocks
+    # The truth's largest 1-step mean: its one frame's.
+    truth = energy_and_enstrophy(targets, DX, DY)
+    assert rollout.reference == pytest.approx({q: v.max() for q, v in truth.items()}, rel=1e-5)
 
 
 def test_a_bounded_rollout_is_stable_for_all_its_steps():
