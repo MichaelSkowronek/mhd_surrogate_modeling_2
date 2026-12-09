@@ -98,7 +98,17 @@ conventions below; it shifts which tools are worth reaching for at all.
   channel's domain-mean velocity within 1 unit of the training records'
   level and its std over time at most 2 units, the units those records'
   837-frame windows' (`data/climatology.py`, a DVC output from the
-  training datasets only; real windows stray at most 0.38). The skill is
+  training datasets only; real windows stray at most 0.38). Usable means
+  bounded with the bulk flow in band, not on the real flow's attractor:
+  each rollout's energy and enstrophy against the records' level (first
+  window, and the later windows' largest error, which assumes the level
+  holds past the records' 1248 frames) are reported, not ranked or gated
+  (2026-12-09): the real windows stay within 0.7% and 2.3% of it, every
+  model is far off (the linear models decay toward the mean flow, flow
+  matching's rollouts spread +-10-20%), so a band from the real flow
+  leaves no model usable and a looser one would be set by the models. A
+  relative guardrail on them is for the switch to a flow-matching
+  incumbent. The skill is
   measured from many starts (`evaluation.multistart`,
   `protocol.skill_starts`): a forecast from every 20 frames from the
   context's end, as many as are followed by 237 frames of truth (31 on the

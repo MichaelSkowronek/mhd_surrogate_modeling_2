@@ -12,7 +12,8 @@ from hydra import compose, initialize_config_dir
 
 import mhd_surrogate.utils.hydra_resolvers  # noqa: F401
 import mlflow
-from mhd_surrogate.data.climatology import climatology_from_series, domain_mean_series
+from mhd_surrogate.data.climatology import climatology_from_series, record_series
+from mhd_surrogate.data.grid import grid_spacing
 from mhd_surrogate.data.normalization import NormalizationStats, compute_normalization_stats
 from mhd_surrogate.evaluation.protocol import skill_starts
 from mhd_surrogate.evaluation.reference import (
@@ -62,8 +63,9 @@ def workspace(tmp_path, monkeypatch):
         store.create_array(name, data=frames)
     stats = compute_normalization_stats({k: series[k] for k in TRAIN}, ["u_x", "u_y"])
     stats.save(tmp_path / "stats.json")
+    dx, dy = grid_spacing(*SHAPE[1:], ROOT / "configs" / "analysis" / "grid.yaml")
     climatology = climatology_from_series(
-        {k: domain_mean_series(series[k]) for k in TRAIN}, ["u_x", "u_y"], *BAND_WINDOW
+        {k: record_series(series[k], dx, dy) for k in TRAIN}, ["u_x", "u_y"], *BAND_WINDOW
     )
     climatology.save(tmp_path / "climatology.json")
     scale = stats.effective_std("per_channel")

@@ -1,6 +1,7 @@
-"""The real flow's climatology of its domain-mean velocity: the reference of
-the climatological drift band (CLAUDE.md, "Data analysis";
-`evaluation/usable.py`).
+"""The real flow's climatology: of its domain-mean velocity, the reference
+of the climatological drift band (CLAUDE.md, "Data analysis";
+`evaluation/usable.py`), and of its energy and enstrophy, what a rollout's
+are reported against.
 
 A rollout from any start of a dataset runs past the frames its truth
 covers, so its bulk flow (each channel's domain-mean velocity) can't be
@@ -18,6 +19,16 @@ has, per channel, a mean and a std over time, and
   stray from `level` and `unit` (the basis the band's limits are set from;
   reported, not used by the check).
 
+For the energy and the enstrophy (`QUANTITIES`, per frame as
+`evaluation.quantities` defines them), the same windows give
+
+- `quantity_level`, the mean of the windows' means, and
+- `quantity_window_range`, the smallest and the largest window mean over
+  that level: how far the real flow's own windows stray from it.
+
+A rollout's are reported against the level, neither ranked nor gated
+(`usable.rollout_scores`).
+
 From the training datasets only, like the normalization stats (the
 `compute_climatology` DVC stage), so the validation rollouts the band
 judges are out of sample.
@@ -33,40 +44,53 @@ import numpy as np
 import zarr
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from mhd_surrogate.evaluation.quantities import enstrophy, kinetic_energy
 from mhd_surrogate.utils.parallel import map_tasks
 
 DEFAULT_CHUNK_T = 32
+# The per-frame quantities whose level the climatology records, besides the
+# domain-mean velocity.
+QUANTITIES = ("energy", "enstrophy")
 
 
-def domain_mean_series(arr, chunk_t: int = DEFAULT_CHUNK_T) -> np.ndarray:
-    """Each frame's spatial mean per channel of a (T, C, Nx, Ny) array,
-    (T, C) in float64, read `chunk_t` frames at a time."""
-    return np.concatenate(
-        [
-            np.asarray(arr[start : start + chunk_t], dtype=np.float64).mean(axis=(2, 3))
-            for start in range(0, arr.shape[0], chunk_t)
-        ]
-    )
+def record_series(arr, dx: float, dy: float, chunk_t: int = DEFAULT_CHUNK_T) -> dict:
+    """Per frame of a (T, C, Nx, Ny) array, in float64, read `chunk_t`
+    frames at a time: `mean_velocity`, each channel's spatial mean (T, C),
+    and `energy` and `enstrophy` (T,) on a grid of spacing `dx`, `dy` --
+    what `usable.DeviceRolloutQuantities.series` gives of a rollout."""
+    blocks = [
+        np.asarray(arr[start : start + chunk_t], dtype=np.float64)
+        for start in range(0, arr.shape[0], chunk_t)
+    ]
+    return {
+        "mean_velocity": np.concatenate([b.mean(axis=(2, 3)) for b in blocks]),
+        "energy": np.concatenate([kinetic_energy(b) for b in blocks]),
+        "enstrophy": np.concatenate([enstrophy(b, dx, dy) for b in blocks]),
+    }
 
 
-def dataset_domain_means(zarr_store: str, name: str, chunk_t: int = DEFAULT_CHUNK_T) -> np.ndarray:
-    """`domain_mean_series` of dataset `name` in the zarr group at
-    `zarr_store`; opens the store itself, so it can run as a parallel task."""
+def dataset_record(
+    zarr_store: str, name: str, dx: float, dy: float, chunk_t: int = DEFAULT_CHUNK_T
+) -> dict:
+    """`record_series` of dataset `name` in the zarr group at `zarr_store`;
+    opens the store itself, so it can run as a parallel task."""
     root = zarr.open_group(store=str(zarr_store), mode="r")
-    return domain_mean_series(root[name], chunk_t)
+    return record_series(root[name], dx, dy, chunk_t)
 
 
-def store_domain_means(
+def store_records(
     zarr_store: Path | str,
     names: Sequence[str],
+    dx: float,
+    dy: float,
     chunk_t: int = DEFAULT_CHUNK_T,
     backend: str = "processes",
     workers: int | None = None,
-) -> dict[str, np.ndarray]:
-    """Per-dataset domain means for `names`, one parallel task each, in
+) -> dict[str, dict]:
+    """Per-dataset `record_series` for `names`, one parallel task each, in
     `names` order."""
-    tasks = [(str(zarr_store), name, chunk_t) for name in names]
-    return dict(zip(names, map_tasks(dataset_domain_means, tasks, backend, workers), strict=True))
+    tasks = [(str(zarr_store), name, dx, dy, chunk_t) for name in names]
+    return dict(zip(names, map_tasks(dataset_record, tasks, backend, workers), strict=True))
 
 
 def block_std(series: np.ndarray, block_steps: int) -> np.ndarray:
@@ -79,17 +103,21 @@ def block_std(series: np.ndarray, block_steps: int) -> np.ndarray:
     return blocks.reshape(n, block_steps, -1).mean(axis=1).std(axis=0)
 
 
+def windows_of(series: np.ndarray, window_steps: int, stride: int) -> list[np.ndarray]:
+    """Every `window_steps`-step window of a series, from step 0 every
+    `stride` steps."""
+    if window_steps > len(series):
+        raise ValueError(f"a series of {len(series)} steps has no window of {window_steps}")
+    return [series[s : s + window_steps] for s in range(0, len(series) - window_steps + 1, stride)]
+
+
 def window_statistics(
     series: np.ndarray, window_steps: int, stride: int, block_steps: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Means, stds over time and `block_std`s of every `window_steps`-step
     window of a (T, C) series, from step 0 every `stride` steps: three
     (windows, C) arrays."""
-    if window_steps > len(series):
-        raise ValueError(f"a series of {len(series)} steps has no window of {window_steps}")
-    windows = [
-        series[s : s + window_steps] for s in range(0, len(series) - window_steps + 1, stride)
-    ]
+    windows = windows_of(series, window_steps, stride)
     return (
         np.array([w.mean(axis=0) for w in windows]),
         np.array([w.std(axis=0) for w in windows]),
@@ -98,8 +126,9 @@ def window_statistics(
 
 
 class Climatology(BaseModel):
-    """The domain-mean velocity's climatology (see the module docstring),
-    one entry per channel in `channel_names`, from `n_windows` windows of
+    """The real flow's climatology (see the module docstring): of the
+    domain-mean velocity, one entry per channel in `channel_names`, and of
+    each of `QUANTITIES`, keyed by name, from `n_windows` windows of
     `source_datasets`."""
 
     model_config = ConfigDict(frozen=True)
@@ -113,6 +142,8 @@ class Climatology(BaseModel):
     slow_std: list[float]
     max_window_offset: list[float]
     std_ratio_range: list[tuple[float, float]]
+    quantity_level: dict[str, float]
+    quantity_window_range: dict[str, tuple[float, float]]
     n_windows: int = Field(gt=0)
     source_datasets: list[str]
 
@@ -127,6 +158,12 @@ class Climatology(BaseModel):
                 raise ValueError(f"{name} must have one entry per channel ({n})")
         if not all(math.isfinite(v) and v > 0 for v in (*self.unit, *self.slow_std)):
             raise ValueError("unit and slow_std must be finite and > 0")
+        if set(self.quantity_level) != set(QUANTITIES) or set(self.quantity_window_range) != set(
+            QUANTITIES
+        ):
+            raise ValueError(f"quantity_level and quantity_window_range must cover {QUANTITIES}")
+        if not all(math.isfinite(v) and v > 0 for v in self.quantity_level.values()):
+            raise ValueError("quantity_level must be finite and > 0")
         if not self.source_datasets:
             raise ValueError("source_datasets must not be empty")
         return self
@@ -153,21 +190,30 @@ class Climatology(BaseModel):
 
 
 def climatology_from_series(
-    series_by_dataset: Mapping[str, np.ndarray],
+    records: Mapping[str, Mapping[str, np.ndarray]],
     channel_names: Sequence[str],
     window_steps: int,
     stride: int,
     block_steps: int,
 ) -> Climatology:
-    """The `Climatology` of per-dataset (T, C) domain-mean series, their
-    windows pooled in the mapping's order (so it reproduces bit for bit)."""
+    """The `Climatology` of per-dataset records (`record_series`: the (T, C)
+    `mean_velocity` and the (T,) `QUANTITIES`), their windows pooled in the
+    mapping's order (so it reproduces bit for bit)."""
     stats = [
-        window_statistics(s, window_steps, stride, block_steps) for s in series_by_dataset.values()
+        window_statistics(r["mean_velocity"], window_steps, stride, block_steps)
+        for r in records.values()
     ]
     means, stds, slow = (np.concatenate(parts) for parts in zip(*stats))
     level = means.mean(axis=0)
     unit = np.median(stds, axis=0)
     ratios = stds / unit
+    quantity_means = {
+        q: np.array(
+            [w.mean() for r in records.values() for w in windows_of(r[q], window_steps, stride)]
+        )
+        for q in QUANTITIES
+    }
+    quantity_level = {q: float(m.mean()) for q, m in quantity_means.items()}
     return Climatology(
         channel_names=list(channel_names),
         window_steps=window_steps,
@@ -180,6 +226,11 @@ def climatology_from_series(
         std_ratio_range=[
             (float(lo), float(hi)) for lo, hi in zip(ratios.min(axis=0), ratios.max(axis=0))
         ],
+        quantity_level=quantity_level,
+        quantity_window_range={
+            q: (float(m.min() / quantity_level[q]), float(m.max() / quantity_level[q]))
+            for q, m in quantity_means.items()
+        },
         n_windows=len(means),
-        source_datasets=list(series_by_dataset),
+        source_datasets=list(records),
     )

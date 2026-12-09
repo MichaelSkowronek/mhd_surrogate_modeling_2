@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from omegaconf import OmegaConf
 
-from mhd_surrogate.data.climatology import Climatology, domain_mean_series
+from mhd_surrogate.data.climatology import Climatology, record_series
 from mhd_surrogate.evaluation.quantities import to_device
 from mhd_surrogate.evaluation.stability import energy_and_enstrophy
 from mhd_surrogate.evaluation.usable import (
@@ -26,6 +26,8 @@ CLIMATOLOGY = Climatology(
     slow_std=[0.05, 0.1],
     max_window_offset=[0.3, 0.1],
     std_ratio_range=[(0.9, 1.1), (0.95, 1.05)],
+    quantity_level={"energy": 0.5, "enstrophy": 2.0},
+    quantity_window_range={"energy": (0.99, 1.01), "enstrophy": (0.98, 1.02)},
     n_windows=4,
     source_datasets=["a"],
 )
@@ -151,6 +153,31 @@ def test_later_windows_are_scored_but_only_the_first_decides():
     assert scores["u_x_largest_clim_offset"] == pytest.approx(1.5)
 
 
+def test_energy_and_enstrophy_are_reported_against_the_real_level_and_decide_nothing():
+    check = UsableCheck(CLIMATOLOGY, steps=25, block_steps=5, max_ratio=2.0, slow_from=0)
+    level = CLIMATOLOGY.quantity_level
+    # Windows from 0, 10 and 15: energy 1.1, 1.1 and 1.3 times its level.
+    energy = level["energy"] * np.concatenate([np.full(10, 1.1), np.full(5, 0.9), np.full(10, 1.3)])
+    series = {**rollout(energy, n=25), "enstrophy": np.full(25, 0.8 * level["enstrophy"])}
+
+    scores = rollout_scores(series, TRUTH, check)
+
+    assert scores["energy_clim_ratio"] == pytest.approx(1.1)
+    assert scores["energy_later_clim_error"] == pytest.approx(0.3)
+    assert scores["enstrophy_clim_ratio"] == pytest.approx(0.8)
+    assert scores["enstrophy_later_clim_error"] == pytest.approx(0.2)
+    assert scores["usable"] == 1.0
+
+
+def test_a_rollout_of_one_window_has_no_later_error():
+    check = UsableCheck(CLIMATOLOGY, steps=10, block_steps=5, max_ratio=2.0, slow_from=0)
+
+    scores = rollout_scores(rollout(n=10), TRUTH, check)
+
+    assert scores["energy_clim_ratio"] == pytest.approx(1.0 / CLIMATOLOGY.quantity_level["energy"])
+    assert np.isnan(scores["energy_later_clim_error"])
+
+
 def test_rollout_scores_need_the_checks_length():
     with pytest.raises(ValueError, match="a rollout of 19 steps, expected 20"):
         rollout_scores(rollout(n=19), TRUTH, CHECK)
@@ -181,7 +208,10 @@ def test_the_device_reduction_matches_the_numpy_references():
     reference = energy_and_enstrophy(frames, DX, DY)
     np.testing.assert_allclose(series["energy"], reference["energy"], rtol=1e-5)
     np.testing.assert_allclose(series["enstrophy"], reference["enstrophy"], rtol=1e-5)
-    np.testing.assert_allclose(series["mean_velocity"], domain_mean_series(frames), atol=1e-6)
+    host = record_series(frames, DX, DY, chunk_t=5)
+    for key in ("energy", "enstrophy"):
+        np.testing.assert_allclose(series[key], host[key], rtol=1e-5)
+    np.testing.assert_allclose(series["mean_velocity"], host["mean_velocity"], atol=1e-6)
     with pytest.raises(ValueError, match="no frames added"):
         DeviceRolloutQuantities(DX, DY).series()
 

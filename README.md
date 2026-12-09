@@ -374,8 +374,9 @@ uv run dvc push                               # after changing tracked data
 store, and `compute_stats` turns the zarr store plus the train split into
 `data/processed/normalization_stats.json`; `compute_climatology` turns the
 same into `data/processed/climatology.json`, the real flow's range of its
-domain-mean velocity that the drift band judges rollouts against (see
-"Usable rollouts"); and `reference_crps` (`scripts/evaluation/`) turns the
+domain-mean velocity that the drift band judges rollouts against and the
+level of its energy and enstrophy that a rollout's are reported against
+(see "Usable rollouts"); and `reference_crps` (`scripts/evaluation/`) turns the
 training datasets' frames and the validation dataset into
 `data/processed/reference_crps.json`, the probabilistic climatology's CRPS
 that the skill scores are read against, and `context_reference_crps` the
@@ -1127,6 +1128,66 @@ energy and enstrophy errors over the first 837 steps, as
 `val_monitor.rollout_*`. What it costs: two 3000-step rollouts per
 validation, in one call for flow matching: run 1's validation takes 14.2 s
 (8.8 s before), ~7 min of a 30-epoch fit, the U-Net's 63 s (37.5 s).
+
+**Energy and enstrophy against the real flow** (2026-12-09). Usable
+says a rollout stays bounded (no 100-step block over twice the truth's
+largest 100-frame mean) and keeps its bulk flow in the band; it doesn't
+say the rollout keeps the real flow's energy. A review of the evaluation
+measured how far from it the rollouts run. The climatology now also
+records the real energy and enstrophy level, the mean of the training
+records' 837-frame window means (0.924 and 27.28), and every rollout
+reports its first window's mean over it (`energy_clim_ratio`,
+`enstrophy_clim_ratio`) and the largest |mean / level - 1| over its later
+covering windows (`energy_later_clim_error`,
+`enstrophy_later_clim_error`), pooled as medians like its other scores
+(`rollout_*`; at every validation `val_monitor.rollout_*`). The real
+flow's own windows stay within 0.993-1.006 of the energy level and
+0.977-1.014 of the enstrophy's (the validation record's 0.996-1.000 and
+0.999-1.009). The reference checkpoints' rollouts from the 31 starts
+(re-run on the GPU in batches, so statistically like the scored ones, not
+the same draws):
+
+| model | usable | energy, first window (10-90%) | energy, later error | enstrophy, first window | enstrophy, later error |
+|---|---|---|---|---|---|
+| Hankel DMD | 100% | 0.77 (0.75-0.78) | 0.30 | 0.32 | 0.78 |
+| latent_linear | 100% | 0.78 (0.76-0.79) | 0.30 | 0.32 | 0.78 |
+| flow matching noise 0.03 | 95% | 1.03 (0.94-1.18) | 0.10 | 0.94 | 0.18 |
+| flow matching seed 43 | 71% | 1.01 (0.96-1.14) | 0.09 | 0.95 | 0.18 |
+| flow matching run 1 | 56% | 1.02 (0.97-1.18) | 0.46 | 0.97 | 0.55 |
+| U-Net baseline | 0% | 0.81 (0.78-0.95) | 0.22 | 1.33 | 0.46 |
+
+The linear models decay toward the mean flow (energy 0.5 of 0.92 is the
+mean flow's), every rollout of theirs usable. Flow matching's median
+rollout keeps the level within a few percent, but its rollouts' first
+windows spread from 0.94 to 1.18 of it (10th to 90th percentile), where
+the real records' windows stay within 0.7%, and run 1's heat up as they
+go (its windows' medians 1.02, 1.13, 1.27, 1.36). No band
+from the real flow fits that: a few times its 0.7% and 2.3% leaves no
+model usable, the incumbent included, so the gate would fail and no
+candidate reach the rule's threshold (noise 0.03 at ±5%, 10% and 15% on
+every window: 0%, 5% and 24% usable), and a looser one would be set by
+the models. A band on one side only would let a rollout that lost 78% of
+its enstrophy pass and fail one 15% too energetic. So the scores are
+reported, neither ranked nor gated; a relative guardrail on them (a
+challenger no more than a margin worse than the incumbent) is for the
+switch to a flow-matching incumbent, its numbers then.
+
+The later windows assume more than the first. No record shows the flow
+past 1248 frames (they start after the simulation's 400-step spin-up),
+and a rollout from frame 80 runs to frame 3080, so they compare the
+rollout with a level that may have moved since. Within the records it
+holds: the energy level's least-squares trend is -4.8% to +3.6% per 1000
+frames, mixed in sign and at most about three standard errors (of
+100-frame block means), +0.5% pooled; its mean-flow part declines in every record (the
+bulk flow's decline, -0.27% of the energy per 1000 frames). The
+enstrophy is noisier, -9% to +13%, 6 of 8 records rising, +2.9% pooled.
+Continued to a rollout's end, those trends would move the level by about
++1.5% and +8%, beside later errors of 0.09-0.46 and 0.18-0.78. The first
+window is the comparison the records support (from starts after frame
+411 it too passes frame 1248, as the drift band's does), so it is
+reported apart. And the spread of flow matching's rollouts doesn't rest
+on the level at all: from the same steps they disagree with each other by
+far more than the records, at the same times since their starts, do.
 
 **Pooled rollouts** (2026-11-27). The final scoring and the gate judged a
 model by one start: the forecast from the context's end (its stability,

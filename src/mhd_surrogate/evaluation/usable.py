@@ -29,6 +29,16 @@ slow-variability ratio (how much the bulk flow wanders on slow time scales
 against the real flow) and the energy and enstrophy errors over the first
 window against the validation truth.
 
+And, reported only (2026-12-09), the energy and the enstrophy against the
+real flow's level (the climatology's `quantity_level`): over the first
+window, which the records about span, and the farthest of the later
+windows, which assumes the level holds past them (no record shows the
+flow past 1248 frames). Not a band in the check: the real flow's windows
+stay within a few percent of the level, no model's rollouts come near
+that, so a band from the real flow would leave no model usable, the
+incumbent included, and a looser one would be set by the models (README,
+"Usable rollouts").
+
 Early stopping imports this module (`selection.py`), so the DVC `train`
 stage depends on it: NumPy and the device reductions only.
 """
@@ -218,7 +228,10 @@ def rollout_scores(
     - Logged only: `windows_in_band`, the share of the `covering_windows`
       in the band; `<channel>_largest_clim_offset` over them; the
       `slow_std_ratios`; `energy_rel_error` and `enstrophy_rel_error` of
-      the first window's mean against the truth's.
+      the first window's mean against the truth's; `<quantity>_clim_ratio`,
+      the first window's mean over the climatology's level, and
+      `<quantity>_later_clim_error`, the largest |mean / level - 1| over
+      the later covering windows (NaN if there is none).
     """
     n = len(rollout["energy"])
     if n != check.steps:
@@ -251,4 +264,9 @@ def rollout_scores(
     for q in QUANTITIES:
         true_mean = np.mean(truth[q])
         scores[f"{q}_rel_error"] = float(abs(np.mean(rollout[q][:window]) - true_mean) / true_mean)
+        level = climatology.quantity_level[q]
+        ratios = [np.mean(rollout[q][s : s + window]) / level for s in covering_windows(n, window)]
+        scores[f"{q}_clim_ratio"] = float(ratios[0])
+        later = np.abs(np.asarray(ratios[1:]) - 1.0)
+        scores[f"{q}_later_clim_error"] = float(np.max(later)) if later.size else float("nan")
     return scores
