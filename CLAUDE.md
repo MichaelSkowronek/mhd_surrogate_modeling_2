@@ -470,8 +470,10 @@ conventions below; it shifts which tools are worth reaching for at all.
 - The server loads a checkpoint with the image's code, not the pyfunc's
   `code_paths` copy, so the image must read the served checkpoint's format.
 - The serving code is a DVC dependency: all of `serving/` is a dep of the
-  `serve_parity` stage, which serves the canonical model's validation
-  forecast in process and fails unless it equals the offline one within
+  `serve_parity` stage, which serves the canonical model's forecast from
+  the validation dataset's context in process, for every step a request
+  may ask for (the gate's rollout length, `evaluation.rollouts.steps`), and
+  fails unless it equals the model's one-call forecast within
   `serving.parity_tolerance` (1e-4 of the truth's std). A request without
   seeds gets seeds derived from its context (`schemas.context_seeds`: each
   context draws its own noise, as the pooled rollouts measure, where a

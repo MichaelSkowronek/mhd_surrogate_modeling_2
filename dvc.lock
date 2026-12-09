@@ -345,8 +345,8 @@ stages:
       size: 1480
     - path: src/mhd_surrogate/evaluation
       hash: md5
-      md5: 4b366387505257b05c0e4b49f71b755b.dir
-      size: 189491
+      md5: ddc227f491d426b77ee9591f63b730f7.dir
+      size: 189597
       nfiles: 17
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5
@@ -585,8 +585,8 @@ stages:
       size: 3769
     - path: src/mhd_surrogate/evaluation/rollout.py
       hash: md5
-      md5: 1b9a36061098b8cb61058d037fe01f88
-      size: 8559
+      md5: f973e787f885bda40398f4f3f227823b
+      size: 8665
     - path: src/mhd_surrogate/evaluation/stability.py
       hash: md5
       md5: ed08c94d3220e317c17e0dfbe16a91dd
@@ -617,8 +617,8 @@ stages:
       size: 6419
     - path: src/mhd_surrogate/serving
       hash: md5
-      md5: 104e2425863d71c25507f2df94d39783.dir
-      size: 60701
+      md5: 1c55bcee0601fb775b4c721db2da9830.dir
+      size: 62869
       nfiles: 9
     - path: src/mhd_surrogate/training/__init__.py
       hash: md5
@@ -669,13 +669,15 @@ stages:
         context_steps: 80
         val_dataset: re16k_t400_6
         zarr_store: data/processed/re16k_t400.zarr
+      configs/evaluation/default.yaml:
+        rollouts.steps: 3000
       configs/serving/default.yaml:
         parity_tolerance: 0.0001
     outs:
     - path: models/hankel_dmd/serve_parity.json
       hash: md5
-      md5: c9962a1f5ef99de6dfdfab0ea8fcc9ea
-      size: 117
+      md5: 2974bf4a144f9c495b86c43128803315
+      size: 118
   compute_climatology:
     cmd: uv run scripts/data/compute_climatology.py
     deps:

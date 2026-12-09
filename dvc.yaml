@@ -380,6 +380,9 @@ stages:
           - context_steps
       - configs/serving/default.yaml:
           - parity_tolerance
+      # The horizon it serves: the gate's rollout length, a gated model's limit.
+      - configs/evaluation/default.yaml:
+          - rollouts.steps
     metrics:
       - models/hankel_dmd/serve_parity.json:
           cache: false

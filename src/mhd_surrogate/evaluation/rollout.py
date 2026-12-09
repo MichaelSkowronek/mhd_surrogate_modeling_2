@@ -4,8 +4,8 @@ A surrogate is meant to be rolled out for as long as one likes, longer than
 a forecast that fits in memory (an 837-step one is ~1 GB), so a long
 forecast is streamed a block at a time (`rollout_blocks`): for the rollout
 check here, and for a served forecast. `rollout_stability` rolls a model
-out for any number of steps from a dataset's context and rates each block
-against the truth with the selection rule's blocks and threshold (a
+out for any number of steps from any context and rates each block against
+the truth with the selection rule's blocks, reference and threshold (a
 stochastic model one member at a time), for a look at where and how a
 rollout blows up (`scripts/evaluation/check_rollout_stability.py`); the
 rule's own rollouts, during training and in the final scoring, are
@@ -191,7 +191,9 @@ def rollout_stability(
 ) -> RolloutStability:
     """Roll `model` out for `n_steps` from `context` (`rollout_block_means`;
     a stochastic model's sample for `seed`) and compare its block means
-    with those of `targets`, the scored steps that follow the context."""
+    with the largest mean of `targets`, a dataset's scored steps: the
+    stability reference, the same for a rollout from any of its starts, as
+    for the pooled rollouts."""
     truth = DeviceQuantities(dx, dy)
     for start in range(0, targets.shape[0], chunk_t):
         truth.add(to_device(targets[start : start + chunk_t]))
