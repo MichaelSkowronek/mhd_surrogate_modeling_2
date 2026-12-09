@@ -1,17 +1,19 @@
 """Serve parity: the forecast the service serves is the model's own.
 
 The body of the DVC `serve_parity` stage (`scripts/serving/serve_parity.py`).
-It runs the canonical checkpoint's validation forecast through the forecast
-service in process -- the FastAPI app with the deployment's defaults, the
-`.npy` stream, the client reading it back (`serving/app.py`, `stream.py`,
-`client.py`) -- and compares it with the evaluation protocol's forecast
-from the same context, seed 0 (`evaluation/protocol.py`'s `forecast`): the
-validation forecast from the context's end, which the scoring reports (the
-gate judges the checkpoint by its rollouts from every start,
-`evaluation/pooled.py`). The stage's deps are the serving code it runs, so
-a change to that code re-runs it (CI's dvc.lock check) and must pass: the
-serving code is checked against the real model before it merges, where
-CI's smoke deploy only has a toy one.
+It serves the canonical checkpoint's forecast from the validation dataset's
+context through the forecast service in process -- the FastAPI app with the
+deployment's defaults, the `.npy` stream, the client reading it back
+(`serving/app.py`, `stream.py`, `client.py`) -- for every step a request may
+ask for: the gate's rollout length (`evaluation.rollouts.steps`), past the
+data, which is the service's limit for a gated model. Block by block as it
+streams, it compares the forecast with the model's own, its forecast of the
+same steps in one call (`offline_forecast`, seed 0 for a generative model),
+which the streamed ones must equal: this one, and the gate's first pooled
+rollout (`evaluation/pooled.py`, from the same context with seed 0). The
+stage's deps are the serving code it runs, so a change to that code re-runs
+it (CI's dvc.lock check) and must pass: the serving code is checked against
+the real model before it merges, where CI's smoke deploy only has a toy one.
 
 It forecasts on the CPU (the stage runs with JAX_PLATFORMS=cpu), as the
 deployed pod does. The service streams the forecast in blocks, which for
@@ -30,6 +32,7 @@ The test dataset is never opened.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,7 +45,8 @@ from mhd_surrogate.evaluation.protocol import (
     ForecastModel,
     check_readable,
     check_window,
-    forecast,
+    predict_member,
+    split_context,
 )
 from mhd_surrogate.models.registry import load_model
 from mhd_surrogate.serving.app import create_app
@@ -79,21 +83,47 @@ class ParityResult:
         }
 
 
-def relative_difference(served: np.ndarray, offline: np.ndarray, truth: np.ndarray) -> float:
-    """The largest pointwise difference of two forecasts, in units of the
-    truth's standard deviation."""
-    return float(np.max(np.abs(served - offline)) / np.std(truth))
+def offline_forecast(model: ForecastModel, context: np.ndarray, n_steps: int) -> np.ndarray:
+    """`model`'s forecast of `n_steps` from the last `window` frames of
+    `context` in one call, as the evaluation protocol makes it (seed 0 for
+    a stochastic model, `protocol.predict_member`): the forecast its
+    streamed ones (`evaluation/rollout.py`'s `rollout_blocks`) must equal."""
+    visible = np.asarray(context[len(context) - model.window :])
+    prediction = np.asarray(predict_member(model, visible, n_steps, seed=0))
+    expected = (n_steps, *np.shape(context)[1:])
+    if prediction.shape != expected:
+        raise ValueError(f"model predicted shape {prediction.shape}, expected {expected}")
+    return prediction
 
 
-def served_forecast(
+def largest_difference(served: Iterable[np.ndarray], offline: np.ndarray, scale: float) -> float:
+    """The largest pointwise difference between a forecast `served` in
+    consecutive blocks and `offline`, in units of `scale`, each block
+    compared as it comes, so the served forecast is never held whole. NaN
+    in either makes it NaN, which no tolerance passes."""
+    largest = 0.0
+    first, steps = 0, len(offline)
+    for block in served:
+        last = first + len(block)
+        if last > steps:
+            raise ValueError(f"the served forecast runs past the offline one's {steps} steps")
+        largest = np.maximum(largest, np.max(np.abs(block - offline[first:last]), initial=0.0))
+        first = last
+    if first != steps:
+        raise ValueError(f"the served forecast has {first} of the offline one's {steps} steps")
+    return float(largest) / scale
+
+
+def served_blocks(
     model: ForecastModel, frame_shape: tuple[int, ...], context: np.ndarray, n_steps: int
-) -> np.ndarray:
+) -> Iterator[np.ndarray]:
     """`model`'s forecast of `n_steps` from `context` as the service serves
-    it: through the app (in process; FastAPI's TestClient is its ASGI
-    transport), with the deployment's settings but the step limit, streamed
-    and read back by the client. One member, seed 0, the protocol's
-    (`forecast`), asked for explicitly: a request without seeds gets seeds
-    derived from its context."""
+    it, block by block: through the app (in process; FastAPI's TestClient is
+    its ASGI transport, which hands over the response once it is complete),
+    with the deployment's settings but the step limit, streamed and read
+    back by the client. One member, seed 0, the protocol's
+    (`offline_forecast`), asked for explicitly: a request without seeds gets
+    seeds derived from its context."""
     fetched = FetchedModel(
         model_uri="in-process",
         name=model.name,
@@ -107,25 +137,31 @@ def served_forecast(
     )
     settings = ServeSettings(model_dir=".", max_context_frames=max(len(context), 1))
     with TestClient(create_app(model, fetched, settings)) as http:
-        (served,) = ForecastClient(http=http).forecast(context, n_steps, seeds=[0]).frames
-    return served
+        for _, block in ForecastClient(http=http).forecast_blocks(context, n_steps, seeds=[0]):
+            yield block
 
 
 def serve_parity(
-    model: ForecastModel, series, context_steps: int, tolerance: float
+    model: ForecastModel, series, context_steps: int, n_steps: int, tolerance: float
 ) -> ParityResult:
-    """Compare `model`'s served forecast of `series` (after its first
-    `context_steps` steps) with its forecast under the protocol."""
-    offline, truth = forecast(model, series, context_steps)
-    context = np.asarray(series[:context_steps], dtype=np.float32)
-    served = served_forecast(model, tuple(series.shape[1:]), context, len(truth))
-    return ParityResult(relative_difference(served, offline, truth), tolerance, len(truth))
+    """Compare `model`'s served forecast of `n_steps` from the end of the
+    first `context_steps` steps of `series` with its one-call forecast
+    (`offline_forecast`), in units of the standard deviation of the truth,
+    the rest of `series`; `n_steps` may run past it."""
+    check_window(model.window, context_steps)
+    context, targets = split_context(series, context_steps)
+    scale = float(np.std(np.asarray(targets)))
+    context = np.asarray(context, dtype=np.float32)
+    offline = offline_forecast(model, context, n_steps)
+    served = served_blocks(model, tuple(series.shape[1:]), context, n_steps)
+    return ParityResult(largest_difference(served, offline, scale), tolerance, n_steps)
 
 
 def run_parity(cfg: DictConfig) -> ParityResult:
-    """Check the checkpoint `cfg.checkpoint` on the validation dataset and
-    write the verdict to `<cfg.export.dir>/serve_parity.json`, failing or
-    not."""
+    """Check the checkpoint `cfg.checkpoint` from the validation dataset's
+    context over the gate's rollout length (`cfg.evaluation.rollouts.steps`)
+    and write the verdict to `<cfg.export.dir>/serve_parity.json`, failing
+    or not."""
     if not cfg.checkpoint or not cfg.export.dir:
         raise ValueError("checkpoint=<checkpoint directory> and export.dir=<dir> are required")
     configure_process(cfg)
@@ -134,8 +170,11 @@ def run_parity(cfg: DictConfig) -> ParityResult:
     model = load_model(Path(cfg.checkpoint))
     check_window(model.window, cfg.data.context_steps)
     series = zarr.open_group(store=cfg.data.zarr_store, mode="r")[dataset]
-    log.info("serving %s's forecast of %s", model.name, dataset)
-    result = serve_parity(model, series, cfg.data.context_steps, cfg.serving.parity_tolerance)
+    n_steps = cfg.evaluation.rollouts.steps
+    log.info("serving %s's %d-step forecast from %s's context", model.name, n_steps, dataset)
+    result = serve_parity(
+        model, series, cfg.data.context_steps, n_steps, cfg.serving.parity_tolerance
+    )
     path = Path(cfg.export.dir) / VERDICT_FILE
     write_metrics(path, {"val": result.verdict()})
     log.info("wrote %s", path)

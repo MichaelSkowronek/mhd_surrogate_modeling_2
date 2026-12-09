@@ -2425,21 +2425,38 @@ neither achievable nor the only thing worth measuring.
 surrogate is meant to be rolled out for as long as one likes; the scoring
 judges that on its pooled 3000-step rollouts from every start ("Pooled
 rollouts"), whose scores give each rollout's stable steps but not where
-or how it left the truth's range. This script looks at one start, the
-dataset's context: it rolls a model out for `--steps` steps (1500 by
-default), one block at a time (only one block in memory), and prints each
-block's mean energy and enstrophy and their ratio to the truth's largest
-100-frame mean -- the selection rule's reference, so its first blocks
-reproduce `stable_steps`. A stochastic model is rolled out once per member
-(`--members`, the evaluation's 8 by default), a summary line per member,
-with the share stable against the 80% of the pooled rollouts the gate
-needs usable:
+or how it left the truth's range. This script looks at one start: the
+context's end, or any multi-start start (`--start`, a frame; each pooled
+rollout's is in `rollouts/val.json`). It rolls a model out for `--steps`
+steps (the pooled rollouts' 3000 by default; 1500 until 2026-12-08), one
+block at a time (only one block in memory), and prints each block's mean
+energy and enstrophy and their ratio to the truth's largest 100-frame
+mean -- the selection rule's reference, the same for every start. A
+stochastic model is rolled out once per member (`--members`, the
+evaluation's 8 by default) by the start's scoring seeds
+(`protocol.start_seeds`: 1000k + m for member m of the k-th start, so 0,
+1, ... at the context's end), its first two the start's pooled rollouts,
+a summary line per member, with the share stable against the 80% of the
+pooled rollouts the gate needs usable:
 
 ```bash
 uv run scripts/evaluation/check_rollout_stability.py --checkpoint models/hankel_dmd/model
 uv run --extra gpu scripts/evaluation/check_rollout_stability.py --model-id m-... \
+    --start 380 --members 2
+uv run --extra gpu scripts/evaluation/check_rollout_stability.py --model-id m-... \
     --steps 5000 --block-steps 500
 ```
+
+Where it computes a rollout as the scoring did, it reproduces it: Hankel
+DMD's from frames 380 and 680 give their recorded peak ratios, and on the
+CPU, where a canonical generative model is scored, a generative model's
+stream doesn't depend on its block length (flow matching run 1: the same
+frames in 32- and 100-step blocks). On the GPU a later run needn't
+reproduce a generative model's scored rollout: run 1 from frame 140,
+stable for 1300 and 2300 steps in its scoring, held 900 and 1900 here.
+The block length isn't why (on the GPU it changes the decoded frames by
+~5e-6, not the latents they come from); a chaotic rollout amplifies any
+rounding difference between two runs.
 
 The blocks come from `rollout.py`'s `rollout_blocks`, which streams any
 forecast too long to hold at once (a served one too). A model with
@@ -4394,12 +4411,13 @@ forecast.seeds  # [its seed], derived from the context
 
 Measured on the CPU (Hankel DMD, compose on this machine): fetching (865 MB)
 and loading take ~20 s; a 3000-step forecast (3.5 GB) streams in ~11 s,
-with the server at ~1.1 GB. The served 837-step validation forecast equals
-the offline one to 5e-6 of the truth's standard deviation
-(`scripts/serving/check_parity.py`, against a running service), the same
-difference as between streaming that forecast in 100-step blocks on the
-host and computing it in one call: the float rounding of computing it in
-blocks, not of the server or the image.
+with the server at ~1.1 GB. The served 3000-step forecast from the
+validation context equals the offline one to 5.2e-6 of the truth's
+standard deviation (`scripts/serving/check_parity.py` against the kind
+cluster's service, 2026-12-08; over 837 steps against compose before), the
+same difference as between streaming that forecast in 100-step blocks on
+the host and computing it in one call: the float rounding of computing it
+in blocks, not of the server or the image.
 
 ### Serve parity
 
@@ -4409,20 +4427,24 @@ serving code: a change to the app, the stream or the client could serve
 another forecast than the model's while every check so far passed (CI's
 smoke deploy serves a toy model; the post-sync check only that the forecast
 is finite and shaped right). The DVC stage `serve_parity` checks it against
-the real model instead (`src/mhd_surrogate/serving/parity.py`): it runs the
-canonical checkpoint's validation forecast through the service in process
--- the app with the deployment's defaults, the `.npy` stream, the client
-reading it back -- and compares it with the evaluation protocol's forecast
-from the same context, seed 0 (`evaluation/protocol.py`'s `forecast`): the
-validation forecast from the context's end, which the scoring reports (the
-gate judges the checkpoint by its rollouts from every start, see "Pooled
-rollouts").
+the real model instead (`src/mhd_surrogate/serving/parity.py`): it serves
+the canonical checkpoint's forecast from the validation dataset's context
+through the service in process -- the app with the deployment's defaults,
+the `.npy` stream, the client reading it back -- for every step a request
+may ask for, the gate's 3000 (`evaluation.rollouts.steps`; the service's
+limit is the horizon the gate validated), and compares it, block by block
+as it streams, with the model's forecast of those steps in one call, seed
+0 (`parity.offline_forecast`): the forecast its streamed ones must equal,
+the served one and the gate's first pooled rollout, from the same context
+with seed 0 ("Pooled rollouts"). Until 2026-12-08 it compared the 837
+steps the validation truth covers, so the last 2163 steps a request may
+ask for went unchecked.
 
 - **The serving code is a dependency.** The stage's deps are what it runs
   (all of `serving/`, plus what it imports; checked like the other stages'
   by `tests/training/test_dvc_train_stage.py`), so a pull request that
   changes them leaves the stage stale until `dvc repro serve_parity` (about
-  12 s) re-runs it, which CI's `dvc.lock` check enforces, and the committed
+  20 s) re-runs it, which CI's `dvc.lock` check enforces, and the committed
   verdict must say `passed` (`tests/data/test_dvc_lock.py`). The serving code
   is checked against the canonical model before it merges.
 - **On the CPU**, as the deployed pod forecasts (`JAX_PLATFORMS=cpu` in the
@@ -4431,24 +4453,32 @@ rollouts").
 - **The tolerance** is 1e-4 of the truth's standard deviation, anywhere in
   the forecast (`configs/serving/default.yaml`, `parity_tolerance`): about
   20 times the 5.2e-6 by which Hankel DMD's forecast in the service's
-  100-step blocks rounds differently from one call (each block's matrix
-  product has another row count; every frame is computed from the starting
-  state, so the rounding doesn't compound), so a change to the block
-  arithmetic passes and a change in what is served doesn't. Measured: a
-  serving change that scales every frame by 1.001 fails it at 3.9e-3.
+  100-step blocks rounds differently from one call, over the 3000 steps as
+  over the first 837 (each block's matrix product has another row count;
+  every frame is computed from the starting state, so the rounding doesn't
+  compound), so a change to the block arithmetic passes and a change in
+  what is served doesn't. Measured: a serving change that scales every
+  frame by 1.001 fails it at 3.9e-3.
+- **Memory.** The one-call forecast is held whole (3.5 GB for 3000
+  steps), and Hankel DMD's call peaks at 11.5 GB with its temporaries,
+  which sets the stage's peak, 12.7 GB. The in-process transport
+  (FastAPI's `TestClient`) hands the served response over only once it is
+  complete (3.5 GB more, after that call); against a deployed service,
+  which streams, `check_parity.py` peaks the same.
 - **A neural model matches exactly.** Its rollout is chaotic, so a rounding
   difference at a block boundary would grow over the forecast's hundreds of
   steps, but there is none: its `predict_blocks` hands the next block the
   window as the network sees it (normalized and padded), and on the CPU a
   step's result doesn't depend on the block length. Measured on the U-Net
-  baseline: a largest difference of exactly 0 over the 837 steps. A neural
+  baseline: a largest difference of exactly 0 over the 837 steps the check
+  then covered. A neural
   model that fails the stage serves another forecast for real (one
   restarted from its own output frames at every boundary would, late in a
   long forecast), to fix in its `predict_blocks`, not by loosening the
   tolerance. What a switch to a neural model does need to revisit is the
   time: the U-Net's check took 1 h 20 min on the CPU (two 837-step
-  forecasts, about 2.9 s a step), and a CPU pod would take as long per
-  request. Where such a model is served decides where the stage runs; on a
+  forecasts, about 2.9 s a step), ~4.8 h over 3000 steps, and a CPU pod
+  would take as long per request. Where such a model is served decides where the stage runs; on a
   GPU, which compiles each block length separately and doesn't reproduce
   bits across compiles, exact parity would have to be measured again.
 

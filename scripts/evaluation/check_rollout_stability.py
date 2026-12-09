@@ -3,18 +3,22 @@
 A surrogate is meant to be rolled out for as long as one likes. The final
 scoring judges that on its pooled rollouts, 3000 steps from every
 multi-start start (`evaluation/pooled.py`; its scores give only each
-rollout's stable steps). This looks at one start, the dataset's context:
-it rolls the model out for `--steps` steps (as the forecast protocol
-does), one `--block-steps` block at a time, and prints each block's mean
-kinetic energy and enstrophy against the truth's: the ratio of the block
-mean to the truth's largest mean over `--block-steps` consecutive scored
-steps, the same reference the selection rule uses, so the blocks show
-where a rollout blows up and how. A block over `--max-ratio` is marked; the summary gives
-the first one. A stochastic model is rolled out once per member
-(`--members`, seeds 0, 1, ...); the blocks are printed for a single
-member, a summary per member for several, with the share stable against
-the share of the pooled rollouts the gate needs usable
-(`evaluation.gate.min_scores.usable_rollout_fraction`).
+rollout's stable steps). This looks at one start: the context's end, or
+any multi-start start (`--start`, a frame; `rollouts/val.json` gives each
+pooled rollout's). It rolls the model out for `--steps` steps (by default
+the pooled rollouts' length), one `--block-steps` block at a time, and
+prints each block's mean kinetic energy and enstrophy against the truth's:
+the ratio of the block mean to the truth's largest mean over
+`--block-steps` consecutive scored steps, the same reference the selection
+rule uses for every start, so the blocks show where a rollout blows up and
+how. A block over `--max-ratio` is marked; the summary gives the first one.
+A stochastic model is rolled out once per member (`--members`), by the
+start's scoring seeds (`protocol.start_seeds`: 1000 k + m for member m of
+the k-th start, 0, 1, ... at the context's end), so its first members are
+the start's pooled rollouts (`evaluation.rollouts.members` of them); the
+blocks are printed for a single member, a summary per member for several,
+with the share stable against the share of the pooled rollouts the gate
+needs usable (`evaluation.gate.min_scores.usable_rollout_fraction`).
 
 The model comes from MLflow (--model-id) or a checkpoint directory
 (--checkpoint). The dataset defaults to the validation one; the test
@@ -22,6 +26,8 @@ dataset is refused.
 
 Usage:
     uv run scripts/evaluation/check_rollout_stability.py --checkpoint models/hankel_dmd/model
+    uv run --extra gpu scripts/evaluation/check_rollout_stability.py --model-id m-... \\
+        --start 380 --members 2
     uv run --extra gpu scripts/evaluation/check_rollout_stability.py --model-id m-... \\
         --steps 5000 --block-steps 500
 """
@@ -32,6 +38,7 @@ import argparse
 import logging
 import os
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -44,7 +51,8 @@ from mhd_surrogate.evaluation.protocol import (
     check_readable,
     check_window,
     ensemble_size,
-    split_context,
+    skill_starts,
+    start_seeds,
 )
 from mhd_surrogate.evaluation.rollout import rollout_stability
 from mhd_surrogate.evaluation.stability import QUANTITIES
@@ -74,7 +82,19 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--data-config", type=Path, default=DEFAULT_DATA_CONFIG)
     parser.add_argument("--dataset", default=None, help="Default: the validation dataset")
-    parser.add_argument("--steps", type=int, default=1500, help="Rollout length")
+    parser.add_argument(
+        "--start",
+        type=int,
+        default=None,
+        help="The frame the rollout starts from, one of the multi-start starts "
+        "(default: the context's end, the first)",
+    )
+    parser.add_argument(
+        "--steps",
+        type=int,
+        default=evaluation["rollouts"]["steps"],
+        help="Rollout length (default: the pooled rollouts', %(default)s)",
+    )
     parser.add_argument(
         "--block-steps",
         type=int,
@@ -92,8 +112,8 @@ def parse_args() -> argparse.Namespace:
         "--members",
         type=int,
         default=evaluation["ensemble_size"],
-        help="Members a stochastic model is rolled out for, seeds 0, 1, ...; a deterministic "
-        "model has one (default: the evaluation's ensemble size, %(default)s)",
+        help="Members a stochastic model is rolled out for, by the start's scoring seeds; a "
+        "deterministic model has one (default: the evaluation's ensemble size, %(default)s)",
     )
     parser.add_argument(
         "--jax-cache-dir",
@@ -104,7 +124,22 @@ def parse_args() -> argparse.Namespace:
     add_log_level_arg(parser)
     args = parser.parse_args()
     args.usable_floor = floor
+    args.stride = evaluation["multistart"]["stride"]
+    args.leads = evaluation["multistart"]["leads"]
     return args
+
+
+def rollout_seeds(start: int, starts: Sequence[int], members: int) -> list[int]:
+    """The scoring seeds of `members` members at frame `start`, one of the
+    multi-start `starts` (`protocol.start_seeds`): the pooled rollouts from
+    it are its first members'."""
+    if start not in starts:
+        stride = starts[1] - starts[0] if len(starts) > 1 else 0
+        raise ValueError(
+            f"frame {start} isn't a multi-start start: frames {starts[0]} to {starts[-1]}"
+            + (f", every {stride}" if stride else "")
+        )
+    return start_seeds(len(starts), members)[list(starts).index(start)]
 
 
 def load_forecast_model(args: argparse.Namespace):
@@ -130,16 +165,24 @@ def main() -> None:
     dx, dy = grid_spacing(series.shape[2], series.shape[3])
     context_steps = data_config["context_steps"]
     check_window(model.window, context_steps)
-    context, targets = split_context(series, context_steps)
+    starts = skill_starts(series.shape[0], context_steps, args.stride, args.leads)
+    start = context_steps if args.start is None else args.start
+    seeds = rollout_seeds(start, starts, ensemble_size(model, args.members))
+    context = np.asarray(series[start - model.window : start])
+    # The stability reference: the truth's scored steps, the same for every start.
+    targets = series[context_steps:]
 
-    seeds = range(ensemble_size(model, args.members))
-    context = np.asarray(context)
     rollouts = []
     for seed in seeds:
         log.info(
-            "rolling %s out for %d steps on %s (seed %d)", model.name, args.steps, dataset, seed
+            "rolling %s out for %d steps on %s from frame %d (seed %d)",
+            model.name,
+            args.steps,
+            dataset,
+            start,
+            seed,
         )
-        start = time.perf_counter()
+        began = time.perf_counter()
         rollouts.append(
             rollout_stability(
                 model,
@@ -153,17 +196,21 @@ def main() -> None:
                 seed=seed,
             )
         )
-        log.info("rollout took %.1f s", time.perf_counter() - start)
+        log.info("rollout took %.1f s", time.perf_counter() - began)
     reference = rollouts[0].reference
 
-    print(f"{model.name} on {dataset}: {args.steps}-step rollout from the context")
+    which = "the context's end" if start == context_steps else f"frame {start}"
+    print(
+        f"{model.name} on {dataset}: {args.steps}-step rollout from {which} "
+        f"(start {starts.index(start) + 1} of {len(starts)})"
+    )
     for q in QUANTITIES:
         print(
             f"  true {q}: largest {args.block_steps}-step mean over the scored "
             f"{targets.shape[0]} steps {reference[q]:.4g}"
         )
     if len(rollouts) > 1:
-        print(f"{'member':>6} {'stable steps':>12} {'peak energy':>12} {'peak enstrophy':>15}")
+        print(f"{'seed':>6} {'stable steps':>12} {'peak energy':>12} {'peak enstrophy':>15}")
         for seed, rollout in zip(seeds, rollouts):
             scores = rollout.scores()
             print(
