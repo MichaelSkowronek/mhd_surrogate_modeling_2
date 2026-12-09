@@ -17,8 +17,8 @@ reference as every other finalist's (recorded with them since 2026-12-08,
 when the reference became the truth's largest 100-step mean; a run scored
 before has none and is refused: re-score its checkpoint), and before the
 variants the base rule must reproduce what the scoring logged (every
-finalist's pooled usable fraction and skill horizon), or the inputs aren't
-the decision's.
+finalist's pooled usable fraction and mean CRPS), or the inputs aren't the
+decision's.
 
 Usage:
     uv run scripts/evaluation/check_sensitivity.py \\
@@ -75,7 +75,7 @@ def artifact(run_id: str, path: str, tracking_uri: str) -> dict:
     return json.loads(Path(local).read_text())
 
 
-HORIZON = "multistart_crps_skill_horizon"
+CRPS = "multistart_crps_mean"
 # The logged params of the limits a variant re-judges rollouts against:
 # every run must have scored its rollouts under the config's own.
 LIMITS = ("evaluation.stability.max_ratio", "evaluation.drift_band.max_offset")
@@ -109,7 +109,7 @@ def load_finalist(
             "counted from its first scored frame, before the reference became its largest "
             "100-step mean (2026-12-08): re-score the checkpoint"
         )
-    logged = {key: run.data.metrics[f"val.{key}"] for key in (FRACTION, HORIZON)}
+    logged = {key: run.data.metrics[f"val.{key}"] for key in (FRACTION, CRPS)}
     finalist = Finalist(
         name=name,
         curves=np.asarray(multistart["crps"], dtype=np.float64),
@@ -122,11 +122,11 @@ def load_finalist(
 
 def check_reproduced(report: SensitivityReport, logged: dict[str, dict[str, float]]) -> None:
     """Raise unless the base rule reproduces every finalist's logged
-    pooled usable fraction and skill horizon."""
+    pooled usable fraction and mean CRPS."""
     base = report.base.judgements
     mismatches = []
     for name, scores in logged.items():
-        judged = {FRACTION: base[name].usable_fraction, HORIZON: base[name].horizon}
+        judged = {FRACTION: base[name].usable_fraction, CRPS: base[name].crps}
         for key, value in scores.items():
             if not math.isclose(judged[key], value, rel_tol=1e-9, abs_tol=1e-12):
                 mismatches.append(f"{name}: {key} {judged[key]:g}, logged {value:g}")
@@ -137,12 +137,12 @@ def check_reproduced(report: SensitivityReport, logged: dict[str, dict[str, floa
 def print_report(report: SensitivityReport) -> None:
     for label, decision in report.decisions:
         print(f"\n{label}: winner {decision.winner or 'none (no finalist passes the gate)'}")
-        print(f"  {'finalist':<20} {'fraction':>8} {'stable':>7} {'horizon':>7}  gate")
+        print(f"  {'finalist':<20} {'fraction':>8} {'stable':>7} {'CRPS':>7}  gate")
         for name in decision.order:
             j = decision.judgements[name]
             gate = "passes" if j.passes else "fails: " + "; ".join(j.failures)
             stable = f"{j.stable_steps:g}" if j.stable_steps_known else f">={j.stable_steps:g}"
-            print(f"  {name:<20} {j.usable_fraction:>8.3f} {stable:>7} {j.horizon:>7d}  {gate}")
+            print(f"  {name:<20} {j.usable_fraction:>8.3f} {stable:>7} {j.crps:>7.4f}  {gate}")
     flips = report.flips()
     print()
     if flips:
@@ -163,7 +163,6 @@ def main() -> None:
         cfg = compose("config", overrides=args.override)
     evaluation = cfg.evaluation
     base = RuleSettings(
-        evaluation.skill_threshold,
         evaluation.usable_threshold,
         evaluation.stability.max_ratio,
         evaluation.drift_band.max_offset,
@@ -190,18 +189,17 @@ def main() -> None:
         neighbours,
         check,
         dict(evaluation.gate.max_scores),
-        evaluation.tie_break_lead,
     )
     check_reproduced(report, logged)
     print(
-        f"base rule: skill threshold {base.skill_threshold:g}, usable threshold "
-        f"{base.usable_threshold:g}, stability limit {base.max_ratio:g}, band offset "
-        f"{base.max_offset:g}; neighbours one at a time: {neighbours}"
+        f"base rule: usable threshold {base.usable_threshold:g}, stability limit "
+        f"{base.max_ratio:g}, band offset {base.max_offset:g}; neighbours one at a time: "
+        f"{neighbours}"
     )
     print(
         "fraction and stable: the pooled rollouts' usable fraction and median stable steps "
         "('>=': only bounded under another stability limit, which orders failing finalists "
-        "only)"
+        "only); CRPS: the multi-start skill's mean, lower first"
     )
     print_report(report)
 

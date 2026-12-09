@@ -196,7 +196,9 @@ stages:
     # the usable fraction's threshold) for a model trained iteratively. Performance knobs (chunk sizes) are left out
     # so tuning them doesn't retrain, and so are monitor_members,
     # member_batch and monitor_batch while the canonical model is
-    # deterministic (they can't change its fit).
+    # deterministic (they can't change its fit). The skill threshold and
+    # report_leads only change what a validation logs (the reported
+    # horizon, the per-lead scalars), not what it ranks by.
     params:
       - configs/model/hankel_dmd.yaml:
           - rank
@@ -211,8 +213,6 @@ stages:
       - configs/normalization/per_channel.yaml:
           - std_mode
       - configs/evaluation/default.yaml:
-          - skill_threshold
-          - tie_break_lead
           - multistart.stride
           - multistart.leads
           - stability

@@ -19,7 +19,6 @@ import numpy as np
 
 from mhd_surrogate.evaluation.metrics import (
     DeviceCrpsAccumulator,
-    capped_skill,
     member_median,
     selection_score,
     skill_horizon,
@@ -46,8 +45,7 @@ from mhd_surrogate.evaluation.usable import (
 _COUNTED = ("stable_steps", "in_band", "usable")
 # What RunSelection needs of a validation to judge it with its window.
 _WINDOW_KEYS = (
-    "multistart_crps_skill_horizon",
-    "selection_tie_break",
+    "multistart_crps_mean",
     "rollout_steps",
     "rollouts",
     "usable_rollouts",
@@ -60,7 +58,7 @@ def selection_scores(
     context_steps: int,
     scale: np.ndarray,
     skill_threshold: float,
-    tie_break_lead: int,
+    report_leads: Sequence[int],
     dx: float,
     dy: float,
     stride: int,
@@ -87,13 +85,13 @@ def selection_scores(
     `stride` frames from the context's end, as many as fit `leads` lead
     times (`protocol.skill_starts`), each forecast for those leads and
     scored against the truth at the same frames (`start_ensembles`). Its
-    CRPS averaged per lead over the starts gives
-    `multistart_crps_skill_horizon` (capped at `leads`) and the tie-break
-    (`metrics.capped_skill`): `multistart_crps_lead_<tie_break_lead>` below
-    the cap, `multistart_crps_mean` at it (`selection_tie_break`, whichever
-    applies). The first start is the context's
-    end: its own skill is reported under the old names
-    (`crps_skill_horizon`, `crps_lead_<tie_break_lead>`).
+    CRPS averaged over the starts and the leads, `multistart_crps_mean`, is
+    what the rule ranks by; averaged per lead over the starts it gives the
+    reported `multistart_crps_skill_horizon` (at most `skill_threshold`,
+    capped at `leads`) and `multistart_crps_lead_<n>` at the
+    `report_leads` among the leads. The first start is the context's end:
+    its own skill is reported under the old names (`crps_skill_horizon`,
+    `crps_lead_<n>`).
 
     The stability comes from rollouts of `check.steps` steps
     (`monitor_rollouts`), one from each of `rollout_starts` frames after
@@ -116,8 +114,6 @@ def selection_scores(
     where the model can (several starts' at once by a model with
     `predict_device_batch`)."""
     starts = skill_starts(series.shape[0], context_steps, stride, leads)
-    if not 1 <= tie_break_lead <= leads:
-        raise ValueError(f"tie_break_lead {tie_break_lead} is not one of the {leads} skill leads")
     size = ensemble_size(model, members)
     seeds = start_seeds(len(starts), size, monitor=True)
     curves = [
@@ -127,7 +123,7 @@ def selection_scores(
         )
     ]
     averaged = np.mean(curves, axis=0)
-    skill, tie_break = capped_skill(averaged, skill_threshold, tie_break_lead)
+    crps = float(averaged.mean())
     rollouts = monitor_rollouts(
         model,
         series,
@@ -151,12 +147,13 @@ def selection_scores(
         for key in rollouts[0]
         if key not in _COUNTED
     }
+    shown = [lead for lead in report_leads if 1 <= lead <= leads]
     return {
-        "multistart_crps_skill_horizon": float(skill),
-        f"multistart_crps_lead_{tie_break_lead}": float(averaged[tie_break_lead - 1]),
-        "multistart_crps_mean": float(averaged.mean()),
+        "multistart_crps_mean": crps,
+        "multistart_crps_skill_horizon": float(skill_horizon(averaged, skill_threshold)),
+        **{f"multistart_crps_lead_{lead}": float(averaged[lead - 1]) for lead in shown},
         "crps_skill_horizon": float(skill_horizon(curves[0], skill_threshold)),
-        f"crps_lead_{tie_break_lead}": float(curves[0][tie_break_lead - 1]),
+        **{f"crps_lead_{lead}": float(curves[0][lead - 1]) for lead in shown},
         **logged,
         "rollout_stable_steps": float(stable),
         "rollout_peak_ratio": float(peak),
@@ -171,10 +168,8 @@ def selection_scores(
         "rollouts": float(len(rollouts)),
         "in_band_rollouts": float(sum(r["in_band"] for r in rollouts)),
         "usable_rollouts": float(usable),
-        "selection_tie_break": float(tie_break),
         "selection_score": selection_score(
-            skill,
-            tie_break,
+            crps,
             stable,
             check.steps,
             peak,
@@ -303,10 +298,10 @@ class RunSelection:
     rollouts too.
 
     Each validation's scores need `selection_score` and, to be judged with
-    a window (`neighbors` above 0), `multistart_crps_skill_horizon`,
-    `selection_tie_break`, `rollout_steps`, `rollouts`, `usable_rollouts`
-    and every rollout's `rollout_<k>_stable_steps` and
-    `rollout_<k>_peak_ratio` (`selection_scores` gives them all). With
+    a window (`neighbors` above 0), `multistart_crps_mean`, `rollout_steps`,
+    `rollouts`, `usable_rollouts` and every rollout's
+    `rollout_<k>_stable_steps` and `rollout_<k>_peak_ratio`
+    (`selection_scores` gives them all). With
     `neighbors` 0 a validation is judged alone: its `selection_score`.
 
     Validations with the same window (the first and the last `neighbors +
@@ -379,8 +374,7 @@ class RunSelection:
                 stable.append(other[f"rollout_{k}_stable_steps"])
                 peaks.append(other[f"rollout_{k}_peak_ratio"])
         return selection_score(
-            scores["multistart_crps_skill_horizon"],
-            scores["selection_tie_break"],
+            scores["multistart_crps_mean"],
             member_median(stable),
             int(scores["rollout_steps"]),
             member_median(peaks),

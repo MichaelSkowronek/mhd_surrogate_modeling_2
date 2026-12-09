@@ -126,6 +126,7 @@ def test_a_perfect_forecast_has_zero_error_and_full_skill():
     assert result.scores["multistart_crps_skill_horizon_p05"] == 10
     assert result.scores["multistart_crps_skill_horizon_p95"] == 10
     assert result.scores["multistart_crps_mean"] == pytest.approx(0.0, abs=1e-7)
+    assert result.scores["multistart_crps_mean_p95"] == pytest.approx(0.0, abs=1e-7)
 
 
 def test_scores_include_reported_leads_and_skip_leads_past_the_forecast():
@@ -222,7 +223,7 @@ def usable_check(series, **kwargs):
     return UsableCheck(climatology, **{**defaults, **kwargs})
 
 
-def select(model, series, tie_break_lead=10, check=None, **kwargs):
+def select(model, series, report_leads=(1, 10), check=None, **kwargs):
     defaults = dict(dx=DX, dy=DY, stride=5, leads=10)
     return selection_scores(
         model,
@@ -230,21 +231,23 @@ def select(model, series, tie_break_lead=10, check=None, **kwargs):
         10,
         np.array([1.0, 1.0]),
         0.5,
-        tie_break_lead,
+        report_leads,
         check=check or usable_check(series),
         **{**defaults, **kwargs},
     )
 
 
-def test_selection_scores_match_the_skill_horizon_and_the_tie_break_lead():
+def test_selection_scores_rank_by_the_mean_crps_and_report_the_horizon():
     series = make_series()
     # Off by 0.1 * lead everywhere, so the CRPS (the absolute error) is
-    # 0.1 * lead, from every start: within the 0.5 threshold up to lead 5.
+    # 0.1 * lead, from every start: 0.55 over the 10 leads, within the 0.5
+    # threshold up to lead 5.
     model = Offset(series, lambda lead, start: 0.1 * lead)
 
     scores = select(model, series)
 
     assert scores["multistart_crps_skill_horizon"] == scores["crps_skill_horizon"] == 5
+    assert scores["multistart_crps_lead_1"] == pytest.approx(0.1)
     assert scores["multistart_crps_lead_10"] == pytest.approx(1.0)
     assert scores["multistart_crps_mean"] == pytest.approx(0.55)
     assert scores["crps_lead_10"] == pytest.approx(1.0)
@@ -253,13 +256,14 @@ def test_selection_scores_match_the_skill_horizon_and_the_tie_break_lead():
     assert scores["rollout_stable_steps"] == 10
     peak = max(scores["rollout_energy_peak_ratio"], scores["rollout_enstrophy_peak_ratio"])
     assert scores["rollout_peak_ratio"] == peak
-    assert scores["selection_score"] == pytest.approx(selection_score(5, 1.0, 10, 20, peak))
+    assert scores["selection_score"] == pytest.approx(selection_score(0.55, 10, 20, peak))
 
 
 def test_selection_scores_rank_by_the_skill_averaged_over_the_starts():
     series = make_series()
     # From the context's end (frame 10) 0.1 * lead off, from frames 15 and
-    # 20 0.2 and 0.3 * lead: averaged, 0.2 * lead, within 0.5 up to lead 2.
+    # 20 0.2 and 0.3 * lead: averaged, 0.2 * lead, within 0.5 up to lead 2,
+    # 1.1 over the 10 leads.
     model = Offset(series, lambda lead, start: 0.1 * lead * (start - 5) / 5)
 
     scores = select(model, series)
@@ -267,15 +271,17 @@ def test_selection_scores_rank_by_the_skill_averaged_over_the_starts():
     assert scores["crps_skill_horizon"] == 5
     assert scores["multistart_crps_skill_horizon"] == 2
     assert scores["multistart_crps_lead_10"] == pytest.approx(2.0)
+    assert scores["multistart_crps_mean"] == pytest.approx(1.1)
     expected = selection_score(
-        2, 2.0, scores["rollout_stable_steps"], 20, scores["rollout_peak_ratio"]
+        1.1, scores["rollout_stable_steps"], 20, scores["rollout_peak_ratio"]
     )
     assert scores["selection_score"] == pytest.approx(expected)
 
 
-def test_at_the_cap_selection_scores_break_ties_by_the_mean_crps():
+def test_a_usable_candidate_ranks_by_its_mean_crps_with_or_without_a_capped_horizon():
     series = make_series()
-    # 0.01 * lead off: within 0.5 over all 10 leads of every start.
+    # 0.01 * lead off: within 0.5 over all 10 leads of every start, 0.055 on
+    # average.
     model = Offset(series, lambda lead, start: 0.01 * lead)
 
     scores = select(model, series)
@@ -283,17 +289,23 @@ def test_at_the_cap_selection_scores_break_ties_by_the_mean_crps():
     assert scores["multistart_crps_skill_horizon"] == 10
     assert scores["rollout_stable_steps"] == 20
     # Its one rollout is usable (0.055 off on average: within the band).
-    assert scores["usable_rollouts"] == 1 and scores["selection_tie_break"] == pytest.approx(0.055)
+    assert scores["usable_rollouts"] == 1
+    assert scores["multistart_crps_mean"] == pytest.approx(0.055)
     assert scores["selection_score"] == pytest.approx(
-        selection_score(10, 0.055, 20, 20, 1.0, usable_fraction=1.0)
+        selection_score(0.055, 20, 20, 1.0, usable_fraction=1.0)
     )
+    worse = select(Offset(series, lambda lead, start: 0.02 * lead), series)
+    assert worse["multistart_crps_skill_horizon"] == 10
+    assert worse["selection_score"] < scores["selection_score"]
 
 
-def test_selection_scores_need_the_tie_break_lead_among_the_skill_leads():
+def test_selection_scores_report_only_the_leads_they_forecast():
     series = make_series()
 
-    with pytest.raises(ValueError, match="tie_break_lead 10 is not one of the 9"):
-        select(Oracle(series), series, leads=9)
+    scores = select(Oracle(series), series, report_leads=(1, 10, 40), leads=9)
+
+    assert "multistart_crps_lead_1" in scores and "crps_lead_1" in scores
+    assert not any(key.endswith(("_lead_10", "_lead_40")) for key in scores)
     with pytest.raises(ValueError, match="no start for 25 leads"):
         select(Oracle(series), series, leads=25)
 
@@ -506,6 +518,7 @@ def test_selection_scores_score_a_stochastic_model_as_an_ensemble_of_its_members
     assert scores["crps_skill_horizon"] == skill_horizon(curves[0], 0.5)
     averaged = np.mean(curves, axis=0)
     assert scores["multistart_crps_lead_10"] == pytest.approx(averaged[9])
+    assert scores["multistart_crps_mean"] == pytest.approx(averaged.mean())
     assert scores["multistart_crps_skill_horizon"] == skill_horizon(averaged, 0.5)
 
 
@@ -540,8 +553,7 @@ def test_selection_scores_take_the_median_of_the_rollouts_stability():
     assert two["rollout_peak_ratio"] == pytest.approx(peak, rel=0.1)
     assert two["selection_score"] == pytest.approx(
         selection_score(
-            two["multistart_crps_skill_horizon"],
-            two["multistart_crps_lead_10"],
+            two["multistart_crps_mean"],
             12.5,
             20,
             two["rollout_peak_ratio"],
@@ -640,6 +652,11 @@ def test_the_final_scoring_averages_the_skill_over_the_starts():
     low, high = BlockBootstrap().interval(result.multistart.crps, 0.5)
     assert result.scores["multistart_crps_skill_horizon_p05"] == low >= 1
     assert result.scores["multistart_crps_skill_horizon_p95"] == high <= 5
+    # A run of 8 consecutive starts holds all 3: every resample averages
+    # them all.
+    low, high = BlockBootstrap().mean_interval(result.multistart.crps)
+    assert result.scores["multistart_crps_mean_p05"] == low == pytest.approx(1.1)
+    assert result.scores["multistart_crps_mean_p95"] == high == pytest.approx(1.1)
 
 
 def test_the_final_scoring_takes_its_bootstrap_and_scores_an_ensemble_from_every_start():
@@ -654,6 +671,7 @@ def test_the_final_scoring_takes_its_bootstrap_and_scores_an_ensemble_from_every
     assert (
         result.scores["multistart_crps_skill_horizon_p05"] == bootstrap.interval(skill.crps, 0.5)[0]
     )
+    assert result.scores["multistart_crps_mean_p95"] == bootstrap.mean_interval(skill.crps)[1]
     assert result.scores["multistart_spread_skill_lead_5"] == pytest.approx(skill.spread_skill[4])
     # Members scatter around the truth, so the ensemble mean is closer to it
     # than calibrated: its RMSE ~0.3 / 2, against a spread of ~0.3.

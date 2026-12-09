@@ -14,8 +14,8 @@ around it.
   plus its best validation so far as early stopping ranks it
   (`FitHooks.report`): `best_selection_score`, which is the metric, and
   `best_usable_fraction`. That is the selection rule (usable fraction,
-  then stable steps, then skill horizon, ties broken by the CRPS at lead 10)
-  as one number, judging each validation with its nearest neighbors
+  then stable steps, then the multi-start skill's mean CRPS) as one
+  number, judging each validation with its nearest neighbors
   (`evaluation.selection.RunSelection`), so the search optimizes what
   models are chosen by. The run's best, not the latest validation's score,
   because a trial keeps its best epoch and its stable steps flip between

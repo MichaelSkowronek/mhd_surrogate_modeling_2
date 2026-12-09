@@ -7,7 +7,7 @@ N_STEPS = 10
 
 
 def validation(
-    usable: int, rollouts: int = 2, skill: float = 1.0, crps: float = 0.5, stable: int | None = None
+    usable: int, rollouts: int = 2, crps: float = 0.5, stable: int | None = None
 ) -> dict[str, float]:
     """A validation as `selection_scores` gives it: its first `usable`
     rollouts usable, the next ones up to `stable` (default `usable`) stable
@@ -16,7 +16,6 @@ def validation(
     steps = [float(N_STEPS if k < stable else N_STEPS // 2) for k in range(rollouts)]
     peaks = [1.0 if k < stable else 5.0 for k in range(rollouts)]
     own = selection_score(
-        skill,
         crps,
         member_median(steps),
         N_STEPS,
@@ -26,8 +25,7 @@ def validation(
     )
     return {
         "selection_score": own,
-        "multistart_crps_skill_horizon": skill,
-        "selection_tie_break": crps,
+        "multistart_crps_mean": crps,
         "rollout_stable_steps": member_median(steps),
         "rollout_steps": float(N_STEPS),
         "rollouts": float(rollouts),
@@ -37,10 +35,11 @@ def validation(
     }
 
 
-def run(pattern: str, neighbors: int = 1, skills=None, threshold: float = 0.8) -> RunSelection:
-    """A run of one rollout per validation, usable where `pattern` has an S."""
-    skills = skills or [1.0] * len(pattern)
-    history = [validation(int(c == "S"), 1, k) for c, k in zip(pattern, skills)]
+def run(pattern: str, neighbors: int = 1, crps=None, threshold: float = 0.8) -> RunSelection:
+    """A run of one rollout per validation, usable where `pattern` has an S,
+    each with its `crps` (0.5 by default)."""
+    crps = crps or [0.5] * len(pattern)
+    history = [validation(int(c == "S"), 1, k) for c, k in zip(pattern, crps)]
     return RunSelection(neighbors, history, threshold)
 
 
@@ -84,26 +83,26 @@ def test_a_windows_fraction_pools_its_validations_rollouts():
 
 
 def test_the_score_pools_the_windows_rollouts_but_keeps_the_validations_skill():
-    history = [validation(1, 1, 4.0, 0.3), validation(1, 1, 2.0), validation(0, 1)]
+    history = [validation(1, 1, 0.2), validation(1, 1, 0.4), validation(0, 1)]
     selection = RunSelection(1, history, threshold=0.6)
 
     # One window for all three: stable steps 10, 10, 5 (median 10), 2 of 3
     # usable, so each is judged stable, by its own skill.
-    for index, (skill, crps) in enumerate([(4.0, 0.3), (2.0, 0.5)]):
+    for index, crps in enumerate([0.2, 0.4]):
         assert selection.score(index) == pytest.approx(
-            selection_score(skill, crps, N_STEPS, N_STEPS, 1.0, 2 / 3, 0.6, n_forecasts=3)
+            selection_score(crps, N_STEPS, N_STEPS, 1.0, 2 / 3, 0.6, n_forecasts=3)
         )
     # The third's own rollout blew up: it doesn't count as reaching the
     # threshold, but the window's median still judges it stable.
     assert selection.score(2) == pytest.approx(
-        selection_score(1.0, 0.5, N_STEPS, N_STEPS, 1.0, 2 / 3, 0.6, 3, own_fraction=0.0)
+        selection_score(0.5, N_STEPS, N_STEPS, 1.0, 2 / 3, 0.6, 3, own_fraction=0.0)
     )
     assert selection.score(2) > history[2]["selection_score"]
 
 
 def test_an_epoch_whose_own_rollouts_both_failed_does_not_win_on_its_neighbors():
-    skills = (1.0, 3.0, 9.0, 2.0, 1.0)
-    history = [validation(k, skill=s) for k, s in zip((2, 2, 0, 2, 2), skills)]
+    crps = (0.5, 0.3, 0.1, 0.4, 0.5)
+    history = [validation(k, crps=c) for k, c in zip((2, 2, 0, 2, 2), crps)]
     selection = RunSelection(2, history)
 
     # One window of 8 of 10 usable rollouts, at the threshold: skill decides
@@ -115,8 +114,8 @@ def test_an_epoch_whose_own_rollouts_both_failed_does_not_win_on_its_neighbors()
 
 
 def test_an_epoch_whose_own_rollouts_fall_short_does_not_win_on_its_neighbors():
-    skills = (1.0, 3.0, 9.0, 2.0, 1.0)
-    history = [validation(k, 8, skill=s) for k, s in zip((8, 8, 6, 8, 8), skills)]
+    crps = (0.5, 0.3, 0.1, 0.4, 0.5)
+    history = [validation(k, 8, crps=c) for k, c in zip((8, 8, 6, 8, 8), crps)]
     selection = RunSelection(2, history)
 
     # One window of 38 of 40 usable rollouts, well above the threshold; the
@@ -124,13 +123,13 @@ def test_an_epoch_whose_own_rollouts_fall_short_does_not_win_on_its_neighbors():
     assert all(selection.usable_fraction(i) == pytest.approx(38 / 40) for i in range(5))
     assert selection.best() == 1
     # With 7 of its own 8 usable it reaches the threshold, and wins.
-    history[2] = validation(7, 8, skill=9.0)
+    history[2] = validation(7, 8, crps=0.1)
     assert RunSelection(2, history).best() == 2
 
 
 def test_an_epoch_whose_own_rollouts_failed_is_kept_if_no_other_reaches_the_threshold():
-    usable, skills = (0, 2, 2, 0, 2, 2, 0), (9.0, 9.0, 9.0, 1.0, 9.0, 9.0, 9.0)
-    selection = RunSelection(2, [validation(k, skill=s) for k, s in zip(usable, skills)])
+    usable, crps = (0, 2, 2, 0, 2, 2, 0), (0.1, 0.1, 0.1, 0.5, 0.1, 0.1, 0.1)
+    selection = RunSelection(2, [validation(k, crps=c) for k, c in zip(usable, crps)])
 
     # Only epoch 3's window (1-5) reaches 8 of 10; the others hold 6.
     assert [selection.usable_fraction(i) for i in range(7)] == pytest.approx(
@@ -151,15 +150,16 @@ def test_below_the_threshold_the_windows_pooled_stability_comes_next():
 
 
 def test_a_usable_stretch_beats_a_lone_usable_validation_with_more_skill():
-    selection = run(".S.SSS", neighbors=1, skills=[1, 9, 1, 2, 2, 3])
+    crps = [0.5, 0.1, 0.5, 0.4, 0.4, 0.3]
+    selection = run(".S.SSS", neighbors=1, crps=crps)
 
     assert selection.best() == 5
-    assert run(".S.SSS", neighbors=0, skills=[1, 9, 1, 2, 2, 3]).best() == 1
+    assert run(".S.SSS", neighbors=0, crps=crps).best() == 1
 
 
 def test_windows_at_the_threshold_rank_by_skill_whatever_their_fraction():
-    usable, skills = (2, 2, 2, 1, 2), (1.0, 1.0, 9.0, 1.0, 1.0)
-    selection = RunSelection(1, [validation(k, skill=s) for k, s in zip(usable, skills)])
+    usable, crps = (2, 2, 2, 1, 2), (0.5, 0.5, 0.1, 0.5, 0.5)
+    selection = RunSelection(1, [validation(k, crps=c) for k, c in zip(usable, crps)])
 
     # Validation 2's window holds 5 of 6 usable, validation 0's all 6: both
     # reach 0.8, so 2's skill decides.
@@ -172,16 +172,16 @@ def test_windows_at_the_threshold_rank_by_skill_whatever_their_fraction():
 
 
 def test_a_pooled_fraction_is_weighted_for_every_rollout_of_a_full_window():
-    selection = RunSelection(1, [validation(2, skill=4.0), validation(1), validation(2)])
+    selection = RunSelection(1, [validation(2, crps=0.2), validation(1), validation(2)])
 
     # Stable steps 10, 10, 10, 5, 10, 10: the median stable.
     assert selection.score(0) == pytest.approx(
-        selection_score(4.0, 0.5, N_STEPS, N_STEPS, 1.0, 5 / 6, 0.8, n_forecasts=6)
+        selection_score(0.2, N_STEPS, N_STEPS, 1.0, 5 / 6, 0.8, n_forecasts=6)
     )
 
 
 def test_judged_alone_a_validation_keeps_its_own_score():
-    history = [validation(1), validation(2, skill=3.0)]
+    history = [validation(1), validation(2, crps=0.3)]
     selection = RunSelection(0, history)
 
     assert [selection.score(i) for i in range(2)] == [h["selection_score"] for h in history]

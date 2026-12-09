@@ -96,7 +96,6 @@ def config(workspace, *overrides):
                 "mlflow.experiment_name=test",
                 "evaluation.train_datasets=[a]",
                 "evaluation.report_leads=[1,2]",
-                "evaluation.tie_break_lead=2",
                 "evaluation.multistart.leads=20",
                 "jax.compilation_cache_dir=null",
                 f"evaluation.drift_band.climatology={workspace / 'climatology.json'}",
