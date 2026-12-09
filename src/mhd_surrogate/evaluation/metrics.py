@@ -5,9 +5,9 @@ chaotic, so pointwise error saturates after some lead time for any model;
 these metrics are the short-horizon half of the evaluation, and
 `diagnostics` is the long-horizon half (does the forecast stay on the
 attractor). The CRPS (`CrpsAccumulator`) scores a forecast as an ensemble,
-a deterministic one as a single member; the skill horizon and the selection
-rule's tie-break are measured on it, averaged over many starts
-(`capped_skill`).
+a deterministic one as a single member; the selection rule ranks by it,
+averaged over many starts and their leads (`selection_score`), and the
+skill horizon reported is measured on it (`skill_horizon`).
 
 The scoring computes them on the device as a forecast streams
 (`DeviceCrpsAccumulator`, `DeviceRmse`), from per-channel float32 means over
@@ -295,26 +295,8 @@ def skill_horizon(curve: np.ndarray, threshold: float) -> int:
     return int(above[0]) if above.size else len(curve)
 
 
-def capped_skill(curve: np.ndarray, threshold: float, tie_break_lead: int) -> tuple[int, float]:
-    """The selection rule's skill from a CRPS curve averaged over the
-    multi-start skill's starts (CLAUDE.md, "Data analysis"): its skill
-    horizon, capped at the curve's length (the leads every start
-    forecasts), and the CRPS that breaks ties between equal horizons, lower
-    first -- at lead `tie_break_lead` below the cap, and at the cap, where
-    the curve never exceeds the threshold, its mean over all the leads: a
-    model at the cap is ahead of one below it whatever lead 10 says, and
-    among capped ones the mean credits every lead that got it there."""
-    curve = np.asarray(curve, dtype=np.float64)
-    if not 1 <= tie_break_lead <= len(curve):
-        raise ValueError(f"tie_break_lead {tie_break_lead} is not one of the curve's {len(curve)}")
-    horizon = skill_horizon(curve, threshold)
-    tie_break = curve.mean() if horizon == len(curve) else curve[tie_break_lead - 1]
-    return horizon, float(tie_break)
-
-
 def selection_score(
-    skill: float,
-    crps_at_tie_break_lead: float,
+    crps: float,
     stable_steps: float,
     n_steps: int,
     peak_ratio: float,
@@ -330,32 +312,27 @@ def selection_score(
     judged with others' rollouts too counts as reaching it only if its own
     rollouts' usable fraction, `own_fraction`, does as well -- then by those
     rollouts' stable steps (how long they stay bounded, `evaluation.usable`)
-    and, for a stable candidate, by skill horizon and, as a tie-break, a
-    CRPS (`capped_skill`'s, of the multi-start skill), for an unstable one
-    by its peak ratio, lower first. A higher score is a better candidate
-    under the rule; early stopping and the hyperparameter search maximize
-    it.
+    and, for a stable candidate, by its skill, the `crps` of its multi-start
+    skill averaged over the starts and the leads, lower first (`crps_term`),
+    for an unstable one by its peak ratio, lower first. A higher score is a
+    better candidate under the rule; early stopping and the hyperparameter
+    search maximize it.
 
     `stable_steps` and `peak_ratio` are the median over the rollouts the
     candidate is judged with (`selection.RunSelection`: those of the
     validations nearest it in its training run), `usable_fraction` their
-    share usable, of at most `n_forecasts`; `skill` and the CRPS the
-    candidate's own, and `own_fraction` the share of its own rollouts
-    usable, None if it is judged by its own rollouts alone
-    (`usable_fraction_bonus`). The default fraction 0 scores a candidate by
-    its stability and skill alone.
+    share usable, of at most `n_forecasts`; `crps` the candidate's own, and
+    `own_fraction` the share of its own rollouts usable, None if it is
+    judged by its own rollouts alone (`usable_fraction_bonus`). The default
+    fraction 0 scores a candidate by its stability and skill alone. A NaN
+    `crps` (a forecast that produced NaN within the skill's leads) scores
+    -inf, the worst of all.
 
-    The CRPS term c / (1 + c) lies in [0, 1) and grows with c, so it orders
-    equal skill horizons without ever outweighing one step of skill (an
-    infinite CRPS scores 1, at worst tying the next skill down). Skill minus
-    that term lies in (-1, n_steps] for a skill of at most the `n_steps`
-    steps the stable steps count (the multi-start skill is capped at its
-    leads, fewer than the rollouts'), so weighting the stable steps by
-    n_steps + 1 makes one more stable step outweigh any skill and CRPS
-    (again tying at worst for an infinite CRPS); these terms span less than
-    (n_steps + 1)^2, which the fraction's tier outweighs
-    (`usable_fraction_bonus`). Scores are therefore comparable only between
-    rollouts of the same length.
+    The skill's term lies in [0, n_steps] (`crps_term`), so weighting the
+    stable steps by n_steps + 1 makes one more stable step outweigh any
+    skill; these terms span less than (n_steps + 1)^2, which the fraction's
+    tier outweighs (`usable_fraction_bonus`). Scores are therefore
+    comparable only between rollouts of the same length.
 
     `peak_ratio` is how far the rollouts strayed: their largest block mean
     of energy or enstrophy over the truth's (the larger of the two; NaN for
@@ -364,30 +341,36 @@ def selection_score(
     or 100 while their peaks range over decades (3x to 60,000x in the U-Net
     runs), and a forecast that strays 3x is far closer to a usable one than
     one that blows up 1000x, whatever its short-range skill. Its term
-    (`peak_ratio_term`) lies in [0, n_steps], so one more stable step still
-    outweighs it, and an unstable candidate never outscores a stable one
-    with the same fraction (tying at worst). A stable candidate's peak
-    ratio isn't used: below the truth's range it means damping, which the
-    stability check deliberately doesn't reward.
+    (`peak_ratio_term`) lies in [0, n_steps] too, so one more stable step
+    still outweighs it, and an unstable candidate never outscores a stable
+    one with the same fraction. A stable candidate's peak ratio isn't used:
+    below the truth's range it means damping, which the stability check
+    deliberately doesn't reward.
 
     Scores are comparable only for the same `n_forecasts` and `threshold`
     too, and only under the same rule: the score follows the rule as it
     changes (the stable fraction, the peak ratio, the CRPS, the multi-start
-    skill, the usable fraction and its guard on a candidate's own rollouts
-    each changed it), so runs scored before a change don't compare with
-    runs after."""
+    skill, the usable fraction and its guard on a candidate's own rollouts,
+    the mean CRPS in place of the skill horizon each changed it), so runs
+    scored before a change don't compare with runs after."""
     tier = usable_fraction_bonus(usable_fraction, threshold, n_steps, n_forecasts, own_fraction)
-    c = crps_at_tie_break_lead
-    if math.isnan(c):
+    if math.isnan(crps):
         return float("-inf")
     if stable_steps < n_steps:
         return tier + float(stable_steps) * (n_steps + 1) + peak_ratio_term(peak_ratio, n_steps)
-    return (
-        tier
-        + float(stable_steps) * (n_steps + 1)
-        + float(skill)
-        - (1.0 if math.isinf(c) else c / (1.0 + c))
-    )
+    return tier + float(stable_steps) * (n_steps + 1) + crps_term(crps, n_steps)
+
+
+def crps_term(crps: float, n_steps: int) -> float:
+    """What `selection_score` adds for a stable candidate's skill, its CRPS
+    averaged over the multi-start skill's starts and leads: n_steps / (1 +
+    crps), in [0, n_steps] and decreasing as the CRPS grows (a CRPS rounded
+    a hair below 0 counts as 0); 0 for an infinite one. Only its order
+    matters, not its shape; spread over n_steps, it keeps CRPS differences
+    of ~1e-8 apart in a score as large as the fraction's tier makes it."""
+    if math.isinf(crps):
+        return 0.0
+    return n_steps / (1.0 + max(crps, 0.0))
 
 
 def peak_ratio_term(peak_ratio: float, n_steps: int) -> float:
@@ -414,8 +397,8 @@ def usable_fraction_bonus(
     `n_forecasts` rollouts differ by at least 1 / n_forecasts^2 and a
     fraction below 1 is at most 1 - 1 / n_forecasts, so the bonus orders
     candidates below the threshold by fraction and puts every one that
-    reaches it above them, either way by more than the stability, skill and
-    CRPS terms span, (n_steps + 1)^2.
+    reaches it above them, either way by more than the stability and skill
+    terms span, (n_steps + 1)^2.
 
     A candidate judged with its neighbors' rollouts too
     (`selection.RunSelection`'s window) whose own rollouts' usable fraction

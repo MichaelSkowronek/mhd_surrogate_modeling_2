@@ -65,18 +65,19 @@ conventions below; it shifts which tools are worth reaching for at all.
   (dropped 2026-12-04): the served model must be the one the gate judged
   on validation, a refit couldn't be checked before test (an iterative
   one couldn't early-stop), and the seeds' spread on validation is what
-  the skill floor and a challenger's margin need.
+  the skill limit and a challenger's margin need.
 - Candidates are ranked on validation, first by whether the usable
   fraction of their 3000-step rollouts reaches 0.8 (usable: stable over
   all 3000 steps, `evaluation/usable.py`, and over their first 837 in the
   climatological drift band below) -- every candidate that reaches it
   above every one that doesn't, these by their fraction -- then by those
-  rollouts' median stable steps, then a stable candidate by its skill
-  horizon, ties broken by CRPS at lead 10 (both on the CRPS, which for a
-  deterministic model is its absolute error), an unstable one by its
-  peak ratio (how far its energy or enstrophy strayed, lower first)
-  instead of skill. During training each validation rolls out 8 times,
-  every 80 frames from frame 80 (`evaluation.rollouts.monitor_starts`),
+  rollouts' median stable steps, then a stable candidate by its skill,
+  the CRPS of its multi-start forecasts averaged over their starts and
+  leads (lower first; for a deterministic model its absolute error), an
+  unstable one by its peak ratio (how far its energy or enstrophy
+  strayed, lower first) instead of skill. During training each
+  validation rolls out 8 times, every 80 frames from frame 80
+  (`evaluation.rollouts.monitor_starts`),
   with new seeds at every validation (`protocol.rollout_seed`: rollout
   failures follow the seed), and is judged with the rollouts of the
   validations nearest its epoch pooled (`evaluation/selection.py`'s
@@ -102,14 +103,18 @@ conventions below; it shifts which tools are worth reaching for at all.
   `protocol.skill_starts`): a forecast from every 20 frames from the
   context's end, as many as are followed by 237 frames of truth (31 on the
   validation dataset), each scored against the truth at the same frames;
-  the horizon is that of the CRPS averaged per lead over the starts,
-  capped at 237, and at the cap ties are broken by its mean over the 237
-  leads instead of lead 10. 20, not 40: every start adds its own members'
-  draws, halving the per-epoch skill's noise, and the stride is no whole
-  period of the flow's coherent oscillation (24.8-36.3 frames on the
-  readable datasets), so the starts' phases spread on any dataset,
-  including the test dataset, whose period can't be looked at. One
-  trajectory's skill swings on its own events (frame 80 is the hardest
+  the skill is their CRPS averaged over the starts and the 237 leads
+  (`multistart_crps_mean`). The skill horizon, the leads the CRPS
+  averaged per lead over the starts stays at or below 0.32 (capped at
+  237), is reported, the headline number, not ranked (since 2026-12-09):
+  on flow matching's flat curves 0.01 of CRPS moves it by tens of leads,
+  it separated the kept checkpoints 3-5 times less clearly than the mean,
+  and it misses every lead after it. 20, not 40: every start adds its
+  own members' draws, halving the per-epoch skill's noise, and the stride
+  is no whole period of the flow's coherent oscillation (24.8-36.3
+  frames on the readable datasets), so the starts' phases spread on any
+  dataset, including the test dataset, whose period can't be looked at.
+  One trajectory's skill swings on its own events (frame 80 is the hardest
   start for every flow-matching model), so the forecast from the
   context's end only reports its skill, under the old names
   (`crps_skill_horizon`; during training from the multi-start skill's
@@ -125,13 +130,19 @@ conventions below; it shifts which tools are worth reaching for at all.
   flatter it if scored again): skill on the ensemble's CRPS, and its
   usable fraction pools the rollouts of the validations around its epoch.
   Mean RMSE over all leads is not a selection metric: it rewards forecasts
-  that smooth toward the mean. Neither is the CRPS skill score against the
-  probabilistic climatology (`multistart_crpss_*`,
+  that smooth toward the mean, a member's RMSE ranking realistic samples
+  below them. The mean CRPS doesn't for an ensemble, being proper; for a
+  deterministic model, its absolute error, it does once the phase is lost
+  (flow matching noise 0.03's ensemble mean as one forecast: 0.49, one
+  member 0.67, the ensemble 0.33), so among deterministic candidates it
+  rewards damping, which the physics guardrails bound. The CRPS skill
+  score against the probabilistic climatology (`multistart_crpss_*`,
   `evaluation/reference.py`: every 10th frame of the training datasets as
   members, the same at every lead; its CRPS against the validation frames
-  is the `reference_crps` DVC stage's output): reported, so the skill
-  reads in the literature's terms (0.32 is a skill score of 0.33), not
-  ranked or gated. Nor is the one against the context climatology
+  is the `reference_crps` DVC stage's output) is reported, so the skill
+  reads in the literature's terms (0.32 is a skill score of 0.33; the
+  mean's, one minus the mean CRPS over the reference's, orders like it),
+  not ranked or gated; so is the one against the context climatology
   (`multistart_context_crpss_*`: each start's own context frames as
   members, the `context_reference_crps` stage's output), what a
   forecast's dynamics add to knowing its context. The test evaluation
@@ -160,10 +171,10 @@ conventions below; it shifts which tools are worth reaching for at all.
   band against the validation truth (`u_x_mean_offset`, ...) is reported
   for the forecast from the context's end, not gated: it is the one
   like-for-like comparison with the truth, and gating on it would judge a
-  model on one start. The gate has no skill floor while the canonical
+  model on one start. The gate has no skill limit while the canonical
   model is closed-form (a retrain reproduces it); when an iterative model
-  becomes canonical its multi-start skill horizon gets one, its score less
-  the spread of its five finalist seeds' horizons on validation.
+  becomes canonical its multi-start mean CRPS gets one, its score plus
+  the spread of its five finalist seeds' on validation.
 - When a model becomes canonical, freeze its validation scores plus those
   margins (and the absolute fraction) as the DVC `gate` stage's limits
   (`configs/evaluation/default.yaml`, `gate.max_scores` and
@@ -176,8 +187,9 @@ conventions below; it shifts which tools are worth reaching for at all.
   retry until it passes. The same pull request promotes and pins the
   model (see "Serving and deployment").
 - Before a search's winner is promoted, the decision between its
-  finalists is re-made with each of the rule's numbers (skill threshold,
-  usable threshold, stability limit, band offset) moved to its
+  finalists is re-made with each of the rule's numbers (usable
+  threshold, stability limit, band offset; the skill, a mean over every
+  lead, has none) moved to its
   neighbours in `configs/evaluation/default.yaml`'s `sensitivity`, one at
   a time (`scripts/evaluation/check_sensitivity.py`, from logged scores
   only).

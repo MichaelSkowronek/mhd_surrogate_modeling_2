@@ -118,8 +118,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/evaluation/metrics.py
       hash: md5
-      md5: bd8e9e18807225b74ef4e6095dc24f99
-      size: 21418
+      md5: 4421f8dd38a948c6af62cb219d4aae79
+      size: 20613
     - path: src/mhd_surrogate/evaluation/protocol.py
       hash: md5
       md5: b00ba49e2c5b27917bab0dadd928bebf
@@ -130,8 +130,8 @@ stages:
       size: 3769
     - path: src/mhd_surrogate/evaluation/selection.py
       hash: md5
-      md5: 8a192279abf87fdcbdf9ac1dfaf4ba45
-      size: 17722
+      md5: 158ad4a3d065cbb0d43fea565ee88591
+      size: 17440
     - path: src/mhd_surrogate/evaluation/stability.py
       hash: md5
       md5: ed08c94d3220e317c17e0dfbe16a91dd
@@ -182,7 +182,7 @@ stages:
       size: 4221
     - path: src/mhd_surrogate/training/run.py
       hash: md5
-      md5: 632e9fb96d981ab3b9807ac4e34550f2
+      md5: 7db1690dc04b111e4cf324d60c6527eb
       size: 8728
     - path: src/mhd_surrogate/training/startup.py
       hash: md5
@@ -248,12 +248,10 @@ stages:
           - 480
           - 560
           members: 2
-        skill_threshold: 0.32
         stability:
           block_steps: 100
           max_ratio: 2.0
           neighbors: 2
-        tie_break_lead: 10
         usable_threshold: 0.8
       configs/model/hankel_dmd.yaml:
         delays: 4
@@ -345,8 +343,8 @@ stages:
       size: 1480
     - path: src/mhd_surrogate/evaluation
       hash: md5
-      md5: ddc227f491d426b77ee9591f63b730f7.dir
-      size: 189597
+      md5: a7e39046d34a6aa7327f51e72802d2ee.dir
+      size: 188670
       nfiles: 17
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5
@@ -468,16 +466,16 @@ stages:
     outs:
     - path: models/hankel_dmd/metrics.json
       hash: md5
-      md5: da689c6db88e436a1dde862ffc8d8df1
-      size: 4334
+      md5: aa50ce92f5e5201aaf4c58cd8b369248
+      size: 4501
   gate:
     cmd: uv run scripts/evaluation/gate_checkpoint.py 
       export.dir=models/hankel_dmd
     deps:
     - path: models/hankel_dmd/metrics.json
       hash: md5
-      md5: da689c6db88e436a1dde862ffc8d8df1
-      size: 4334
+      md5: aa50ce92f5e5201aaf4c58cd8b369248
+      size: 4501
     - path: scripts/evaluation/gate_checkpoint.py
       hash: md5
       md5: 950e7da8f9d8471f25670fcfb752ff92

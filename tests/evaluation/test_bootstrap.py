@@ -50,25 +50,37 @@ def test_averaged_curves_are_the_resampled_starts_means():
     np.testing.assert_allclose(averaged, curves[bootstrap.indices(4)].mean(axis=1))
 
 
+def test_the_mean_interval_spans_the_starts_means():
+    rng = np.random.default_rng(0)
+    curves = rng.uniform(0.1, 0.6, size=(16, 20))
+
+    low, high = BlockBootstrap().mean_interval(curves)
+
+    alone = curves.mean(axis=1)
+    assert alone.min() < low <= curves.mean() <= high < alone.max()
+    same = np.tile(np.linspace(0.1, 0.6, 11), (16, 1))
+    assert BlockBootstrap().mean_interval(same) == pytest.approx((0.35, 0.35))
+
+
 def test_a_clearly_better_model_ranks_first_in_every_resample():
     leads = np.arange(1, 51)
-    better = np.tile(0.01 * leads, (8, 1))  # horizon 32
-    worse = np.tile(0.02 * leads, (8, 1))  # horizon 16
+    better = np.tile(0.01 * leads, (8, 1))  # mean 0.255
+    worse = np.tile(0.02 * leads, (8, 1))  # mean 0.51
 
-    comparison = BlockBootstrap(resamples=100).compare(better, worse, 0.32, 10)
+    comparison = BlockBootstrap(resamples=100).compare(better, worse)
 
     assert comparison.a_first == 1.0 and comparison.b_first == 0.0
-    assert comparison.difference == (16.0, 16.0)
+    assert comparison.difference == pytest.approx((-0.255, -0.255))
 
 
-def test_equal_horizons_are_ranked_by_the_tie_break_and_identical_curves_tie():
+def test_every_lead_counts_and_identical_curves_tie():
     leads = np.arange(1, 21, dtype=float)
     a = np.tile(np.where(leads < 6, 0.1, 0.5), (4, 1))
-    b = np.tile(np.where(leads < 6, 0.2, 0.5), (4, 1))
-    b[:, 9] = 0.4  # same horizon (5), a lower CRPS at lead 10 for b
+    b = a.copy()
+    b[:, 15] = 0.4  # lower at one late lead only
 
-    assert BlockBootstrap(resamples=20).compare(a, b, 0.32, 10).b_first == 1.0
-    same = BlockBootstrap(resamples=20).compare(a, a, 0.32, 10)
+    assert BlockBootstrap(resamples=20).compare(a, b).b_first == 1.0
+    same = BlockBootstrap(resamples=20).compare(a, a)
     assert same.a_first == same.b_first == 0.0
 
 
@@ -77,11 +89,14 @@ def test_a_blown_up_forecast_ranks_last_and_curves_must_match():
     blown = good.copy()
     blown[:, 9] = np.nan
 
-    comparison = BlockBootstrap(resamples=20).compare(blown, good, 0.32, 10)
+    comparison = BlockBootstrap(resamples=20).compare(blown, good)
 
     assert comparison.b_first == 1.0
+    assert all(np.isnan(comparison.difference))
+    both = BlockBootstrap(resamples=20).compare(blown, blown)
+    assert both.a_first == both.b_first == 0.0
     with pytest.raises(ValueError, match="not the same starts"):
-        BlockBootstrap().compare(good, good[:3], 0.32, 10)
+        BlockBootstrap().compare(good, good[:3])
 
 
 @pytest.mark.parametrize("kwargs", [{"block": 0}, {"resamples": 0}])

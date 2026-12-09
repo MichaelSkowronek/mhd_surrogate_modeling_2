@@ -233,7 +233,8 @@ class ScriptedValidation:
 class ScriptedStability:
     """Scores like `selection_scores` for one 10-step rollout, from
     `script`'s (usable, skill) pairs, one per call (a usable rollout stable,
-    an unusable one blowing up at step 5); remembers the gain it was shown."""
+    an unusable one blowing up at step 5; a skill s a mean CRPS of 1 / s,
+    so more skill ranks higher); remembers the gain it was shown."""
 
     def __init__(self, script):
         self.script = list(script)
@@ -242,11 +243,11 @@ class ScriptedStability:
     def __call__(self, network, index=0):
         self.gains.append(float(network.gain))
         stable, skill = self.script[len(self.gains) - 1]
+        crps = 1.0 / skill
         steps, peak, usable = (10.0, 1.0, 1.0) if stable else (5.0, 5.0, 0.0)
         return {
-            "selection_score": selection_score(skill, 0.5, steps, 10, peak, usable),
-            "multistart_crps_skill_horizon": float(skill),
-            "selection_tie_break": 0.5,
+            "selection_score": selection_score(crps, steps, 10, peak, usable),
+            "multistart_crps_mean": crps,
             "rollout_stable_steps": steps,
             "rollout_steps": 10.0,
             "rollouts": 1.0,

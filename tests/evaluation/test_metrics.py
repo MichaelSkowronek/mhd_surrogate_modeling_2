@@ -5,7 +5,7 @@ import pytest
 
 from mhd_surrogate.evaluation.metrics import (
     CrpsAccumulator,
-    capped_skill,
+    crps_term,
     member_median,
     peak_ratio_term,
     rmse_per_step,
@@ -64,26 +64,6 @@ def crps_of(targets, members, scale=(1.0, 1.0), chunk_t=4):
     for member in members:
         accumulator.add(member)
     return accumulator.crps()
-
-
-def test_capped_skill_breaks_ties_at_the_tie_break_lead_below_the_cap():
-    curve = np.array([0.1, 0.2, 0.3, 0.6, 0.2])
-
-    assert capped_skill(curve, 0.5, 2) == (3, pytest.approx(0.2))
-
-
-def test_capped_skill_breaks_ties_by_the_mean_at_the_cap():
-    curve = np.array([0.1, 0.2, 0.3, 0.4])
-
-    assert capped_skill(curve, 0.5, 2) == (4, pytest.approx(0.25))
-
-
-def test_capped_skill_counts_a_nan_as_over_and_needs_the_tie_break_lead_in_the_curve():
-    assert capped_skill(np.array([0.1, np.nan, 0.1]), 0.5, 1) == (1, pytest.approx(0.1))
-    with pytest.raises(ValueError, match="tie_break_lead 4 is not one of the curve's 3"):
-        capped_skill(np.zeros(3), 0.5, 4)
-    with pytest.raises(ValueError, match="tie_break_lead 0"):
-        capped_skill(np.zeros(3), 0.5, 0)
 
 
 def test_the_crps_of_a_single_member_is_its_absolute_error():
@@ -180,46 +160,49 @@ def test_member_median_of_curves_is_taken_per_lead():
 WITHIN, BLOWN_UP = 0.9, 50.0
 
 
-def test_selection_score_ranks_by_skill_then_by_lower_tie_break_crps():
-    ranked = [(7, 0.5), (7, 0.9), (6, 0.0), (6, 5.0), (6, math.inf), (5, 0.0)]
-    scores = [selection_score(skill, crps, 20, 20, WITHIN) for skill, crps in ranked]
-
-    assert scores == sorted(scores, reverse=True)
-    assert scores[2] > scores[3] > scores[4]
-    assert scores[4] >= scores[5]  # infinite CRPS ties at worst with one step less skill
-
-
-def test_selection_score_ranks_stable_steps_above_any_peak_skill_and_crps():
-    n_steps = 20
-    # One more stable step beats the lowest peak, the most skill and the
-    # least CRPS possible.
-    ranked = [
-        (20, 0, 9.0, 1e6),
-        (19, 20, 0.0, 1.0),
-        (19, 0, 9.0, 1e6),
-        (5, 3, 0.1, 2.5),
-        (0, 20, 0.0, 2.5),
-    ]
-    scores = [
-        selection_score(skill, crps, stable, n_steps, peak) for stable, skill, crps, peak in ranked
-    ]
+def test_selection_score_ranks_a_stable_forecast_by_its_lower_mean_crps():
+    crps = [0.0, 0.3, 0.3001, 5.0, 1e9, math.inf]
+    scores = [selection_score(c, 20, 20, WITHIN) for c in crps]
 
     assert scores == sorted(scores, reverse=True)
     assert len(set(scores)) == len(scores)
-    assert selection_score(0, 1e9, 6, n_steps, math.nan) > selection_score(
-        n_steps, 0.0, 5, n_steps, 1.0
-    )
+
+
+def test_crps_differences_far_below_a_skill_lead_survive_the_largest_tier():
+    # The pooled rollouts' tier for 62 rollouts of 3000 steps, ~3.5e10.
+    def score(crps):
+        return selection_score(crps, 3000, 3000, WITHIN, 1.0, 0.8, n_forecasts=62)
+
+    assert score(0.33) > score(0.33 + 1e-7)
+
+
+def test_selection_score_ranks_stable_steps_above_any_peak_and_crps():
+    n_steps = 20
+    # One more stable step beats the lowest peak and the least CRPS
+    # possible.
+    ranked = [
+        (20, math.inf, 1e6),
+        (19, 0.0, 1.0),
+        (19, 9.0, 1e6),
+        (5, 0.1, 2.5),
+        (0, 0.0, 2.5),
+    ]
+    scores = [selection_score(crps, stable, n_steps, peak) for stable, crps, peak in ranked]
+
+    assert scores == sorted(scores, reverse=True)
+    assert len(set(scores)) == len(scores)
+    assert selection_score(1e9, 6, n_steps, math.nan) > selection_score(0.0, 5, n_steps, 1.0)
 
 
 def test_selection_score_ranks_unstable_forecasts_by_their_peak_ratio_not_skill():
-    def score(skill, peak):
-        return selection_score(skill, 0.5, 100, 837, peak)
+    def score(crps, peak):
+        return selection_score(crps, 100, 837, peak)
 
-    ranked = [score(0, 2.1), score(20, 3.0), score(20, 1000.0), score(20, math.inf)]
+    ranked = [score(9.0, 2.1), score(0.0, 3.0), score(0.0, 1000.0), score(0.0, math.inf)]
 
     assert ranked == sorted(ranked, reverse=True)
     assert len(set(ranked)) == len(ranked)
-    assert score(0, math.nan) == score(20, math.inf)  # blew up to NaN: the worst peak
+    assert score(9.0, math.nan) == score(0.0, math.inf)  # blew up to NaN: the worst peak
 
 
 def test_peak_ratio_term_decreases_from_n_steps_to_zero():
@@ -230,84 +213,94 @@ def test_peak_ratio_term_decreases_from_n_steps_to_zero():
     assert terms[5] == terms[6] == 0
 
 
-def test_selection_score_of_a_fully_stable_forecast_orders_like_skill_and_crps():
-    stable = selection_score(7, 0.5, 20, 20, WITHIN)
+def test_crps_term_decreases_from_n_steps_to_zero():
+    terms = [crps_term(c, 20) for c in (-1e-17, 0.0, 0.3, 1.0, 1e6, math.inf)]
 
-    assert stable == pytest.approx(20 * 21 + 7 - 0.5 / 1.5)
-    assert selection_score(7, 0.5, 20, 20, 1.9) == stable  # its peak isn't used
+    assert terms[0] == terms[1] == 20  # rounded a hair below 0 counts as 0
+    assert terms[1] > terms[2] > terms[3] > terms[4] > 0
+    assert terms[2] == pytest.approx(20 / 1.3)
+    assert terms[5] == 0
+
+
+def test_selection_score_of_a_fully_stable_forecast_orders_like_its_crps():
+    stable = selection_score(0.5, 20, 20, WITHIN)
+
+    assert stable == pytest.approx(20 * 21 + 20 / 1.5)
+    assert selection_score(0.5, 20, 20, 1.9) == stable  # its peak isn't used
 
 
 def test_selection_score_of_a_nan_crps_is_the_worst_possible():
-    assert selection_score(10, math.nan, 20, 20, WITHIN) == -math.inf
+    assert selection_score(math.nan, 20, 20, WITHIN) == -math.inf
+    assert selection_score(math.nan, 5, 20, 1.5, 1.0, 0.8, 5) == -math.inf
 
 
 def test_selection_score_accepts_a_crps_rounded_a_hair_below_zero():
-    assert selection_score(10, -1e-17, 20, 20, WITHIN) == pytest.approx(20 * 21 + 10)
+    assert selection_score(-1e-17, 20, 20, WITHIN) == pytest.approx(20 * 21 + 20)
 
 
 def test_selection_score_ranks_windows_at_the_usable_threshold_by_skill_alone():
     n_steps, m = 20, 5
 
-    def score(fraction, skill, crps):
-        return selection_score(skill, crps, n_steps, n_steps, WITHIN, fraction, 0.8, n_forecasts=m)
+    def score(fraction, crps):
+        return selection_score(crps, n_steps, n_steps, WITHIN, fraction, 0.8, n_forecasts=m)
 
     # At or above the threshold the fraction no longer counts: skill decides.
-    assert score(0.8, 20, 0.0) > score(1.0, 3, 0.1)
-    assert score(1.0, 5, 0.2) == score(0.8, 5, 0.2)
+    assert score(0.8, 0.0) > score(1.0, 0.1)
+    assert score(1.0, 0.2) == score(0.8, 0.2)
     # Below it, the fraction first (of up to 5 rollouts 2/3 and 3/5 are the
     # closest distinct pair), then skill, and every window at the threshold
     # above them.
-    ranked = [(0.8, 0, 9.0), (3 / 4, 20, 0.0), (3 / 4, 0, 9.0), (2 / 3, 20, 0.0), (3 / 5, 20, 0.0)]
+    ranked = [(0.8, 9.0), (3 / 4, 0.0), (3 / 4, 9.0), (2 / 3, 0.0), (3 / 5, 0.0)]
     scores = [score(*candidate) for candidate in ranked]
     assert scores == sorted(scores, reverse=True)
-    assert score(0.8, 0, math.inf) >= score(3 / 4, n_steps, 0.0)  # ties at worst
-    assert score(2 / 3, 0, math.inf) >= score(3 / 5, n_steps, 0.0)
+    assert score(0.8, math.inf) > score(3 / 4, 0.0)
+    assert score(2 / 3, math.inf) > score(3 / 5, 0.0)
 
 
 def test_with_a_threshold_of_one_only_every_rollout_usable_ranks_by_skill():
-    def score(fraction, skill):
-        return selection_score(skill, 0.0, 20, 20, WITHIN, fraction, 1.0, n_forecasts=5)
+    def score(fraction, crps):
+        return selection_score(crps, 20, 20, WITHIN, fraction, 1.0, n_forecasts=5)
 
-    assert score(1.0, 0) > score(4 / 5, 20) > score(3 / 4, 20)
+    assert score(1.0, 9.0) > score(4 / 5, 0.0) > score(3 / 4, 0.0)
 
 
 def test_a_candidate_whose_own_rollouts_fall_short_does_not_reach_the_threshold():
     n_steps, m = 20, 40
 
-    def score(fraction, skill, own=None):
-        return selection_score(skill, 0.0, n_steps, n_steps, WITHIN, fraction, 0.8, m, own)
+    def score(fraction, crps, own=None):
+        return selection_score(crps, n_steps, n_steps, WITHIN, fraction, 0.8, m, own)
 
     # A window at the threshold with its own 8 usable 6 times: below every
     # window reaching it with its own at the threshold too, whatever its
     # skill...
-    assert score(0.8, 20, own=6 / 8) < score(0.8, 0, own=7 / 8)
+    assert score(0.8, 0.0, own=6 / 8) < score(0.8, 9.0, own=7 / 8)
     # ...but above every window below the threshold.
-    assert score(0.8, 0, own=6 / 8) > score(0.775, 20, own=1.0)
+    assert score(0.8, 9.0, own=6 / 8) > score(0.775, 0.0, own=1.0)
     # Below the threshold its fraction counts as before.
-    assert score(0.7, 5, own=0.0) == score(0.7, 5, own=1.0)
+    assert score(0.7, 0.3, own=0.0) == score(0.7, 0.3, own=1.0)
     # Its own at the threshold or above: the window's fraction decides.
-    assert score(0.8, 5, own=0.8) == score(0.8, 5, own=1.0) == score(1.0, 5, own=1.0)
+    assert score(0.8, 0.3, own=0.8) == score(0.8, 0.3, own=1.0) == score(1.0, 0.3, own=1.0)
     # Without an own fraction it is judged by its own rollouts alone.
-    assert score(0.8, 5) == score(0.8, 5, own=0.8)
+    assert score(0.8, 0.3) == score(0.8, 0.3, own=0.8)
 
 
 def test_a_fraction_of_one_includes_all_of_the_candidates_own_rollouts():
     with pytest.raises(ValueError, match="all of the candidate's own rollouts"):
-        selection_score(7, 0.5, 20, 20, WITHIN, 1.0, 0.8, 10, own_fraction=0.5)
+        selection_score(0.5, 20, 20, WITHIN, 1.0, 0.8, 10, own_fraction=0.5)
     with pytest.raises(ValueError, match="own_fraction"):
-        selection_score(7, 0.5, 20, 20, WITHIN, 0.5, 0.8, 10, own_fraction=1.5)
+        selection_score(0.5, 20, 20, WITHIN, 0.5, 0.8, 10, own_fraction=1.5)
 
 
 def test_the_usable_fraction_ranks_before_stability():
     # A larger fraction outranks the median's stability (both below 0.8).
-    unstable = selection_score(7, 0.5, 19, 20, BLOWN_UP, 3 / 5, n_forecasts=5)
-    stable = selection_score(20, 0.0, 20, 20, WITHIN, 2 / 5, n_forecasts=5)
+    unstable = selection_score(0.5, 19, 20, BLOWN_UP, 3 / 5, n_forecasts=5)
+    stable = selection_score(0.0, 20, 20, WITHIN, 2 / 5, n_forecasts=5)
     assert unstable > stable
     # With the same fraction (or none) stability first: a stable median
-    # scores at least any unstable one.
-    assert selection_score(0, math.inf, 20, 20, WITHIN) >= selection_score(20, 0.0, 19, 20, 1.0)
-    same = selection_score(0, math.inf, 20, 20, WITHIN, 2 / 5, n_forecasts=5)
-    assert same >= selection_score(20, 0.0, 19, 20, 1.0, 2 / 5, n_forecasts=5)
+    # outscores any unstable one, whatever its CRPS.
+    assert selection_score(math.inf, 20, 20, WITHIN) > selection_score(0.0, 19, 20, 1.0)
+    same = selection_score(math.inf, 20, 20, WITHIN, 2 / 5, n_forecasts=5)
+    assert same > selection_score(0.0, 19, 20, 1.0, 2 / 5, n_forecasts=5)
 
 
 @pytest.mark.parametrize(
@@ -318,4 +311,4 @@ def test_selection_score_rejects_an_impossible_fraction_threshold_or_count(
     fraction, threshold, n_forecasts
 ):
     with pytest.raises(ValueError):
-        selection_score(7, 0.5, 20, 20, WITHIN, fraction, threshold, n_forecasts)
+        selection_score(0.5, 20, 20, WITHIN, fraction, threshold, n_forecasts)

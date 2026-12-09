@@ -9,24 +9,26 @@ runs of `block` consecutive starts, wrapping around the last, which keeps
 that dependence: a resample is ceil(S / block) such runs, cut to the S
 starts. Seeded, so a score computed from it reproduces.
 
-- `BlockBootstrap.interval`: the spread of the capped skill horizon over
-  the resamples (the final scoring's `multistart_crps_skill_horizon_p05`
-  and `_p95`). Reported, not selected on.
+- `BlockBootstrap.mean_interval`: the spread over the resamples of the
+  CRPS averaged over the starts and the leads, the selection rule's skill
+  (the final scoring's `multistart_crps_mean_p05` and `_p95`).
+- `BlockBootstrap.interval`: the same of the capped skill horizon
+  (`multistart_crps_skill_horizon_p05` and `_p95`), reported, not
+  selected on.
 - `BlockBootstrap.compare`: two models' per-start curves resampled
   together, the same starts in every resample, and how often each ranks
-  first by the selection rule's skill (`metrics.capped_skill`): for
-  finalists closer than their intervals
+  first by the selection rule's skill, the lower mean CRPS: for finalists
+  closer than their intervals
   (`scripts/evaluation/compare_multistart.py`).
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 import numpy as np
 
-from mhd_surrogate.evaluation.metrics import capped_skill, skill_horizon
+from mhd_surrogate.evaluation.metrics import skill_horizon
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,19 @@ class BlockBootstrap:
         curves = np.asarray(curves, dtype=np.float64)
         return curves[self.indices(len(curves))].mean(axis=1)
 
+    def means(self, curves: np.ndarray) -> np.ndarray:
+        """Each resample's CRPS averaged over its starts and the leads,
+        (resamples,), from per-start `curves`, (S, L)."""
+        return self.averaged(curves).mean(axis=1)
+
+    def mean_interval(
+        self, curves: np.ndarray, percentiles: tuple[float, float] = (5, 95)
+    ) -> tuple[float, float]:
+        """The `percentiles` of the CRPS averaged over the starts and the
+        leads over the resamples of the per-start `curves`."""
+        low, high = np.percentile(self.means(curves), percentiles)
+        return float(low), float(high)
+
     def interval(
         self, curves: np.ndarray, threshold: float, percentiles: tuple[float, float] = (5, 95)
     ) -> tuple[float, float]:
@@ -73,30 +88,24 @@ class BlockBootstrap:
         self,
         curves_a: np.ndarray,
         curves_b: np.ndarray,
-        threshold: float,
-        tie_break_lead: int,
         percentiles: tuple[float, float] = (5, 95),
     ) -> Comparison:
         """How two models' multi-start skills compare over the same
         resamples of their per-start `curves`, (S, L) each, from the same
-        starts and leads (`Comparison`)."""
+        starts and leads (`Comparison`). A NaN mean (a forecast that blew
+        up) ranks below any other and ties another NaN."""
         curves_a, curves_b = (np.asarray(c, dtype=np.float64) for c in (curves_a, curves_b))
         if curves_a.shape != curves_b.shape:
             raise ValueError(
                 f"curves of shapes {curves_a.shape} and {curves_b.shape}: not the same starts"
             )
-        indices = self.indices(len(curves_a))
-        ranks, differences = [], []
-        for starts in indices:
-            a = capped_skill(curves_a[starts].mean(axis=0), threshold, tie_break_lead)
-            b = capped_skill(curves_b[starts].mean(axis=0), threshold, tie_break_lead)
-            ranks.append(np.sign(_order(*a) - _order(*b)))
-            differences.append(a[0] - b[0])
-        ranks = np.asarray(ranks)
-        low, high = np.percentile(differences, percentiles)
+        a, b = self.means(curves_a), self.means(curves_b)
+        # Lower first, NaN last: a NaN ranks as an infinite CRPS.
+        a_rank, b_rank = (np.where(np.isnan(m), np.inf, m) for m in (a, b))
+        low, high = np.percentile(a - b, percentiles)
         return Comparison(
-            a_first=float(np.mean(ranks > 0)),
-            b_first=float(np.mean(ranks < 0)),
+            a_first=float(np.mean(a_rank < b_rank)),
+            b_first=float(np.mean(a_rank > b_rank)),
             difference=(float(low), float(high)),
         )
 
@@ -104,19 +113,10 @@ class BlockBootstrap:
 @dataclass(frozen=True)
 class Comparison:
     """Of the resamples: the share where model a ranks first by the
-    selection rule's skill, where b does (the rest tie), and the
-    `percentiles` of a's skill horizon minus b's."""
+    selection rule's skill (the lower mean CRPS), where b does (the rest
+    tie), and the `percentiles` of a's mean CRPS minus b's (NaN if either
+    blew up in any resample)."""
 
     a_first: float
     b_first: float
     difference: tuple[float, float]
-
-
-def _order(horizon: int, tie_break: float) -> float:
-    """A number that orders skills like `metrics.selection_score`: by
-    horizon, then by the tie-break CRPS, lower first, whose term lies in
-    (-1, 0], so it never outweighs a lead of horizon; a NaN CRPS (a blown-up
-    forecast) is the worst of all."""
-    if math.isnan(tie_break):
-        return -math.inf
-    return float(horizon) - (1.0 if math.isinf(tie_break) else tie_break / (1.0 + tie_break))

@@ -704,7 +704,7 @@ have made a worse test:
   over the fixed epoch count trains differently from the run that chose
   it, whose schedule ran longer, and stopping inside a longer one is new
   code, both exercised for the first time on test's behalf.
-- A skill floor for an iterative canonical model, and a margin a
+- A skill limit for an iterative canonical model, and a margin a
   challenger must beat the incumbent by, need the spread over training
   seeds on validation, which the five validated runs give and refits
   wouldn't.
@@ -723,9 +723,10 @@ drift band (see "Usable rollouts" below), as a threshold at 0.8 -- every
 candidate reaching it ranks above every one that doesn't, these by their
 fraction. Then the rollouts' **stable steps** (their median: how many
 leading steps stay bounded, 3000 for a stable one), then the validation
-**skill horizon** (lead steps with CRPS <= 0.32, averaged over 31 starts
-and capped at 237 leads; see "Skill from many starts" below), ties broken
-by **CRPS at lead 10** (at the cap, by the mean CRPS over the 237 leads).
+**mean CRPS**, averaged over 31 starts and their 237 leads, lower first
+(see "Skill from many starts" and "The mean, not the horizon" below; the
+skill horizon, the lead steps with CRPS <= 0.32, which ranked until
+2026-12-09, is reported).
 During training, a validation of an iterative (neural) run rolls out 8
 times (every 80 frames from frame 80) and is judged with the rollouts of
 the 5 validations nearest its epoch (2 either side, shifted inward at the
@@ -739,7 +740,7 @@ scores can't see a blow-up: the first
 U-Net search picked, by skill horizon alone, models whose energy is 1000x
 the truth's by the end of the validation forecast (see "First search").
 Among stable candidates, which is what a usable one has to be, the
-rule is usable fraction, skill horizon and CRPS at lead 10; among unstable ones,
+rule is usable fraction and mean CRPS; among unstable ones,
 lasting longer wins, then straying less: the **peak ratio** (the
 rollouts' largest 100-step block mean of energy or enstrophy over the
 truth's largest 100-frame mean), lower first, in place of skill. Most
@@ -872,9 +873,10 @@ see "The stride" below), each forecast for 237 leads (8
 members when scored, 4 at a validation during training) and scored
 against the truth at the same frames. The CRPS averaged per lead over the
 starts has no hump left (its largest dip 0.007), and the horizon is that
-curve's: the leads it stays at or below 0.32, capped at 237. Below the cap
-ties are broken by its CRPS at lead 10, as before; at the cap, where lead
-10 no longer separates anything, by its mean over all 237 leads. Two
+curve's: the leads it stays at or below 0.32, capped at 237. Until
+2026-12-09 the rule ranked by it, ties broken by its CRPS at lead 10
+below the cap and by its mean over all 237 leads at it; since then it
+ranks by that mean alone ("The mean, not the horizon" below). Two
 disjoint halves of 16 starts (every 40 frames from 80 and from 100) ranked
 three flow-matching runs alike (horizons 71/85, 64/77 and 85/91), where
 frame 80 alone had put the worst of them first by CRPS at lead 10.
@@ -886,15 +888,14 @@ starts score 0.02 worse than the late 8 for every flow-matching model and
 0.02 better for both linear models, so the average would drift by ~0.01 as
 the late starts dropped out -- ~50 leads of horizon on flow matching's
 flat curve there (it rises ~0.0002 a lead), in opposite directions for the
-two families. No model reaches the cap yet; if models routinely do, the
-metric needs rethinking, not a longer cap on this dataset. The rule
-defines the starts, not a list of frames, so the test dataset will get its
-own without being read before the final evaluation.
+two families. So the mean is over 237 leads too, every start weighing
+alike. The rule defines the starts, not a list of frames, so the test
+dataset will get its own without being read before the final evaluation.
 
 The final scoring logs the result under new names, `multistart_*` (MLflow
-and `metrics.json`): `multistart_crps_skill_horizon`,
-`multistart_crps_lead_<n>` at the report leads, `multistart_crps_mean`
-(the tie-break at the cap) and `multistart_starts`. The forecast from the
+and `metrics.json`): `multistart_crps_mean` (what the rule ranks by),
+`multistart_crps_skill_horizon`, `multistart_crps_lead_<n>` at the report
+leads and `multistart_starts`. The forecast from the
 context's end keeps its scores under their old names
 (`crps_skill_horizon`, `crps_lead_<n>`, its physics and stability scores,
 ...), reported, neither ranked on nor gated: the stability check and the
@@ -911,7 +912,8 @@ overhaul's test had them, 71, 64 and 85; and with 128 members per start
 (stride 40) 71, 66 and 72. The interval is a circular block bootstrap over
 the starts (`evaluation/bootstrap.py`: runs of 8 consecutive starts, 160
 frames, which share the trajectory's events, 1000 resamples, seeded:
-`_p05`/`_p95`), reported, not ranked on. Each start's members having seeds
+`_p05`/`_p95`), reported, not ranked on; the mean CRPS gets one too
+(`multistart_crps_mean_p05`/`_p95`, since 2026-12-09). Each start's members having seeds
 of their own, resampling the starts resamples their draws too: the
 interval covers which starts and which members, not which network a
 retrain with another seed gives (run 1 and seed 43 are one recipe, 71 and
@@ -921,7 +923,9 @@ flat near the cutoff
 horizon), so finalists closer than their intervals are compared on the
 same resampled starts: `scripts/evaluation/compare_multistart.py RUN_ID
 RUN_ID` reads the runs' per-start curves (the run artifact
-`multistart/val.json`) and prints how often each ranks first by the rule.
+`multistart/val.json`) and prints how often each ranks first by the rule
+(by the mean CRPS since 2026-12-09, with the interval of the
+difference).
 Calibration over the same forecasts is reported too
 (`multistart_spread_skill_lead_<n>`, the spread and the ensemble mean's
 error pooled over the starts), not ranked or gated: the CRPS already
@@ -929,6 +933,55 @@ penalizes an overconfident ensemble, and a limit would reject every
 flow-matching model so far (run 1: 0.29 at lead 1, 0.57 at lead 10). The
 training dataset gets the same protocol (47 starts on `re16k_t400_0`), so
 the train/val gap compares like with like.
+
+**The mean, not the horizon** (2026-12-09). The rule ranked stable
+candidates by the skill horizon until a review of the evaluation measured
+how well it tells them apart. On flow matching's averaged curves it can't
+tell much: where they cross 0.32 they rise 0.0006-0.0009 a lead (the
+linear models' ~0.01), and 25-34 of the 237 leads lie within 0.01 of it
+(Hankel DMD's 2), so a hundredth of CRPS moves the horizon by tens of
+leads. The CRPS averaged over all 237 leads, logged all along as
+`multistart_crps_mean`, resolves far more. Paired over the same resampled
+starts, the difference between two checkpoints over its bootstrap sd:
+
+| pair (first named better) | horizon | CRPS at lead 10 | mean CRPS |
+|---|---|---|---|
+| flow matching run 1 vs seed 43 | 1.9 | 0.7 | 6.2 |
+| noise 0.03 vs seed 43 | 1.7 | 1.0 | 9.0 |
+| noise 0.03 vs run 1 | 0.1 | 0.6 | 1.3 |
+| latent_linear vs Hankel DMD | 3.4 | 5.8 | 10.8 |
+
+Within one validation it is the same: over 8 groups of a validation's 4
+member seeds per start, one network's horizon moves by 6-10% and its mean
+CRPS by 0.8-1.2% (0.0025-0.0041), against a difference of 0.015 between
+seeds 42 and 43 of one recipe. Wherever the horizon was sure of an order,
+the mean agrees. And the horizon sees only the leads before it: on skill
+the U-Net baseline's 17 beat the linear models' 9 and 11, while its mean
+CRPS, its bulk flow lost, is twice theirs (0.91 against 0.45-0.47). So
+the rule ranks by the mean, lower first (`metrics.selection_score`'s
+`crps_term`), and the horizon is reported, the headline number; the
+threshold, the cap and the tie-break left the ranking, and the skill
+threshold the sensitivity check's knobs. Re-ranked from their logs, the
+reference checkpoints keep their order (mean CRPS, 5-95% over the starts):
+noise 0.03 0.329 (0.321-0.338), run 1 0.332 (0.324-0.340), seed 43 0.347
+(0.338-0.356), latent_linear 0.450 (0.445-0.456), Hankel DMD 0.467
+(0.461-0.472), the U-Net 0.912 (0.906-0.919). Noise 0.03 comes first
+against run 1 in 90% of the resamples, against 60% by the horizon and its
+tie-break.
+
+The mean costs something on deterministic models. For an ensemble the
+CRPS is proper at every lead: on average no forecast scores better than
+the true distribution, a smoothed one included. For a single member it
+is the absolute error, whose best forecast is the conditional median,
+once the phase is lost a smooth field: the pull for which the mean RMSE
+isn't used (below). Measured on noise 0.03's 8 members from the 31
+starts, their mean as one forecast scores 0.49 over the 237 leads, one
+member alone 0.67 and the ensemble 0.33 (horizons 6, 5 and 75). So the
+mean doesn't rank a smoothed forecast above a generative model's
+ensemble, but among deterministic candidates (a DMD rank, a U-Net's
+epochs) it rewards damping, here by about a quarter of the error, far
+more than the horizon did. The gate's physics guardrails, the energy,
+enstrophy and spectra against the incumbent's, bound it.
 
 What it costs: a validation during training forecasts 124 trajectories
 more (31 starts x 4 members) of 237 leads. For flow matching they are
@@ -953,8 +1006,9 @@ spread of ~19 leads (sd), against ~11 for four members
 four give 9-14, one group high for all three networks (99, 89 and 111:
 similar networks draw alike from the same seeds). At stride 20, twice
 the starts, each with its own draws, halve it: four members give
-4.4-7.4 over 8 groups, two 6.6-18. The tie-break, the CRPS at lead 10,
-varies by ~0.004. A
+4.4-7.4 over 8 groups, two 6.6-18. The CRPS at lead 10 varies by
+~0.004, and the mean CRPS, which the rule ranks by since 2026-12-09, by
+0.0025-0.0041 (0.8-1.2%, where the horizon varies by 6-10%). A
 validation's seeds are the same at every epoch, so each draws the same
 noise, which keeps similar networks' forecasts comparable only while
 they stay close. Early stopping and the search's ranking of trials
@@ -1174,8 +1228,8 @@ data and reset every comparison, so it stays out unless finalists turn
 out inseparable.
 
 A **generative** model is judged as an ensemble, by the same rule. Its
-skill horizon and tie-break are its ensemble's CRPS. Its pooled rollouts
-are two per start (62): a rollout that fails any absolute check is a
+skill is its ensemble's CRPS. Its pooled rollouts are two per start
+(62): a rollout that fails any absolute check is a
 broken forecast, served to whoever asks for that context and seed, so a
 rollout counts only if it passes them all (usable), and at least 80% of
 them must. Were each rollout broken with probability q, 62 would pass 99%
@@ -1200,6 +1254,9 @@ The mean RMSE over all leads is deliberately not used:
 after a few dozen steps every forecast of this chaotic flow has decorrelated,
 and from there pointwise error favors whatever sits closest to the mean -- in
 the DMD rank sweep it ranks the smoothest, lowest-rank model first. The
+mean CRPS, which the rule ranks by, doesn't for an ensemble, but for a
+deterministic model it is the mean absolute error and has the same pull
+("The mean, not the horizon" above), which the guardrails bound. The
 physics scores are **guardrails**, not objectives (optimizing one directly
 invites gaming it), judged on the pooled rollouts (above): a candidate
 replaces the incumbent only if at least 80% of them are usable (stable
@@ -2723,16 +2780,17 @@ row is again the `evaluate` stage's, the others from the logged curves.
 ### Does the decision survive its numbers?
 
 The rule's numbers were each set by a judgement on the data at hand: the
-skill threshold of 0.32, the usable fraction's 0.8, the stability limit
-of 2 and the drift band's 1 unit. So before a search's winner is promoted, the decision between its
-finalists is re-made with each number moved a step either side, one at a
-time (`scripts/evaluation/check_sensitivity.py`,
+usable fraction's 0.8, the stability limit of 2 and the drift band's 1
+unit. (The skill has none since 2026-12-09: the mean CRPS over every
+lead every start reaches; the skill threshold, 0.32, moved to 0.30 and
+0.34 until then.) So before a search's winner is promoted, the decision
+between its finalists is re-made with each number moved a step either
+side, one at a time (`scripts/evaluation/check_sensitivity.py`,
 `evaluation/sensitivity.py`; the steps are the evaluation config's
 `sensitivity`):
 
 | number | base | neighbours | the step |
 |---|---|---|---|
-| skill threshold | 0.32 | 0.30, 0.34 | where flow matching's horizon moves most: run 1's is 39 / 77 / 110 |
 | usable threshold | 0.8 | 0.7, 0.9 | about two standard errors of the pooled share at 0.8 (0.05 for a generative finalist's 62 rollouts, 0.07 for a deterministic one's 31) |
 | stability limit | 2 | 1.5, 3 | half and twice the allowed excess over the truth's largest 100-frame mean; no real flow comes near 1.5, blow-ups go far past 3 |
 | band offset | 1 | 0.75, 1.25 | about the bulk-flow drift that fails seed 43's rollouts: 32 / 40 / 51 of its 62 usable |
@@ -2740,7 +2798,7 @@ time (`scripts/evaluation/check_sensitivity.py`,
 Re-deciding takes no forecast, only logged scores:
 
 - The final scoring's per-start CRPS curves (`multistart/val.json`) give
-  the horizon and its tie-break at another threshold.
+  the mean CRPS, the same under every variant.
 - Each pooled rollout's peak ratio, stable steps and band scores
   (`rollouts/val.json`) re-judge it under another stability limit or
   band.
@@ -2773,7 +2831,7 @@ a bound.
 The check is conditional on the checkpoints the base rule kept. Early stopping kept
 one epoch per run, so a variant can re-rank the finalists but not
 re-choose their epochs. Before any variant, the base rule must reproduce
-every finalist's logged pooled fraction and horizon, or the script stops: then
+every finalist's logged pooled fraction and mean CRPS, or the script stops: then
 its inputs aren't the decision's.
 
 The finalists are ranked the way the rule ranks candidates, on what it
@@ -2782,9 +2840,8 @@ reads after the final scoring:
 1. the usable fraction of its pooled rollouts, the one the gate checks,
    against the threshold;
 2. those rollouts' median stable steps;
-3. the final scoring's multi-start skill horizon and its tie-break. A
-   finalist short of full stability goes by its median peak ratio
-   instead.
+3. the final scoring's multi-start mean CRPS, lower first. A finalist
+   short of full stability goes by its median peak ratio instead.
 
 The winner is the best-ranked finalist that passes the gate.
 
@@ -2793,8 +2850,8 @@ network's, rolled out from every start by the final scoring. Neither its
 training window nor early stopping's guard on an epoch's own rollouts
 enters: both estimate, in training, what the pooled rollouts measure. So
 among the finalists that pass the gate, which all reach the threshold
-and stay stable over a median of all 3000 steps, the skill horizon and
-its tie-break decide. Steps 1 and 2 order the finalists that fail.
+and stay stable over a median of all 3000 steps, the mean CRPS decides.
+Steps 1 and 2 order the finalists that fail.
 
 The base rule decides. Suppose another finalist wins under some
 neighbour. Then the finalists are inseparable at the rule's resolution,
@@ -2827,6 +2884,15 @@ the gate, the check would have called them inseparable. These are
 reference checkpoints, not a search's finalists: the result promotes
 nothing.
 
+Ranked by the mean CRPS (2026-12-09; re-decided from the logged scores,
+since `check_sensitivity.py` now refuses the five runs scored before
+2026-12-08), the winner is noise 0.03 under every neighbour again: it
+passes under each, and the finalists passing with it have a higher mean
+CRPS (seed 43 at the 1.25 band: 0.347 against 0.329; latent_linear and
+Hankel DMD: 0.450, 0.467). The flip between run 1 and noise 0.03 is gone
+with the threshold; noise 0.03 comes first in 90% of the paired
+resamples, so the two would still be close.
+
 ### Relation to the literature
 
 No published protocol fits this project whole. Benchmarks score
@@ -2846,7 +2912,8 @@ grew them with:
 | CRPS with an unbiased pair term (the cycle of members; every pair for the climatology) | the fair CRPS (Gneiting & Raftery 2007; Ferro 2014), WeatherBench 2's estimator |
 | spread vs error, with sqrt((M + 1) / M) | spread-skill ratio (Fortin et al. 2014) |
 | skill from many starts, every 20 frames | rolling-origin evaluation (Tashman 2000); WeatherBench 2 scores a year of start times |
-| skill horizon: the leads the CRPS stays at or below 0.32 | ECMWF's headline score, the lead time at which the CRPSS of 850 hPa temperature falls to 25%; valid prediction time (Vlachas et al. 2020: an error threshold of 0.5, over 100 initial conditions) |
+| mean CRPS over the 237 leads, ranked | an average over lead times, as The Well averages its VRMSE over steps 6-30, but of a proper score |
+| skill horizon: the leads the CRPS stays at or below 0.32, reported | ECMWF's headline score, the lead time at which the CRPSS of 850 hPa temperature falls to 25%; valid prediction time (Vlachas et al. 2020: an error threshold of 0.5, over 100 initial conditions) |
 | CRPS skill score against every 10th training frame | CRPSS against a probabilistic climatology (WeatherBench 2: the same date of 30 past years) |
 | energy, enstrophy and spectrum distances | physical-consistency checks; WeatherBench 2 uses spectra to expose blurring |
 | usable 3000-step rollouts, climatological drift band | long-run stability and bias of the long-term mean, as climate emulators are judged (ACE, Watt-Meyer et al. 2023) |
@@ -2866,20 +2933,29 @@ Where it departs from them, and why:
   around it, and demoting one whose own rollouts fall short, is this
   project's own, the fix for the measured problem that a run's best epoch
   is the best of many draws ("How candidates are ranked").
-- **An absolute threshold, not a skill score.** The horizon counts the
-  leads the CRPS stays at or below 0.32 training stds, as valid
-  prediction time counts them under an error threshold; ECMWF's counts
-  them on the skill score. On the validation dataset the two read alike
-  (0.32 is a CRPSS of 0.33, above), and the rule predates the reference,
-  so the skill score is reported beside it. Published thresholds are no
-  less arbitrary (ECMWF's 25%; valid prediction time at 0.4, 0.5 or 0.9;
-  PDE-Refiner's correlation time at 0.8 or 0.9, Lippe et al. 2023); this
-  one was set as half the mean field's CRPS from one start and is kept as
-  a skill score of a third, and the guardrails' margins are the spread a
-  different realization scores.
+- **A mean over the leads, not a horizon, ranks.** A horizon is the
+  headline score of weather and chaotic-system forecasting, and it is
+  reported here, but on flow matching's flat curves it separates
+  candidates 3-5 times less clearly than the CRPS averaged over the
+  leads, and it misses every lead after it ("The mean, not the horizon",
+  2026-12-09). Averaged over the leads, the CRPS stays proper for an
+  ensemble; for a deterministic model it is the mean absolute error, with
+  the pull toward a smoothed forecast that The Well's averaged VRMSE has,
+  which the guardrails bound. No threshold is left in the ranking.
+- **An absolute threshold, not a skill score, for the horizon.** It
+  counts the leads the CRPS stays at or below 0.32 training stds, as
+  valid prediction time counts them under an error threshold; ECMWF's
+  counts them on the skill score. On the validation dataset the two read
+  alike (0.32 is a CRPSS of 0.33, above), and the threshold predates the
+  reference, so the skill score is reported beside it. Published
+  thresholds are no less arbitrary (ECMWF's 25%; valid prediction time
+  at 0.4, 0.5 or 0.9; PDE-Refiner's correlation time at 0.8 or 0.9,
+  Lippe et al. 2023); this one was set as half the mean field's CRPS
+  from one start and is kept as a skill score of a third, and the
+  guardrails' margins are the spread a different realization scores.
 - **The CRPS, not a pointwise error.** Valid prediction time uses a
   normalized RMSE and The Well a VRMSE; once the phase is lost both favor
-  a forecast smoothed toward the mean, which is why the horizon moved to
+  a forecast smoothed toward the mean, which is why the skill moved to
   the CRPS (2026-10-27, "How candidates are ranked").
 - **Stability before skill, over 3000 steps.** Short-horizon benchmarks
   can't see a blow-up after their last step, and climate emulators are
@@ -3393,12 +3469,13 @@ of the domain.
   forecasts 237 leads from each of the multi-start skill's 31 starts and
   rolls out 3000 steps from 8 of them (every 80 frames from frame 80), and
   is scored with
-  `evaluation.selection_scores`: skill horizon and its tie-break CRPS (see
-  "Skill from many starts"), the rollouts' stable steps, peak ratios and
-  usable flags (see "Usable rollouts"), folded into one `selection_score`,
-  `T + (n + 1) * stable_steps + skill - c / (1 + c)` for `n`-step
-  rollouts, which orders like the rule exactly (one more stable step
-  outweighs any skill, one more skill step any CRPS); an unstable median
+  `evaluation.selection_scores`: the mean CRPS `c` over the starts and
+  leads (see "Skill from many starts"), the rollouts' stable steps, peak
+  ratios and usable flags (see "Usable rollouts"), folded into one
+  `selection_score`, `T + (n + 1) * stable_steps + n / (1 + c)` for
+  `n`-step rollouts, which orders like the rule exactly (one more stable
+  step outweighs any CRPS; until 2026-12-09 `skill - c / (1 + c)` for the
+  horizon and its tie-break CRPS); an unstable median
   scores `T + (n + 1) * stable_steps + n / (1 + log10 peak_ratio)`
   instead, so one more stable step still outweighs any peak. `T`, the
   usable fraction's tier, is `(n + 1)^2 * m^2` for `m` rollouts whose
@@ -3429,8 +3506,9 @@ of the domain.
 **What's logged.** Training curves go to MLflow with the optimizer step as
 the step: `loss`, `grad_norm`, `lr` and `samples_per_second` every
 `log_every` steps, and `epoch_loss`, `epoch_seconds` and
-`val_monitor.{multistart_crps_skill_horizon,multistart_crps_lead_10,multistart_crps_mean,crps_skill_horizon,crps_lead_10,rollout_stable_steps,rollout_peak_ratio,rollouts,usable_rollouts,in_band_rollouts,selection_score,members}`
-every epoch with the rollouts' logged medians (`rollout_<channel>_clim_offset`,
+`val_monitor.{multistart_crps_mean,multistart_crps_skill_horizon,multistart_crps_lead_<n>,crps_skill_horizon,crps_lead_<n>,rollout_stable_steps,rollout_peak_ratio,rollouts,usable_rollouts,in_band_rollouts,selection_score,members}`
+every epoch (the leads `evaluation.report_leads`, 1, 10, 40 and 100; 10
+alone until 2026-12-09) with the rollouts' logged medians (`rollout_<channel>_clim_offset`,
 `rollout_windows_in_band`, `rollout_u_x_slow_std_ratio`, ...; the
 `multistart_*` ones since 2026-11-24, the `rollout_*` ones since
 2026-11-27, which replaced `stable_steps`, `forecast_steps` and
@@ -3557,8 +3635,9 @@ Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
   why the run body moved there.)
 - **One metric, the selection rule.** A trial reports its validation scores
   to Tune after every validation, with its best validation so far as early
-  stopping ranks it (usable fraction, then stable steps, then skill horizon
-  with CRPS at lead 10 as tie-break), and the search maximizes that,
+  stopping ranks it (usable fraction, then stable steps, then the mean
+  CRPS; until 2026-12-09 the skill horizon with CRPS at lead 10 as
+  tie-break), and the search maximizes that,
   `best_selection_score`. The search optimizes what models are
   chosen by, on validation only. A trial's best, not its latest score: a
   trial keeps its best epoch, and the score flips between epochs (stable

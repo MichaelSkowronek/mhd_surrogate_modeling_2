@@ -10,46 +10,31 @@
 #
 # skill_threshold: CRPS in units of the training std (for a deterministic
 #   model, a one-member ensemble, its absolute error); the skill horizon is
-#   how many lead steps stay at or below it (the selection rule's: of the
-#   CRPS averaged over the `multistart` starts). On the CRPS rather than a
-#   member's RMSE because pointwise error penalizes a realistic forecast twice
-#   once it has lost the truth's phase -- for missing the truth's features and
-#   for placing its own where the truth has none -- and so favors forecasts
-#   that smooth toward the mean (the U-Net's RMSE saturates at ~1.45, Hankel
-#   DMD's damped forecast's at ~0.82); the CRPS is proper, credits an
-#   ensemble's spread, and is unbiased from two members on. 0.32 was set
-#   (2026-10-27) as half the mean field's CRPS from frame 80, the one start
-#   then scored (0.64 over the first 40 leads), as RMSE 0.5 was about half
-#   the mean field's RMSE (0.9): a member's absolute error is 0.51-0.65x its
-#   RMSE at the RMSE horizon (the logged U-Net and Hankel DMD runs), so 0.32
-#   kept Hankel DMD's horizon at 7 and moved the U-Nets' by 0 to +3 (sharper
-#   forecasts have heavier-tailed errors, less of them squared). Frame 80 is
-#   the mean field's easiest start, though: averaged over the `multistart`
-#   starts its CRPS over the first 40 leads is 0.70 (0.65-0.74 per start,
-#   0.63-0.75 per scored frame), half of it 0.35. 0.32 stays (2026-12-08) on
-#   the standard terms of a CRPS skill score against the probabilistic
-#   climatology (`reference` below, 0.477 on average over the validation
-#   dataset's scored frames): a skill score of 0.33 (ECMWF's headline
-#   ensemble score uses 0.25, 0.358 here), measured over every scored frame
-#   rather than one start's first leads; against the context climatology
-#   (`context_reference`, 0.422 over the multi-start frames) it is one of
-#   0.24. And flow matching's averaged curves cross it more steeply than
-#   0.35 (run 1 and noise 0.03: 0.0006-0.0007 a lead, against
-#   0.0003-0.0004), so their horizons' 5-95% intervals over the starts are
-#   half as wide (31 and 35 leads, against 70 and 61; seed 43's 30 at
-#   both). Persistence stays under it for one step from every start
-#   (0.24-0.31 at lead 1; an RMSE of 0.51 from frame 80 was just over 0.5),
-#   the mean field at no scored frame. Kept absolute rather than relative
-#   to either reference: relative to the climatology it is the same rule
-#   (0.3185-0.322 per lead, horizons within 1), and relative to the context
-#   climatology it would follow that reference's own per-lead wiggles
-#   (0.307-0.331), which moved flow matching's horizons by up to 7 leads
-#   and reordered two of them. Both references stay above 0.32 at every
-#   frame, so no lead of a horizon comes from the context's state alone.
+#   how many lead steps stay at or below it, of the CRPS averaged over the
+#   `multistart` starts (`multistart_crps_skill_horizon`, capped at its
+#   leads) and of the forecast from the context's end (`crps_skill_horizon`).
+#   Reported, the headline number, not ranked (since 2026-12-09; the rule
+#   ranks by the averaged curve's mean, `multistart`). On the CRPS rather
+#   than a member's RMSE because pointwise error penalizes a realistic
+#   forecast twice once it has lost the truth's phase -- for missing the
+#   truth's features and for placing its own where the truth has none -- and
+#   so favors forecasts that smooth toward the mean (the U-Net's RMSE
+#   saturates at ~1.45, Hankel DMD's damped forecast's at ~0.82); the CRPS
+#   is proper, credits an ensemble's spread, and is unbiased from two
+#   members on. 0.32 was set (2026-10-27) as half the mean field's CRPS from
+#   frame 80, the one start then scored (0.64 over the first 40 leads), and
+#   kept (2026-12-08) as a CRPS skill score of 0.33 against the
+#   probabilistic climatology (`reference` below, 0.477 on average over the
+#   validation dataset's scored frames; ECMWF's headline ensemble score uses
+#   0.25, 0.358 here), 0.24 against the context climatology
+#   (`context_reference`, 0.422 over the multi-start frames). Persistence
+#   stays under it for one step from every start (0.24-0.31 at lead 1), the
+#   mean field at no scored frame (README, "How candidates are ranked").
 # report_leads: lead times (1-based) also logged as scalars, besides the full
 #   per-step curve, for the forecast from the context's end and the
-#   multi-start curve (`multistart_crps_lead_<n>`); 40 is the longest
-#   characteristic period found in the EDA.
+#   multi-start curve (`multistart_crps_lead_<n>`), by the final scoring and
+#   at every validation during training; 40 is the longest characteristic
+#   period found in the EDA.
 #
 # multistart: the skill the selection rule ranks by (CLAUDE.md, "Data
 #   analysis"; src/mhd_surrogate/evaluation/selection.py's start_ensembles).
@@ -58,20 +43,36 @@
 #   dataset, frames 80-680; 47 on re16k_t400_0), each an ensemble
 #   (`monitor_members` at a validation during training, `ensemble_size`
 #   when scored), scored against the truth at the same frames; its CRPS
-#   averaged per lead over the starts. The horizon is that curve's, capped
-#   at `leads`; ties are broken by the averaged CRPS at `tie_break_lead`
-#   below the cap and by its mean over all `leads` at the cap. One
-#   trajectory's skill swings on its own events: every model's CRPS from
-#   frame 80 has a hump at leads 23-26, which a model ~0.04 better would
-#   clear, jumping from a horizon of ~12 to ~140, and frame 80 is the
-#   hardest of 32 starts for every flow-matching model (horizon 10-12, the
-#   median start's 42-50). Averaged over 16 starts the hump is gone
-#   (largest dip 0.007) and two disjoint halves of them rank the models
-#   alike. 237 = 917 - 680: every start reaches it, so every lead averages
-#   all of them. Past it only the earliest starts would remain, whose curve
-#   differs from the late ones' by ~0.02 at leads 151-200 (~0.01 on the
-#   average, ~50 leads of horizon on flow matching's flat curve), in
-#   opposite directions for the linear and the flow-matching models.
+#   averaged per lead over the starts. The rule ranks by that curve's mean
+#   over the `leads` (`multistart_crps_mean`, lower first; since
+#   2026-12-09, the curve's horizon before, `skill_threshold`, which is
+#   reported). On flow matching's flat curves the horizon was noisy: 25-34
+#   of the 237 leads lie within 0.01 of 0.32, so 0.01 of CRPS moved it by
+#   tens of leads. Between the kept checkpoints, the mean's difference was
+#   1.3-9.0 times its bootstrap sd over the starts where the horizon's was
+#   0.1-1.9 (latent_linear against Hankel DMD: 10.8 against 3.4), and over 8
+#   groups of a validation's member seeds it moved by 0.8-1.2% where the
+#   horizon moved by 6-10%. And the horizon misses the leads after it: on
+#   skill alone the U-Net's 17 beat the linear models' 9 and 11, while its
+#   mean CRPS, its bulk flow lost, was twice theirs (0.91 against
+#   0.45-0.47). For an ensemble the mean is proper over every lead; for a
+#   deterministic model it is the absolute error, which a forecast smoothed
+#   toward the mean lowers once the phase is lost (flow matching noise
+#   0.03's ensemble mean: 0.49, against 0.67 for one of its members and
+#   0.33 for the ensemble), so among deterministic candidates it rewards
+#   damping, which the gate's physics guardrails bound. One trajectory's
+#   skill swings on its own events: every model's CRPS from frame 80 has a
+#   hump at leads 23-26, which a model ~0.04 better would clear, jumping
+#   from a horizon of ~12 to ~140, and frame 80 is the hardest of 32 starts
+#   for every flow-matching model (horizon 10-12, the median start's
+#   42-50). Averaged over 16 starts the hump is gone (largest dip 0.007)
+#   and two disjoint halves of them rank the models alike. 237 = 917 - 680:
+#   every start reaches it, so every lead averages all of them, and the
+#   mean weighs every start alike. Past it only the earliest starts would
+#   remain, whose curve differs from the late ones' by ~0.02 at leads
+#   151-200 (~0.01 on the average, ~50 leads of horizon on flow matching's
+#   flat curve), in opposite directions for the linear and the
+#   flow-matching models.
 #   stride 20 (40 until 2026-11-25): twice the starts, each with its own
 #   members' draws, halve the per-epoch horizon's noise (`monitor_members`
 #   below), and the starts' phases of the flow's coherent oscillation
@@ -84,8 +85,9 @@
 #   with 20, 0.05-0.21 with 40 (up to 0.55 with 44). Insurance, not a
 #   measured bias: over the 31 starts the phase explains 2-20% of a
 #   start's CRPS at lead 10 (README, "The stride").
-#   bootstrap: the final scoring's interval of that horizon over the starts
-#   (`_p05`, `_p95`; src/mhd_surrogate/evaluation/bootstrap.py), a circular
+#   bootstrap: the final scoring's intervals over the starts of the
+#   curve's mean and of its horizon (`_p05`, `_p95`;
+#   src/mhd_surrogate/evaluation/bootstrap.py), a circular
 #   block bootstrap of runs of `block` consecutive starts (neighbours share
 #   the trajectory's events; 8, 160 frames, as 4 were at stride 40),
 #   `resamples` resamples drawn from `seed`.
@@ -239,7 +241,9 @@
 #   62-93 over 8 disjoint pairs, at stride 40), with 4 by ~11; at stride
 #   20, with each start's own seeds, 4 members move it by 4.4-7.4 over 8
 #   groups of seeds (2 by 6.6-18), for 8.8 s per validation (run 1, RTX
-#   3060, 2026-11-25). The usable fraction pools the validations'
+#   3060, 2026-11-25); the curve's mean, which the rule ranks by since
+#   2026-12-09, by 0.0025-0.0041 (0.8-1.2%; seeds 42 and 43 of one recipe
+#   differ by 0.015). The usable fraction pools the validations'
 #   `rollouts`, not these members.
 # member_batch: members sampled per call in the scoring by a model that can
 #   batch them (`predict_members`, `predict_device_blocks`), 1 = one member
@@ -264,12 +268,6 @@
 #   early stopping, so a DVC param of the train stage once a stochastic
 #   model is canonical; 1 samples every member alone, as the validations
 #   before it did.
-#
-# tie_break_lead: the multi-start skill's tie-break below the cap: its
-#   averaged CRPS at this lead (at the cap, its mean over the `multistart`
-#   leads; CLAUDE.md, "Data analysis"); early stopping and the
-#   hyperparameter search maximize the rule as one number
-#   (`selection_score`).
 #
 # gate: the bar the canonical model must still meet when the DVC pipeline
 #   retrains it (src/mhd_surrogate/evaluation/gate.py, the `gate` stage),
@@ -300,11 +298,11 @@
 #   medians (0.2276, 0.6854, 2.691, 2.147; re-frozen 2026-11-27 from its
 #   forecast from the context's end, 0.2635, 0.7276, 2.623, 2.097, its
 #   worst start for the energy and enstrophy errors: over 31 starts they
-#   span 0.206-0.264). The gate has no skill floor yet: a closed-form fit's
+#   span 0.206-0.264). The gate has no skill limit yet: a closed-form fit's
 #   retrain is the same model. Once an iterative model is canonical, its
-#   multi-start skill horizon gets one, its score less the spread of its
-#   five finalist seeds' horizons on validation (seeds 42 and 43 of flow
-#   matching differed by 15% in horizon).
+#   multi-start mean CRPS gets one, its score plus the spread of its five
+#   finalist seeds' on validation (seeds 42 and 43 of flow matching
+#   differed by 4.5%, 0.332 and 0.347).
 #
 # reference: the probabilistic climatology, the reference forecast of the
 #   CRPS skill scores (`multistart_crpss_*`; reported, not selected on;
@@ -333,9 +331,10 @@
 #   The base rule decides; another winner under any of them says the
 #   finalists are inseparable at the rule's resolution, which calls for
 #   cross-validation over the realizations. Not read by training or the
-#   scoring. Each a step either side that the data can resolve:
-#   `skill_threshold` 0.32 +- 0.02, where flow matching's horizon moves
-#   most (77 at 0.32, 39 at 0.30, 110 at 0.34 for run 1); `usable_threshold`
+#   scoring. The skill has no number to move: the rule ranks by the mean
+#   CRPS over every lead every start reaches (`multistart`; the skill
+#   threshold moved to 0.30 and 0.34 until 2026-12-09). Each a step either
+#   side that the data can resolve: `usable_threshold`
 #   0.8 +- 0.1, two standard errors of the pooled rollouts' share at 0.8
 #   for a stochastic model's 62 (0.05; 1.4 for a deterministic model's 31),
 #   the fraction the finalists are ranked and gated on; `max_ratio`
@@ -390,7 +389,6 @@ ensemble_size: 8
 monitor_members: 4
 member_batch: 1
 monitor_batch: 128
-tie_break_lead: 10
 reference:
   path: data/processed/reference_crps.json
   member_stride: 10
@@ -405,7 +403,6 @@ gate:
   min_scores:
     usable_rollout_fraction: 0.8
 sensitivity:
-  skill_threshold: [0.30, 0.34]
   usable_threshold: [0.7, 0.9]
   max_ratio: [1.5, 3.0]
   max_offset: [0.75, 1.25]

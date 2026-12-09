@@ -61,8 +61,8 @@ class StartSkill:
 
     @property
     def curve(self) -> np.ndarray:
-        """The CRPS averaged over the starts, per lead: what the skill
-        horizon is measured on."""
+        """The CRPS averaged over the starts, per lead: its mean is what the
+        selection rule ranks by, and the skill horizon is measured on it."""
         return self.crps.mean(axis=0)
 
     @property
@@ -81,19 +81,23 @@ class StartSkill:
     def scores(
         self, threshold: float, report_leads: list[int], bootstrap: BlockBootstrap
     ) -> dict[str, float]:
-        """The `multistart_*` scores: the skill horizon of the averaged
-        curve (capped at its leads), its bootstrap interval over the starts
-        (`_p05`, `_p95`), the averaged CRPS over every lead (the tie-break at
-        the cap) and at the `report_leads` that fit, the calibration at them
-        for more than one member, and how many starts there were."""
+        """The `multistart_*` scores: the averaged curve's mean over every
+        lead (what the selection rule ranks by) and its skill horizon
+        (capped at its leads), each with its bootstrap interval over the
+        starts (`_p05`, `_p95`), the averaged CRPS at the `report_leads`
+        that fit, the calibration at them for more than one member, and how
+        many starts there were."""
         curve = self.curve
         low, high = bootstrap.interval(self.crps, threshold)
+        mean_low, mean_high = bootstrap.mean_interval(self.crps)
         scores = {
             "multistart_starts": float(len(self.starts)),
             "multistart_crps_skill_horizon": float(skill_horizon(curve, threshold)),
             "multistart_crps_skill_horizon_p05": low,
             "multistart_crps_skill_horizon_p95": high,
             "multistart_crps_mean": float(curve.mean()),
+            "multistart_crps_mean_p05": mean_low,
+            "multistart_crps_mean_p95": mean_high,
         }
         for lead in report_leads:
             if 1 <= lead <= len(curve):
@@ -185,10 +189,11 @@ def evaluate(
     The skill the selection rule ranks by comes from many starts, every
     `stride` frames from the context's end, `leads` lead times each
     (`protocol.skill_starts`, `selection.start_ensembles`): the
-    `multistart_*` scores (`StartSkill.scores`), the horizon of the CRPS
-    averaged over the starts, capped at `leads`, with its `bootstrap`
-    interval over the starts (`bootstrap.BlockBootstrap`, its defaults if
-    None), and the per-start curves (`Evaluation.multistart`).
+    `multistart_*` scores (`StartSkill.scores`), the CRPS averaged over the
+    starts and the leads, which the rule ranks by, and the horizon of the
+    one averaged over the starts, capped at `leads`, each with its
+    `bootstrap` interval over the starts (`bootstrap.BlockBootstrap`, its
+    defaults if None), and the per-start curves (`Evaluation.multistart`).
 
     With a `check`, every one of those starts is also rolled out for
     `check.steps` steps by its first `rollout_members` members' seeds (one

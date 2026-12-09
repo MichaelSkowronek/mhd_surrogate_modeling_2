@@ -37,10 +37,9 @@ CLIMATOLOGY = Climatology(
     source_datasets=["a"],
 )
 CHECK = UsableCheck(CLIMATOLOGY, steps=20, block_steps=5, max_ratio=2.0, slow_from=0)
-BASE = RuleSettings(skill_threshold=0.32, usable_threshold=0.8, max_ratio=2.0, max_offset=1.0)
+BASE = RuleSettings(usable_threshold=0.8, max_ratio=2.0, max_offset=1.0)
 MAX_SCORES = {"rollout_energy_rel_error": 0.3}
 NEIGHBOURS = {
-    "skill_threshold": [0.30, 0.34],
     "usable_threshold": [0.7, 0.9],
     "max_ratio": [1.5, 3.0],
     "max_offset": [0.75, 1.25],
@@ -67,7 +66,8 @@ def rollout(stable=20, offset=0.5, std=0.5, peaks=None, energy_error=0.1):
 
 def rising(first=0.105, step=0.01, leads=41, starts=2):
     """Multi-start curves whose average rises by `step` a lead from
-    `first`: at 0.32 the horizon is the leads up to it (22 by default)."""
+    `first`, its mean over the 41 leads first + 20 step (0.305 by
+    default)."""
     curve = first + step * np.arange(leads)
     return np.stack([curve - 0.01, curve + 0.01][:starts]) if starts == 2 else curve[None]
 
@@ -84,8 +84,6 @@ def test_the_variants_move_one_knob_at_a_time_in_the_rules_order():
 
     assert labels == [
         "base",
-        "skill_threshold 0.3",
-        "skill_threshold 0.34",
         "usable_threshold 0.7",
         "usable_threshold 0.9",
         "max_ratio 1.5",
@@ -93,15 +91,18 @@ def test_the_variants_move_one_knob_at_a_time_in_the_rules_order():
         "max_offset 0.75",
         "max_offset 1.25",
     ]
-    assert dict(variants(BASE, NEIGHBOURS))["max_offset 1.25"] == RuleSettings(0.32, 0.8, 2.0, 1.25)
-    assert list(KNOBS) == ["skill_threshold", "usable_threshold", "max_ratio", "max_offset"]
+    assert dict(variants(BASE, NEIGHBOURS))["max_offset 1.25"] == RuleSettings(0.8, 2.0, 1.25)
+    assert list(KNOBS) == ["usable_threshold", "max_ratio", "max_offset"]
 
 
 def test_a_variant_must_move_a_known_knob_off_the_base():
     with pytest.raises(ValueError, match="unknown knobs"):
         variants(BASE, {"block_steps": [50]})
+    # The skill has no threshold to move since it is the mean CRPS.
+    with pytest.raises(ValueError, match="unknown knobs"):
+        variants(BASE, {"skill_threshold": [0.30]})
     with pytest.raises(ValueError, match="base rule's own"):
-        variants(BASE, {"skill_threshold": [0.32]})
+        variants(BASE, {"max_ratio": [2.0]})
 
 
 def test_a_rollout_is_rejudged_from_its_stable_steps_and_band_scores():
@@ -147,16 +148,14 @@ def test_a_finalist_reaching_the_threshold_has_its_median_stable_steps_known():
     two_hot = closed("two", [rollout()] * 2 + [rollout(peaks=(1.8, 1.0))] * 2)
     tight = replace(BASE, max_ratio=1.5)
 
-    one = judge(one_hot, tight, CHECK, MAX_SCORES, 10, n_forecasts=4)
-    two = judge(two_hot, tight, CHECK, MAX_SCORES, 10, n_forecasts=4)
+    one = judge(one_hot, tight, CHECK, MAX_SCORES, n_forecasts=4)
+    two = judge(two_hot, tight, CHECK, MAX_SCORES, n_forecasts=4)
 
     assert one.usable_fraction == 0.75 and one.stable_steps == 20 and one.stable_steps_known
     assert two.usable_fraction == 0.5 and two.stable_steps == 10 and not two.stable_steps_known
     # Ranked on the bound, below a stable one.
-    assert two.score == pytest.approx(
-        selection_score(22, 0.195, 10, 20, 1.4, 0.5, 0.8, n_forecasts=4)
-    )
-    assert judge(one_hot, BASE, CHECK, MAX_SCORES, 10, n_forecasts=4).usable_fraction == 1.0
+    assert two.score == pytest.approx(selection_score(0.305, 10, 20, 1.4, 0.5, 0.8, n_forecasts=4))
+    assert judge(one_hot, BASE, CHECK, MAX_SCORES, n_forecasts=4).usable_fraction == 1.0
 
 
 def test_the_rule_settings_must_make_sense():
@@ -175,14 +174,14 @@ def test_a_rollouts_peak_ratio_is_the_larger_of_its_two_or_the_logged_one():
 def test_a_finalist_is_judged_on_its_pooled_rollouts():
     pooled = [rollout()] * 3 + [rollout(offset=1.1)]
 
-    judgement = judge(closed("dmd", pooled), BASE, CHECK, MAX_SCORES, 10, n_forecasts=4)
+    judgement = judge(closed("dmd", pooled), BASE, CHECK, MAX_SCORES, n_forecasts=4)
 
     assert judgement.usable_fraction == 0.75
-    assert judgement.horizon == 22
+    assert judgement.crps == pytest.approx(0.305)
     # 0.75 is under 0.8: ranked by its fraction, and failing the gate's
     # absolute check.
     assert judgement.score == pytest.approx(
-        selection_score(22, 0.195, 20, 20, 1.0, 0.75, 0.8, n_forecasts=4)
+        selection_score(0.305, 20, 20, 1.0, 0.75, 0.8, n_forecasts=4)
     )
     assert [f.split()[0] for f in judgement.failures] == [FRACTION] == ["usable_rollout_fraction"]
 
@@ -192,11 +191,11 @@ def test_a_finalist_reaching_the_threshold_needs_no_rollout_of_a_given_start():
     # its pooled rollouts are all its network's own.
     first_failed = closed("flow", [rollout(stable=5)] * 2 + [rollout()] * 8)
 
-    judgement = judge(first_failed, BASE, CHECK, MAX_SCORES, 10, n_forecasts=10)
+    judgement = judge(first_failed, BASE, CHECK, MAX_SCORES, n_forecasts=10)
 
     assert judgement.usable_fraction == 0.8 and judgement.passes
     assert judgement.score == pytest.approx(
-        selection_score(22, 0.195, 20, 20, 1.0, 0.8, 0.8, n_forecasts=10)
+        selection_score(0.305, 20, 20, 1.0, 0.8, 0.8, n_forecasts=10)
     )
 
 
@@ -207,18 +206,18 @@ def test_finalists_with_more_or_fewer_pooled_rollouts_are_weighted_alike():
     deterministic = closed("dmd", [rollout()] * 3 + [rollout(offset=1.1)], rising(0.055))
     generative = closed("flow", [rollout()] * 7 + [rollout(offset=1.1)])
 
-    decision = decide([deterministic, generative], BASE, CHECK, MAX_SCORES, 10)
+    decision = decide([deterministic, generative], BASE, CHECK, MAX_SCORES)
 
     assert decision.order == ["flow", "dmd"] and decision.winner == "flow"
     assert decision.judgements["dmd"].score == pytest.approx(
-        selection_score(27, 0.145, 20, 20, 1.0, 0.75, 0.8, n_forecasts=8)
+        selection_score(0.255, 20, 20, 1.0, 0.75, 0.8, n_forecasts=8)
     )
 
 
 def test_the_gate_reads_the_pooled_rollouts_relative_medians():
     worse = [rollout(energy_error=0.4)] * 2 + [rollout()]
 
-    judgement = judge(closed("worse", worse), BASE, CHECK, MAX_SCORES, 10, n_forecasts=3)
+    judgement = judge(closed("worse", worse), BASE, CHECK, MAX_SCORES, n_forecasts=3)
 
     assert judgement.usable_fraction == 1.0
     assert judgement.failures == ["rollout_energy_rel_error 0.4 over its limit 0.3"]
@@ -229,18 +228,18 @@ def test_the_winner_is_the_best_ranked_finalist_that_passes_the_gate():
     steady = closed("steady", [rollout()] * 4)
     weaker = closed("weaker", [rollout()] * 4, rising(0.205))
 
-    decision = decide([weaker, skilled_but_drifting, steady], BASE, CHECK, MAX_SCORES, 10)
+    decision = decide([weaker, skilled_but_drifting, steady], BASE, CHECK, MAX_SCORES)
 
     assert decision.order == ["steady", "weaker", "drifting"]
     assert decision.winner == "steady"
-    assert decision.judgements["weaker"].horizon == 12
+    assert decision.judgements["weaker"].crps == pytest.approx(0.405)
 
 
 def test_without_a_passing_finalist_there_is_no_winner_and_ties_keep_the_listed_order():
     a = closed("a", [rollout(offset=1.1)] * 4)
     b = closed("b", [rollout(offset=1.1)] * 4)
 
-    decision = decide([b, a], BASE, CHECK, MAX_SCORES, 10)
+    decision = decide([b, a], BASE, CHECK, MAX_SCORES)
 
     assert decision.order == ["b", "a"] and decision.winner is None
 
@@ -248,12 +247,12 @@ def test_without_a_passing_finalist_there_is_no_winner_and_ties_keep_the_listed_
 def test_finalists_need_distinct_names_and_rollouts_of_one_length():
     a = closed("a", [rollout()])
     with pytest.raises(ValueError, match="distinct names"):
-        decide([a, a], BASE, CHECK, MAX_SCORES, 10)
+        decide([a, a], BASE, CHECK, MAX_SCORES)
     with pytest.raises(ValueError, match="distinct names"):
-        decide([], BASE, CHECK, MAX_SCORES, 10)
+        decide([], BASE, CHECK, MAX_SCORES)
     longer = Finalist("b", rising(), [rollout()], 30, REFERENCE)
     with pytest.raises(ValueError, match="length"):
-        decide([a, longer], BASE, CHECK, MAX_SCORES, 10)
+        decide([a, longer], BASE, CHECK, MAX_SCORES)
 
 
 def test_finalists_judged_against_different_stability_references_dont_compare():
@@ -263,7 +262,7 @@ def test_finalists_judged_against_different_stability_references_dont_compare():
     old = closed("b", [rollout()], reference={"energy": 0.9496, "enstrophy": 31.03})
 
     with pytest.raises(ValueError, match="stability references"):
-        decide([a, old], BASE, CHECK, MAX_SCORES, 10)
+        decide([a, old], BASE, CHECK, MAX_SCORES)
 
 
 def test_the_same_reference_reduced_on_another_device_is_the_same():
@@ -281,7 +280,7 @@ def test_a_flip_names_the_setting_that_changes_the_winner():
     drifting = closed("drifting", [rollout(offset=1.1)] * 3 + [rollout()], rising(0.055))
     steady = closed("steady", [rollout()] * 4)
 
-    report = sensitivity([steady, drifting], BASE, NEIGHBOURS, CHECK, MAX_SCORES, 10)
+    report = sensitivity([steady, drifting], BASE, NEIGHBOURS, CHECK, MAX_SCORES)
 
     assert report.base.winner == "steady"
     assert report.flips() == ["max_offset 1.25"]
@@ -295,7 +294,7 @@ def test_a_tighter_stability_limit_can_drop_a_hotter_finalist():
     hot = closed("hot", [rollout(peaks=(1.8, 1.2))] * 4, rising(0.055))
     steady = closed("steady", [rollout()] * 4)
 
-    report = sensitivity([steady, hot], BASE, NEIGHBOURS, CHECK, MAX_SCORES, 10)
+    report = sensitivity([steady, hot], BASE, NEIGHBOURS, CHECK, MAX_SCORES)
 
     assert report.base.winner == "hot"
     assert report.flips() == ["max_ratio 1.5"]
@@ -307,28 +306,23 @@ def test_a_decision_on_a_clear_margin_holds_under_every_neighbour():
     steady = closed("steady", [rollout()] * 4)
     weaker = closed("weaker", [rollout()] * 4, rising(0.205))
 
-    report = sensitivity([weaker, steady], BASE, NEIGHBOURS, CHECK, MAX_SCORES, 10)
+    report = sensitivity([weaker, steady], BASE, NEIGHBOURS, CHECK, MAX_SCORES)
 
-    assert [d.winner for _, d in report.decisions] == ["steady"] * 9
+    assert [d.winner for _, d in report.decisions] == ["steady"] * 7
     assert report.flips() == [] and report.verdict_changes() == {}
 
 
-def test_the_skill_threshold_moves_the_horizons_and_can_reorder_them():
-    """`early` rises fast from a low start, `late` slowly from higher up:
-    at 0.30 `early` has the longer horizon, at 0.32 and 0.34 `late`."""
-    early = closed("early", [rollout()] * 4, rising(0.091, 0.02))
-    late = closed("late", [rollout()] * 4, rising(0.281, 0.002))
+def test_the_mean_crps_counts_every_lead_and_no_variant_moves_it():
+    """`early` is the sharper at the first leads and loses the truth fast
+    (the longer horizon at 0.32: 11 leads against none), `late` stays close
+    to it throughout (the lower mean CRPS): `late` wins, under every
+    variant alike."""
+    early = closed("early", [rollout()] * 4, rising(0.05, 0.025))
+    late = closed("late", [rollout()] * 4, rising(0.33, 0.0))
 
-    report = sensitivity([early, late], BASE, {"skill_threshold": [0.30, 0.34]}, CHECK, {}, 10)
+    report = sensitivity([early, late], BASE, NEIGHBOURS, CHECK, {})
 
-    horizons = {
-        label: (d.judgements["early"].horizon, d.judgements["late"].horizon)
-        for label, d in report.decisions
-    }
-    assert horizons == {
-        "base": (12, 20),
-        "skill_threshold 0.3": (11, 10),
-        "skill_threshold 0.34": (13, 30),
-    }
-    assert [d.winner for _, d in report.decisions] == ["late", "early", "late"]
-    assert report.flips() == ["skill_threshold 0.3"]
+    assert [d.winner for _, d in report.decisions] == ["late"] * 7
+    for _, decision in report.decisions:
+        assert decision.judgements["early"].crps == pytest.approx(0.55)
+        assert decision.judgements["late"].crps == pytest.approx(0.33)

@@ -3,12 +3,13 @@ starts.
 
 A run's final scoring logs every start's CRPS curve as the artifact
 `multistart/<dataset>.json` (src/mhd_surrogate/training/scoring.py). For
-finalists whose horizons are closer than their intervals, this resamples
-the same starts for every run (src/mhd_surrogate/evaluation/bootstrap.py)
-and prints how often each ranks first by the selection rule's skill: the
-capped horizon of the CRPS averaged over the starts, then its tie-break
-(`metrics.capped_skill`). The threshold, tie-break lead and bootstrap come
-from configs/evaluation/default.yaml, as the scoring's did.
+finalists whose skills are closer than their intervals, this resamples the
+same starts for every run (src/mhd_surrogate/evaluation/bootstrap.py) and
+prints how often each ranks first by the selection rule's skill, the lower
+CRPS averaged over the starts and the leads, with the interval of their
+difference. Each run's reported skill horizon is printed too, with its
+interval. The horizon's threshold and the bootstrap come from
+configs/evaluation/default.yaml, as the scoring's did.
 
 Usage:
     uv run scripts/evaluation/compare_multistart.py RUN_ID RUN_ID [RUN_ID ...]
@@ -28,7 +29,7 @@ import yaml
 
 import mlflow
 from mhd_surrogate.evaluation.bootstrap import BlockBootstrap
-from mhd_surrogate.evaluation.metrics import capped_skill
+from mhd_surrogate.evaluation.metrics import skill_horizon
 from mhd_surrogate.utils.logging_config import add_log_level_arg, setup_logging
 from mlflow import MlflowClient
 
@@ -48,7 +49,7 @@ def main() -> None:
         sys.exit("compare at least two runs")
 
     config = yaml.safe_load(args.config.read_text())
-    threshold, tie_break_lead = config["skill_threshold"], config["tie_break_lead"]
+    threshold = config["skill_threshold"]
     bootstrap = BlockBootstrap(**config["multistart"]["bootstrap"])
     mlflow.set_tracking_uri(args.tracking_uri)
     client = MlflowClient(args.tracking_uri)
@@ -69,15 +70,19 @@ def main() -> None:
         f"{bootstrap.block} starts"
     )
     for name, curve in zip(names, curves):
-        horizon, tie_break = capped_skill(curve.mean(axis=0), threshold, tie_break_lead)
+        averaged = curve.mean(axis=0)
+        mean_low, mean_high = bootstrap.mean_interval(curve)
         low, high = bootstrap.interval(curve, threshold)
-        print(f"  {name}: horizon {horizon} [{low:g}, {high:g}], tie-break CRPS {tie_break:.4f}")
+        print(
+            f"  {name}: mean CRPS {averaged.mean():.4f} [{mean_low:.4f}, {mean_high:.4f}], "
+            f"horizon {skill_horizon(averaged, threshold)} [{low:g}, {high:g}]"
+        )
     for (a, curve_a), (b, curve_b) in itertools.combinations(zip(names, curves), 2):
-        result = bootstrap.compare(curve_a, curve_b, threshold, tie_break_lead)
+        result = bootstrap.compare(curve_a, curve_b)
         low, high = result.difference
         print(
             f"  {a} vs {b}: first in {result.a_first:.0%} / {result.b_first:.0%} of the "
-            f"resamples, horizon difference [{low:g}, {high:g}]"
+            f"resamples, mean CRPS difference [{low:+.4f}, {high:+.4f}]"
         )
 
 

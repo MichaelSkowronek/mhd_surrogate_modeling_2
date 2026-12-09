@@ -162,7 +162,7 @@ class ValidationMonitor:
         self.dx, self.dy = grid_spacing(series.shape[2], series.shape[3])
         self.context_steps = cfg.data.context_steps
         self.skill_threshold = cfg.evaluation.skill_threshold
-        self.tie_break_lead = cfg.evaluation.tie_break_lead
+        self.report_leads = list(cfg.evaluation.report_leads)
         self.multistart = cfg.evaluation.multistart
         self.members = cfg.evaluation.monitor_members
         self.monitor_batch = cfg.evaluation.monitor_batch
@@ -179,7 +179,7 @@ class ValidationMonitor:
             self.context_steps,
             self.scale,
             self.skill_threshold,
-            self.tie_break_lead,
+            self.report_leads,
             self.dx,
             self.dy,
             self.multistart.stride,
