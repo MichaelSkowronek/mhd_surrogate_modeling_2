@@ -33,8 +33,9 @@ stages:
     outs:
       - data/processed/normalization_stats.json
 
-  # The real flow's climatology of its domain-mean velocity, from the
-  # training datasets only: the climatological drift band's reference
+  # The real flow's climatology, from the training datasets only: of its
+  # domain-mean velocity, the climatological drift band's reference, and of
+  # its energy and enstrophy, the level a rollout's are reported against
   # (src/mhd_surrogate/data/climatology.py). Small and cached, like the
   # stats.
   compute_climatology:
@@ -43,6 +44,10 @@ stages:
       - data/processed/re16k_t400.zarr
       - scripts/data/compute_climatology.py
       - src/mhd_surrogate/data/climatology.py
+      - src/mhd_surrogate/data/grid.py
+      - src/mhd_surrogate/evaluation/quantities.py
+      - src/mhd_surrogate/analysis/fields.py
+      - configs/analysis/grid.yaml
     params:
       - configs/data/re16k.yaml:
           - train_datasets

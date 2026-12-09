@@ -73,6 +73,8 @@ def test_pooled_rollouts_start_after_the_context():
         slow_std=[1.0, 1.0],
         max_window_offset=[0.1, 0.1],
         std_ratio_range=[(1.0, 1.0), (1.0, 1.0)],
+        quantity_level={"energy": 1.0, "enstrophy": 1.0},
+        quantity_window_range={"energy": (1.0, 1.0), "enstrophy": (1.0, 1.0)},
         n_windows=1,
         source_datasets=["a"],
     )

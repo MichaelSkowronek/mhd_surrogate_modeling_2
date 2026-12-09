@@ -4,7 +4,7 @@ import time
 import numpy as np
 import pytest
 
-from mhd_surrogate.data.climatology import climatology_from_series, domain_mean_series
+from mhd_surrogate.data.climatology import climatology_from_series, record_series
 from mhd_surrogate.evaluation.bootstrap import BlockBootstrap
 from mhd_surrogate.evaluation.evaluate import (
     StartSkill,
@@ -217,7 +217,7 @@ def usable_check(series, **kwargs):
     """Rollouts of 20 steps in 5-step blocks, judged against the climatology
     of the series' own 10-frame windows (white noise: offsets ~0.3 units)."""
     climatology = climatology_from_series(
-        {"series": domain_mean_series(series)}, ["u_x", "u_y"], 10, 5, 5
+        {"series": record_series(series, DX, DY)}, ["u_x", "u_y"], 10, 5, 5
     )
     defaults = dict(steps=20, block_steps=5, max_ratio=2.0, slow_from=0)
     return UsableCheck(climatology, **{**defaults, **kwargs})
@@ -839,7 +839,7 @@ def test_the_first_starts_rollout_begins_as_the_forecast_from_the_contexts_end()
     # A band over the forecast's whole length: the rollout's relative scores
     # are then the forecast's.
     climatology = climatology_from_series(
-        {"series": domain_mean_series(series)}, ["u_x", "u_y"], 20, 5, 5
+        {"series": record_series(series, DX, DY)}, ["u_x", "u_y"], 20, 5, 5
     )
     check = UsableCheck(climatology, steps=25, block_steps=5, slow_from=0)
     model = Offset(series, lambda lead, start: 0.05 * lead)

@@ -193,7 +193,10 @@
 #   slow-variability ratio, logged only -- the std of a rollout's
 #   `block_steps`-step block means within each `window_steps` window from
 #   step `slow_from` on, over the real windows' (flow matching 1.35-1.54,
-#   the real validation windows 0.76-1.57).
+#   the real validation windows 0.76-1.57). The climatology also records
+#   the real energy and enstrophy level over the same windows: a rollout's
+#   are reported against it, no limit here (2026-12-09: no model comes
+#   near the real windows' 0.7% and 2.3%; README, "Usable rollouts").
 #
 # usable_threshold: the selection rule's first key (metrics.py's
 #   selection_score): every validation whose window's rollouts (pooled over

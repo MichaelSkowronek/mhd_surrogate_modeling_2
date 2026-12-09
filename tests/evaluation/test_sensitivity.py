@@ -33,6 +33,8 @@ CLIMATOLOGY = Climatology(
     slow_std=[0.05, 0.1],
     max_window_offset=[0.3, 0.1],
     std_ratio_range=[(0.9, 1.1), (0.95, 1.05)],
+    quantity_level={"energy": 0.5, "enstrophy": 2.0},
+    quantity_window_range={"energy": (0.99, 1.01), "enstrophy": (0.98, 1.02)},
     n_windows=4,
     source_datasets=["a"],
 )
