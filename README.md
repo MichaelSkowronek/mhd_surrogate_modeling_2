@@ -25,7 +25,7 @@ Exploratory data analysis is done (tagged
 [`v0.1.0-eda-complete`](https://github.com/MichaelSkowronek/mhd_surrogate_modeling_2/releases/tag/v0.1.0-eda-complete)),
 and the dataset-level train/val/test split is implemented and verified
 against real data. The forecast-evaluation protocol and metrics are in place
-(see [Forecast evaluation](docs/evaluation.md#forecast-evaluation)), and the two baselines every model has to beat --
+(see [Forecast scores](docs/evaluation.md#forecast-scores)), and the two baselines every model has to beat --
 persistence and the mean field -- are fitted, checkpointed and scored on the
 validation dataset through the training entry point (see [Baselines](docs/models.md#baselines)). The
 first model with dynamics, DMD, beats both (see [DMD](docs/models.md#dmd)), and time-delay
@@ -34,7 +34,7 @@ the canonical model. The first neural network, a U-Net, is built and
 trained, with early stopping on validation, resumable training and a Ray
 Tune hyperparameter search (Optuna + ASHA; see [U-Net](docs/models.md#u-net)); stabilized by
 noise on its training inputs, it is the neural baseline. Candidates are
-judged from many starts (see [How candidates are ranked](docs/evaluation.md)): the skill
+judged from many starts (see [The selection rule](docs/evaluation.md#the-selection-rule)): the skill
 horizon from 31 starts on the validation dataset, every 20 frames, and
 stability and the physics guardrails on 3000-step rollouts from each, a
 rollout counting only if it stays bounded and its bulk flow stays within
@@ -44,7 +44,7 @@ model in a POD codec's latent space passes it and outranks Hankel DMD
 (skill horizon 11 against 9; see [Latent models](docs/models.md#latent-models)). The first generative
 model, latent flow matching, reaches horizons of 68-77, and one of its
 three kept checkpoints has the gate's 80% of usable rollouts (60 of 62;
-see [Pooled rollouts](docs/evaluation.md)). Its hyperparameter search is next; Hankel DMD
+see [Pooled rollouts](docs/evaluation.md#pooled-rollouts)). Its hyperparameter search is next; Hankel DMD
 stays canonical until the switch is decided after it. Serving is built: the
 canonical model is promoted from the experiment store to a model registry
 on the tracking server and served by a FastAPI service that streams
@@ -69,7 +69,10 @@ measurements behind them.
 
 Comments in the code that cite a section as `README, "<section>"`
 predate this split. Every such section now lives in one of the documents
-above, under the same name.
+above, under the same name, except three in `docs/evaluation.md`: "How
+candidates are ranked" is now "The selection rule", "Forecast evaluation"
+is "Forecast scores", and "The stride" is part of "Skill from many
+starts".
 
 ## Setup
 

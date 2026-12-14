@@ -65,15 +65,15 @@ training std):
 | `u_y` period error / peak power ratio | undefined / 0 | undefined / 0 | 0.15-0.19 / 0.95-1.14 | -- | -- |
 
 \* train datasets 0 and 10 scored against the validation targets, from
-[Forecast evaluation](evaluation.md#forecast-evaluation): the right dynamics, the wrong phase.
+[Forecast scores](evaluation.md#forecast-scores): the right dynamics, the wrong phase.
 † every 10th frame of the training datasets as an ensemble, its fair CRPS
 (not an absolute error) at the same frames: the reference of the CRPS skill
-score, not a model (see [Against a probabilistic climatology](evaluation.md)). Against it
+score, not a model (see [Against a probabilistic climatology](evaluation.md#against-a-probabilistic-climatology)). Against it
 persistence scores a skill score of ~0.37 at lead 1 and the mean field
 ~-0.43 at every lead: a point forecast pays for having no spread.
 ‡ the context's 80 frames as an ensemble, its fair CRPS at the same
 frames: the reference of the context skill score, not a model (see
-[Against the context](evaluation.md)). From this start it is no better than the
+[Against the context](evaluation.md#against-the-context)). From this start it is no better than the
 climatology over the first 10 leads, and a skill score of ~0.09 better
 past lead 40.
 
@@ -83,8 +83,7 @@ default; ~35-50 s each), logged as `train.<dataset>.*`. It answers what
 validation alone can't: whether a model can fit its own training data at all
 (if not, it's a bug or too little capacity, and tuning is pointless) and how
 large the train/validation gap is (memorizing trajectories instead of learning
-dynamics). It is a diagnostic, not a basis for decisions (see [How
-validation and test are used](evaluation.md)). The flow is chaotic, so even on its own
+dynamics). It is a diagnostic, not a basis for decisions (see [Train / val / test split](evaluation.md#train--val--test-split)). The flow is chaotic, so even on its own
 training trajectories a rollout decorrelates after a few dozen steps: the gap
 shows at short lead times and in the physics scores, not in late-lead RMSE.
 For the baselines it is a plumbing check, and comes out as expected:
@@ -220,7 +219,7 @@ What the sweep shows:
 - Energy error (~26%) doesn't depend on rank: the missing energy is in the
   turbulence no linear model carries forward, not in the truncated modes.
 
-**Selected: rank 750**, by the ranking rule in [How candidates are ranked](evaluation.md):
+**Selected: rank 750**, by the ranking rule in [The selection rule](evaluation.md#the-selection-rule):
 500 and 750 tie on skill horizon (5), 750 wins the tie-break on RMSE at lead
 10 (0.62 vs 0.64), and its physics scores stay within the guardrails of the
 previous default, rank 100 (energy +0.002, enstrophy -0.001, spectra better).
@@ -355,8 +354,7 @@ What the sweep shows:
   needed only at 80 delays and the two lowest ranks (1-2 modes); every other
   fit was stable as fitted.
 
-**Selected: 4 delays, rank 1000**, by the ranking rule in [How candidates
-are ranked](evaluation.md): three runs tie on skill horizon (7) -- 2 delays at rank 1000
+**Selected: 4 delays, rank 1000**, by the ranking rule in [The selection rule](evaluation.md#the-selection-rule): three runs tie on skill horizon (7) -- 2 delays at rank 1000
 and 1500, 4 delays at rank 1000 -- and 4 delays wins the tie-break on RMSE at
 lead 10 (0.571 vs 0.574 and 0.612). Its physics scores are all within the
 guardrails of the incumbent, plain DMD rank 750 (energy -0.002, enstrophy
@@ -452,8 +450,8 @@ of the domain.
   rolls out 3000 steps from 8 of them (every 80 frames from frame 80), and
   is scored with
   `evaluation.selection_scores`: the mean CRPS `c` over the starts and
-  leads (see [Skill from many starts](evaluation.md)), the rollouts' stable steps, peak
-  ratios and usable flags (see [Usable rollouts](evaluation.md)), folded into one
+  leads (see [Skill from many starts](evaluation.md#skill-from-many-starts)), the rollouts' stable steps, peak
+  ratios and usable flags (see [Usable rollouts](evaluation.md#usable-rollouts-and-the-climatological-drift-band)), folded into one
   `selection_score`, `T + (n + 1) * stable_steps + n / (1 + c)` for
   `n`-step rollouts, which orders like the rule exactly (one more stable
   step outweighs any CRPS; until 2026-12-09 `skill - c / (1 + c)` for the
@@ -537,7 +535,7 @@ skill horizon 10-12 on 3 draws of 5, so Hankel DMD stayed canonical (see
 "Robustness across seeds"). Judged from every start, as candidates are
 since 2026-11-27, it fails the gate: its bulk flow loses ~7%, so none of
 its 31 pooled rollouts stays in the climatological drift band
-(multi-start skill horizon 17; see [Usable rollouts](evaluation.md)). The
+(multi-start skill horizon 17; see [Usable rollouts](evaluation.md#usable-rollouts-and-the-climatological-drift-band)). The
 defaults in `configs/model/unet.yaml` are the hand-picked starting point
 plus input noise 0.1 and the full 30-epoch schedule for every run (patience
 30, so early stopping never ends a run: stable steps flip between epochs,
@@ -740,8 +738,7 @@ Against Hankel DMD under the selection rule:
 **Long rollouts are unstable**, for every U-Net trained so far. Rolled out
 from the validation context past the dataset's length (the model's own
 `predict` in 100-step blocks, domain-mean energy per block against the true
-validation range, 0.91-0.95; see [Long rollouts](evaluation.md) under [Forecast
-evaluation](evaluation.md#forecast-evaluation)):
+validation range, 0.91-0.95; see [Long rollouts](evaluation.md#long-rollouts) under [Forecast scores](evaluation.md#forecast-scores)):
 
 | steps | 0-100 | 100-200 | 200-300 | 500-600 | 900-1000 | 1400-1500 |
 |---|---|---|---|---|---|---|
@@ -767,7 +764,7 @@ What the search shows:
   guardrails catch it only after training. The physics are checked once,
   at the end, because they're too slow for every epoch. *Since fixed:* the
   selection rule now ranks by stable steps first, a check cheap enough for
-  every validation (see [How candidates are ranked](evaluation.md)). Re-scored under it,
+  every validation (see [The selection rule](evaluation.md#the-selection-rule)). Re-scored under it,
   the best trial is stable for 100 of the 837 validation steps (energy peak
   995x the truth's, enstrophy 4408x) and Hankel DMD for all 837 (peaks
   0.81x and 0.38x), so Hankel DMD now ranks first by the rule itself, not
@@ -859,8 +856,7 @@ unrefined (period 200, the segment length; 200 / 25.6 - 1 = 6.806). It is a
 spurious net cross-stream flow, not an oscillation, and neither the
 stability check nor the guardrails see it. (The fully trained models below
 drift far less; see there. Since then the period error is `nan` for a drift
-and `u_y_mean_offset` / `u_y_mean_std_ratio` measure it, see [Forecast
-evaluation](evaluation.md#forecast-evaluation).)
+and `u_y_mean_offset` / `u_y_mean_std_ratio` measure it, see [Forecast scores](evaluation.md#forecast-scores).)
 
 **Seeds and the full schedule** (sweep `13-40-27`). Two questions the
 first sweep left open: is noise 0.1's stability luck of one seed, and is it
@@ -990,7 +986,7 @@ Neither fix makes the recipe more robust; both make it worse, and noise
 #61, is far outside the truth's band for every U-Net (offset 0.3-85 truth
 stds, std ratio 2.2-8; a different realization scores <= 0.15 and
 0.98-1.02, Hankel DMD 0.07 and 0.41): a spurious net cross-stream flow,
-now a guardrail (see [How candidates are ranked](evaluation.md)) that no U-Net passes.
+now a guardrail (see [The selection rule](evaluation.md#the-selection-rule)) that no U-Net passes.
 (The domain-mean `u_x`, measured later on the surviving baseline, drifts as
 far: its bulk flow ends up 17 truth stds low, so the guardrail covers both
 channels since.)
@@ -1060,7 +1056,7 @@ that space and back is a **codec** (`src/mhd_surrogate/models/codec.py`): an
   are), and a codec checkpoint has `codec.json` instead of `model.json`, so it
   can't be loaded as a model by mistake.
 - **A finalist keeps its codec.** With no train + val refit (dropped
-  2026-12-04, [How validation and test are used](evaluation.md)), a latent finalist is
+  2026-12-04, [No refit on train + val](evaluation.md#no-refit-on-train--val)), a latent finalist is
   scored on test with the codec it was trained and validated with, fit on
   the training datasets only. Its five seeds share that codec, so their
   spread is the latent model's, the codec held fixed.

@@ -142,13 +142,13 @@ store, and `compute_stats` turns the zarr store plus the train split into
 same into `data/processed/climatology.json`, the real flow's range of its
 domain-mean velocity that the drift band judges rollouts against and the
 level of its energy and enstrophy that a rollout's are reported against
-(see [Usable rollouts](evaluation.md)); and `reference_crps` (`scripts/evaluation/`) turns the
+(see [Usable rollouts](evaluation.md#usable-rollouts-and-the-climatological-drift-band)); and `reference_crps` (`scripts/evaluation/`) turns the
 training datasets' frames and the validation dataset into
 `data/processed/reference_crps.json`, the probabilistic climatology's CRPS
 that the skill scores are read against, and `context_reference_crps` the
 validation dataset alone into `data/processed/context_reference_crps.json`,
-the context climatology's (see [Against a probabilistic climatology](evaluation.md) and
-[Against the context](evaluation.md)). DVC re-runs a stage only when its
+the context climatology's (see [Against a probabilistic climatology](evaluation.md#against-a-probabilistic-climatology) and
+[Against the context](evaluation.md#against-the-context)). DVC re-runs a stage only when its
 dependencies changed: the stats stage depends on just the `train_datasets` and
 `zarr_store` keys of `configs/data/re16k.yaml` (via `params`), so editing the
 val/test names doesn't invalidate it. `dvc.lock` pins the hash of every input
@@ -240,7 +240,7 @@ rank its validation sweep selected (see [Delay sweep](models.md#delay-sweep)):
   change moved the scores between commits. Its deps are the checkpoint, the
   data, the climatology, the evaluation code and the evaluation config. It
   rolls the model out from every multi-start start (the pooled rollouts,
-  see [Pooled rollouts](evaluation.md)).
+  see [Pooled rollouts](evaluation.md#pooled-rollouts)).
 - **`gate`** checks that the stored checkpoint's scores still meet the bar
   that made it canonical (`scripts/evaluation/gate_checkpoint.py`), and
   fails `dvc repro` if they don't. It reads `metrics.json` alone -- the
@@ -283,7 +283,7 @@ stage applies the selection rule's guardrails to the canonical model itself
 2x threshold, and in the climatological drift band) and the medians of
 their energy and enstrophy errors and spectrum distances within limits
 (`configs/evaluation/default.yaml`,
-`gate`; see [Pooled rollouts](evaluation.md)). When it fails, the command exits non-zero: `dvc repro` stops and
+`gate`; see [Pooled rollouts](evaluation.md#pooled-rollouts)). When it fails, the command exits non-zero: `dvc repro` stops and
 the stage stays stale in `dvc status`, while `gate.json` and the printed
 failures say what went wrong. That alone doesn't keep the failed model out
 of a commit: DVC locks each stage as it finishes, so `train` and `evaluate`
@@ -349,7 +349,7 @@ through Hydra multiruns and Ray Tune. DVC answers a different question for
 the few canonical artifacts: exactly what produced this, and is it still up
 to date? `dvc exp run` is deliberately not used for sweeps, so there aren't
 two experiment systems to look in. The final evaluation (score the frozen
-finalists' checkpoints on test, see [How validation and test are used](evaluation.md))
+finalists' checkpoints on test, see [The test evaluation](evaluation.md#the-test-evaluation))
 will become stages too, added only once the finalists are frozen and marked
 `frozen: true`, so `dvc repro` can never re-read the test set by accident.
 

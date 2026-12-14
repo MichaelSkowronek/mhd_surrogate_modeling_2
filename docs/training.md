@@ -219,7 +219,7 @@ stage, which had stored another ~900 MB copy of Hankel DMD's checkpoint each
 time (seven identical copies of the current one by 2026-10-21). The model belongs to the run that logged it, so pruning
 that run's checkpoint also takes it from any run reusing it. Models are not registered in the Model Registry automatically:
 registering every experiment would bury the meaningful versions, so only the
-shortlist and the test-set finalists (see [How validation and test are used](evaluation.md))
+shortlist and the test-set finalists (see [The test evaluation](evaluation.md#the-test-evaluation))
 get registered, deliberately. The model that is served is registered in a
 registry of its own, on the tracking server (see [Promotion](serving.md#promotion)). No input example is logged: one real frame is
 ~1 MB as JSON, and the signature already pins the shapes.
