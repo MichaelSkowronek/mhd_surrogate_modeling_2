@@ -24,32 +24,33 @@ never be read by any script, analysis included.
 Exploratory data analysis is done (tagged
 [`v0.1.0-eda-complete`](https://github.com/MichaelSkowronek/mhd_surrogate_modeling_2/releases/tag/v0.1.0-eda-complete)),
 and the dataset-level train/val/test split is implemented and verified
-against real data. The forecast-evaluation protocol and metrics are in place
-(see [Forecast scores](docs/evaluation.md#forecast-scores)), and the two baselines every model has to beat --
-persistence and the mean field -- are fitted, checkpointed and scored on the
-validation dataset through the training entry point (see [Baselines](docs/models.md#baselines)). The
-first model with dynamics, DMD, beats both (see [DMD](docs/models.md#dmd)), and time-delay
-(Hankel) DMD with 4 frames of context beats DMD (see [Hankel DMD](docs/models.md#hankel-dmd)) -- it is
-the canonical model. The first neural network, a U-Net, is built and
-trained, with early stopping on validation, resumable training and a Ray
-Tune hyperparameter search (Optuna + ASHA; see [U-Net](docs/models.md#u-net)); stabilized by
-noise on its training inputs, it is the neural baseline. Candidates are
-judged from many starts (see [The selection rule](docs/evaluation.md#the-selection-rule)): the skill
-horizon from 31 starts on the validation dataset, every 20 frames, and
-stability and the physics guardrails on 3000-step rollouts from each, a
-rollout counting only if it stays bounded and its bulk flow stays within
-the training records' range. Under that rule the U-Net fails the gate
-(its bulk flow leaves that range in all 31 rollouts), while a linear
-model in a POD codec's latent space passes it and outranks Hankel DMD
-(skill horizon 11 against 9; see [Latent models](docs/models.md#latent-models)). The first generative
-model, latent flow matching, reaches horizons of 68-77, and one of its
-three kept checkpoints has the gate's 80% of usable rollouts (60 of 62;
-see [Pooled rollouts](docs/evaluation.md#pooled-rollouts)). Its hyperparameter search is next; Hankel DMD
-stays canonical until the switch is decided after it. Serving is built: the
-canonical model is promoted from the experiment store to a model registry
-on the tracking server and served by a FastAPI service that streams
-forecasts, on a local Kubernetes cluster that Argo CD deploys from
-`main`, monitored by Prometheus, its alerts mailed (see [Serving](docs/serving.md#serving)).
+against real data. The two baselines every model has to beat, persistence
+and the mean field, are fitted, checkpointed and scored on the validation
+dataset through the training entry point (see [Baselines](docs/models.md#baselines)). The canonical
+model, the one the DVC pipeline trains, scores, gates and serves, is
+time-delay (Hankel) DMD with 4 frames of context (see [Hankel DMD](docs/models.md#hankel-dmd)).
+
+Candidates are judged on the validation dataset by one rule (see
+[The selection rule](docs/evaluation.md#the-selection-rule)): first by
+whether 80% of their 3000-step rollouts stay bounded with their bulk flow
+within the training records' range, then by the CRPS of forecasts from 31
+starts, every 20 frames. Physics guardrails on the same rollouts decide
+whether a candidate may replace the canonical model, and an iteratively
+trained one is judged by its recipe's seeds, not by one checkpoint. Under
+that rule the neural baseline, a U-Net, fails the gate (its bulk flow
+leaves that range in all its rollouts), a linear model in a POD codec's
+latent space passes it and outranks Hankel DMD, and the first generative
+model, latent flow matching, is far ahead on skill (a mean CRPS of
+0.33-0.35 against Hankel DMD's 0.47), with 4 of one recipe's 5 seeds
+through the gate (see [Where the models
+stand](docs/models.md#where-the-models-stand)). Its hyperparameter search
+is next; Hankel DMD stays canonical until the switch is decided after it.
+
+Serving is built: the canonical model is promoted from the experiment
+store to a model registry on the tracking server and served by a FastAPI
+service that streams forecasts, on a local Kubernetes cluster that Argo CD
+deploys from `main`, monitored by Prometheus, its alerts mailed (see
+[Serving](docs/serving.md#serving)).
 
 ## Documentation
 
@@ -63,7 +64,7 @@ measurements behind them.
 | [Exploratory data analysis](docs/eda.md) | the analysis suite's checks (incompressibility, spectra, autocorrelation, stationarity, DMD, POD, SPOD), running it, videos |
 | [Evaluation and model selection](docs/evaluation.md) | the train / val / test split, the forecast scores, how candidates are ranked and gated, the sensitivity check, the relation to the literature |
 | [Training](docs/training.md) | the Hydra config, normalization statistics, experiment tracking |
-| [Models](docs/models.md) | the baselines, DMD, Hankel DMD, the U-Net and its searches, the codecs, the latent models |
+| [Models](docs/models.md) | where the models stand; the baselines, DMD, Hankel DMD, the U-Net and its searches, the codecs, the latent models |
 | [Serving and deployment](docs/serving.md) | promotion, the forecast API, serve parity, the image, Kubernetes, continuous deployment, monitoring |
 | [Infrastructure](docs/infrastructure.md) | tests, logging, parallel backends, Docker and the tracking stack |
 

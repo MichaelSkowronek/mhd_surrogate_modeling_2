@@ -336,13 +336,12 @@ there. What code and decisions must respect:
   `evaluation.metrics.selection_score`, the selection rule as one number,
   never a training loss or another metric. The one exception is a codec
   (`models/codec.py`, the encode/decode pair a latent model works in), which
-  forecasts nothing: it early-stops on validation reconstruction RMSE. With
-  the frame given, the RMSE-optimal reconstruction is the frame itself, not
-  a smoothed mean as for an uncertain forecast. Choosing between codecs
-  (latent size, architecture, a VAE's KL weight) is still choosing a
-  forecaster: it goes by the `selection_score` of a latent model trained on
-  each. Reconstruction RMSE always favors the larger latent space and says
-  nothing about how forecastable that space is.
+  forecasts nothing: it early-stops on validation reconstruction RMSE,
+  whose optimum, the frame being given, is the frame itself, not a smoothed
+  mean. Choosing between codecs (latent size, architecture, a VAE's KL
+  weight) is still choosing a forecaster, by the `selection_score` of a
+  latent model trained on each, never by reconstruction RMSE, which always
+  favors the larger latent space.
 - Training entry points share `training/run.py`'s `run_training`
   (`train.py` and every Ray Tune trial call it). A change to what a run
   does goes there, not into `train.py`. NN-only code
@@ -365,6 +364,8 @@ there. What code and decisions must respect:
   its scores -- runs with `jax.deterministic_ops=true`
   (`utils/jax_determinism.py`, also set before the backend starts);
   exploration leaves it off for speed.
+- See `docs/models.md` for each model's design and results, its
+  "Where the models stand" for their current roles.
 
 ## Parallelism
 
