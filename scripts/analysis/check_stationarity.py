@@ -12,7 +12,7 @@ closest thing, but that's a human eyeballing one plot, not a quantified
 before/after comparison.
 
 The DNS discards a 400-step warm-up (spin-up) phase before the saved series
-begins (see the README's "Origin: from the 3D DNS to this dataset" section),
+begins (see docs/data.md's "Origin: from the 3D DNS to this dataset"),
 so a strong startup transient isn't expected in what's recorded -- but that
 was a design choice made upstream of this project, not something verified
 against the actual data here. This check does that verification: split

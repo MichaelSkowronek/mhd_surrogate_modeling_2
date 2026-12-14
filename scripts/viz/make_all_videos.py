@@ -1,8 +1,9 @@
 """Render a video for every dataset, in parallel.
 
 Each dataset's video is completely independent, so this dispatches them in
-parallel via mhd_surrogate.utils.parallel (see its docstring for how, and the
-README for why a distributed framework like Ray isn't warranted yet).
+parallel via mhd_surrogate.utils.parallel (see its docstring for how, and
+docs/infrastructure.md's "Parallel backends" for which backend suits which
+workload).
 
 Dataset names come from configs/analysis/split.yaml (same source as
 scripts/analysis/run_all_checks.py), not from --store directly, so the set of

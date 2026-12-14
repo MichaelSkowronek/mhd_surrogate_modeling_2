@@ -78,8 +78,8 @@ stages:
       nfiles: 293
     - path: scripts/training/train.py
       hash: md5
-      md5: 4cb0061c793acdea1ce994d1dffe6a22
-      size: 4077
+      md5: 2bbb1cf3485f0b57415d5f8a26014eb8
+      size: 4093
     - path: src/mhd_surrogate/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -138,8 +138,8 @@ stages:
       size: 7144
     - path: src/mhd_surrogate/evaluation/usable.py
       hash: md5
-      md5: 8ee2d2d5e87cd2c97896d01bfdb6a8f2
-      size: 12588
+      md5: 1fd7d0e952044ca7248f45eb6e5c47ac
+      size: 12627
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -210,8 +210,8 @@ stages:
       size: 3027
     - path: src/mhd_surrogate/utils/parallel.py
       hash: md5
-      md5: 12780c8a2ef5c2334e0873254eb1eac2
-      size: 8491
+      md5: ce22fea4e197a709bb3227246d41f0cd
+      size: 8495
     params:
       configs/data/re16k.yaml:
         context_steps: 80
@@ -343,8 +343,8 @@ stages:
       size: 1480
     - path: src/mhd_surrogate/evaluation
       hash: md5
-      md5: 6332a0e5113e81d50f1d33bf6e3f4d5c.dir
-      size: 198310
+      md5: 5801d52f38190e928b0c44e0ffecdb4e.dir
+      size: 198399
       nfiles: 17
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5
@@ -412,8 +412,8 @@ stages:
       size: 3027
     - path: src/mhd_surrogate/utils/parallel.py
       hash: md5
-      md5: 12780c8a2ef5c2334e0873254eb1eac2
-      size: 8491
+      md5: ce22fea4e197a709bb3227246d41f0cd
+      size: 8495
     params:
       configs/data/re16k.yaml:
         context_steps: 80
@@ -615,8 +615,8 @@ stages:
       size: 6419
     - path: src/mhd_surrogate/serving
       hash: md5
-      md5: 1c55bcee0601fb775b4c721db2da9830.dir
-      size: 62869
+      md5: 710b8fc6ad11a2d07e37424bcf58253c.dir
+      size: 62883
       nfiles: 9
     - path: src/mhd_surrogate/training/__init__.py
       hash: md5
@@ -660,8 +660,8 @@ stages:
       size: 2187
     - path: src/mhd_surrogate/utils/parallel.py
       hash: md5
-      md5: 12780c8a2ef5c2334e0873254eb1eac2
-      size: 8491
+      md5: ce22fea4e197a709bb3227246d41f0cd
+      size: 8495
     params:
       configs/data/re16k.yaml:
         context_steps: 80
@@ -762,8 +762,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/evaluation/reference.py
       hash: md5
-      md5: 195efeb4d07c41c7e98b5e9dea710441
-      size: 23117
+      md5: 6e2dcc3aede517764ee6cfc3d1bcc3a1
+      size: 23155
     - path: src/mhd_surrogate/utils/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -774,8 +774,8 @@ stages:
       size: 2187
     - path: src/mhd_surrogate/utils/parallel.py
       hash: md5
-      md5: 12780c8a2ef5c2334e0873254eb1eac2
-      size: 8491
+      md5: ce22fea4e197a709bb3227246d41f0cd
+      size: 8495
     params:
       configs/data/re16k.yaml:
         context_steps: 80
@@ -849,8 +849,8 @@ stages:
       size: 3769
     - path: src/mhd_surrogate/evaluation/reference.py
       hash: md5
-      md5: 195efeb4d07c41c7e98b5e9dea710441
-      size: 23117
+      md5: 6e2dcc3aede517764ee6cfc3d1bcc3a1
+      size: 23155
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -869,8 +869,8 @@ stages:
       size: 2187
     - path: src/mhd_surrogate/utils/parallel.py
       hash: md5
-      md5: 12780c8a2ef5c2334e0873254eb1eac2
-      size: 8491
+      md5: ce22fea4e197a709bb3227246d41f0cd
+      size: 8495
     params:
       configs/data/re16k.yaml:
         context_steps: 80

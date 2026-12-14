@@ -1,6 +1,6 @@
 """The probabilistic climatology: the reference forecast of the CRPS skill
-score (CRPSS), reported, not ranked (CLAUDE.md, "Data analysis"; README,
-"Forecast evaluation").
+score (CRPSS), reported, not ranked (CLAUDE.md, "Data analysis";
+docs/evaluation.md, "Against a probabilistic climatology").
 
 A CRPS says how far a forecast is from the truth; whether that is good
 depends on what a forecast that knows nothing of the context would score.
@@ -17,10 +17,10 @@ Its members are every `member_stride`-th frame of every training dataset,
 from frame 0, the same ensemble at every lead time and start: an
 unconditional climatology. WeatherBench 2 conditions its members on the
 date (the same day of 30 past years), since the atmosphere has a seasonal
-cycle; this flow has none (README, "Stationarity check"), so its members
+cycle; this flow has none (docs/eda.md, "Stationarity check"), so its members
 need no aligning, which the training records couldn't give anyway (the
 shortest has 907 frames, the validation dataset 917). The field
-decorrelates within 6-11 frames (README, "Temporal autocorrelation"), so
+decorrelates within 6-11 frames (docs/eda.md, "Temporal autocorrelation"), so
 frames 10 apart are nearly independent draws and denser ones add little:
 with every 20th frame instead of every 10th, a validation frame's CRPS
 moved by at most 0.003.

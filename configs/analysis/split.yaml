@@ -5,8 +5,8 @@
 # superseded now that model training itself uses a dataset-level split
 # instead (configs/data/re16k.yaml): 7 datasets used in full for training,
 # 1 held out in full for validation, 1 held out in full for final testing.
-# See the README's "Train / val / test split" section for that history and
-# the full reasoning behind it.
+# See docs/evaluation.md's "Train / val / test split" for the reasoning and
+# docs/eda.md's "Earlier: a per-dataset time split (retired)" for the history.
 #
 # re16k_t400_5 is excluded here for exactly that reason: it's
 # configs/data/re16k.yaml's `test_dataset`, and must never be read by any

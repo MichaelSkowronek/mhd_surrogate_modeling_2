@@ -1,14 +1,13 @@
 """Temporal power spectrum of the velocity field at a few fixed spatial points.
 
 A first, simple probe toward determining the slowest characterizing
-frequency of the flow, which will inform how the train/val/test sizes and
-the buffer are set (see the "Train+val / test split" and "Temporal
-autocorrelation" sections of the README, and CLAUDE.md's "Data analysis"
-section). check_autocorrelation.py already found a persistent quasi-periodic
-component pooled over the whole domain; this complements it with a
-per-point view (does the dominant period depend on where you look?) and,
-unlike autocorrelation, reads off periods directly as spectral peaks rather
-than inferring them from zero crossings.
+frequency of the flow, which informed the sizes and the buffer of the
+retired per-dataset split (see docs/eda.md's "Earlier: a per-dataset time
+split (retired)" and "Temporal autocorrelation"). check_autocorrelation.py
+already found a persistent quasi-periodic component pooled over the whole
+domain; this complements it with a per-point view (does the dominant period
+depend on where you look?) and, unlike autocorrelation, reads off periods
+directly as spectral peaks rather than inferring them from zero crossings.
 
 For each of a few grid points, computes the FFT of u_x(t) and u_y(t) at that
 point over each dataset's full recorded length -- like every

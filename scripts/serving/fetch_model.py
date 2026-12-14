@@ -29,7 +29,7 @@ DEFAULT_TRACKING = Path("configs/mlflow/server.yaml")
 
 # As in promote.py: large artifacts through the tracking server, not by
 # presigned URL to its object store, whose address resolves only inside the
-# compose network (README, "Tracking stack").
+# compose network (docs/infrastructure.md, "Tracking stack").
 os.environ.setdefault("MLFLOW_ENABLE_PROXY_MULTIPART_UPLOAD", "false")
 os.environ.setdefault("MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD", "false")
 

@@ -3,8 +3,8 @@ cross-dataset comparison table from the JSON summaries each check writes.
 
 Each (script, dataset) pair is completely independent, so this dispatches
 them in parallel via mhd_surrogate.utils.parallel, on a choice of backend
-(--backend sequential|processes|ray; see its docstring, and the README's
-"Parallel backends" section for measured timings).
+(--backend sequential|processes|ray; see its docstring, and
+docs/infrastructure.md's "Parallel backends" for measured timings).
 
 Usage:
     uv run scripts/analysis/run_all_checks.py

@@ -68,13 +68,6 @@ measurements behind them.
 | [Serving and deployment](docs/serving.md) | promotion, the forecast API, serve parity, the image, Kubernetes, continuous deployment, monitoring |
 | [Infrastructure](docs/infrastructure.md) | tests, logging, parallel backends, Docker and the tracking stack |
 
-Comments in the code that cite a section as `README, "<section>"`
-predate this split. Every such section now lives in one of the documents
-above, under the same name, except three in `docs/evaluation.md`: "How
-candidates are ranked" is now "The selection rule", "Forecast evaluation"
-is "Forecast scores", and "The stride" is part of "Skill from many
-starts".
-
 ## Setup
 
 This project uses [uv](https://docs.astral.sh/uv/) for dependency management.

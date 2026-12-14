@@ -12,7 +12,7 @@ to be scored against, so these are proxies:
   stays within +-0.03 stds of the mean and at 0.78-1.24 times the std.
 - **Forecast energy**: each streamed block's mean kinetic energy over the
   context's, the quantity the selection rule's stability check bounds
-  (README, "How candidates are ranked"): a blow-up shows as a growing
+  (docs/evaluation.md, "The selection rule"): a blow-up shows as a growing
   ratio. The real flow's 100-step blocks stay at 0.91-1.07 times their
   context's from every frame of the training and validation datasets;
   Hankel DMD's 3000-step forecasts from the selection rule's 31 validation

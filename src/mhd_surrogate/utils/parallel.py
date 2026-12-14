@@ -15,8 +15,8 @@ Two shapes of work, each with the same three backends (`BACKENDS`):
   backend.
 
 Ray is an optional dependency (the `ray` extra), imported only when asked
-for. See the README's "Parallel backends" section for measured timings and
-when each backend is the right choice.
+for. See docs/infrastructure.md's "Parallel backends" for measured timings
+and when each backend is the right choice.
 """
 
 from __future__ import annotations

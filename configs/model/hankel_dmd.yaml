@@ -5,7 +5,7 @@
 # float32: ~12 MB at the defaults, ~360 MB at delays 80, rank 1500).
 # The canonical model (dvc.yaml's `train` stage).
 name: hankel_dmd
-rank: 1000         # delay-embedded POD modes kept; selected by the validation sweep (README "Delay sweep")
+rank: 1000         # delay-embedded POD modes kept; selected by the validation sweep (docs/models.md, "Delay sweep")
 delays: 4          # frames per state = the model's window (<= context_steps); selected likewise
 spatial_rank: 750  # POD modes per frame, plain DMD's selected rank
 stabilize: true    # move eigenvalues outside the unit circle onto it

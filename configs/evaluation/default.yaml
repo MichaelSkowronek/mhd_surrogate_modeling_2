@@ -1,391 +1,160 @@
 # Scoring after training (src/mhd_surrogate/evaluation/evaluate.py): the
-# validation dataset, plus `train_datasets` as a sanity check.
+# validation dataset, plus `train_datasets` as a sanity check. Quoted names
+# are sections of docs/evaluation.md, which gives each key's reasons and
+# measurements; "The selection rule" states the rule these keys set. The
+# context length is part of the data protocol: data.context_steps.
 #
 # final: score the model in full at the end of a training run. The DVC
 #   `train` stage turns it off: its `evaluate` stage scores the stored
-#   checkpoint instead (scripts/evaluation/evaluate_checkpoint.py), so a
-#   change to the evaluation code re-scores the model instead of retraining
-#   it.
-# The context length is part of the data protocol: data.context_steps.
+#   checkpoint (scripts/evaluation/evaluate_checkpoint.py), so a change to
+#   the evaluation code re-scores the model instead of retraining it.
 #
-# skill_threshold: CRPS in units of the training std (for a deterministic
-#   model, a one-member ensemble, its absolute error); the skill horizon is
-#   how many lead steps stay at or below it, of the CRPS averaged over the
-#   `multistart` starts (`multistart_crps_skill_horizon`, capped at its
-#   leads) and of the forecast from the context's end (`crps_skill_horizon`).
-#   Reported, the headline number, not ranked (since 2026-12-09; the rule
-#   ranks by the averaged curve's mean, `multistart`). On the CRPS rather
-#   than a member's RMSE because pointwise error penalizes a realistic
-#   forecast twice once it has lost the truth's phase -- for missing the
-#   truth's features and for placing its own where the truth has none -- and
-#   so favors forecasts that smooth toward the mean (the U-Net's RMSE
-#   saturates at ~1.45, Hankel DMD's damped forecast's at ~0.82); the CRPS
-#   is proper, credits an ensemble's spread, and is unbiased from two
-#   members on. 0.32 was set (2026-10-27) as half the mean field's CRPS from
-#   frame 80, the one start then scored (0.64 over the first 40 leads), and
-#   kept (2026-12-08) as a CRPS skill score of 0.33 against the
-#   probabilistic climatology (`reference` below, 0.477 on average over the
-#   validation dataset's scored frames; ECMWF's headline ensemble score uses
-#   0.25, 0.358 here), 0.24 against the context climatology
-#   (`context_reference`, 0.422 over the multi-start frames). Persistence
-#   stays under it for one step from every start (0.24-0.31 at lead 1), the
-#   mean field at no scored frame (README, "How candidates are ranked").
-# report_leads: lead times (1-based) also logged as scalars, besides the full
-#   per-step curve, for the forecast from the context's end and the
-#   multi-start curve (`multistart_crps_lead_<n>`), by the final scoring and
-#   at every validation during training; 40 is the longest characteristic
-#   period found in the EDA.
+# skill_threshold: a CRPS in training stds (for a deterministic model its
+#   absolute error). The skill horizon, the leads at or below it, is
+#   reported, not ranked: `multistart_crps_skill_horizon` of the
+#   multi-start curve (capped at its leads), `crps_skill_horizon` of the
+#   forecast from the context's end. 0.32 is a CRPS skill score of 0.33
+#   against the probabilistic climatology ("The CRPS, averaged over the
+#   leads").
+# report_leads: leads (1-based) also logged as scalars, for the forecast
+#   from the context's end and the multi-start curve
+#   (`multistart_crps_lead_<n>`), by the final scoring and at every
+#   validation during training; 40 is the longest characteristic period
+#   found in the EDA.
 #
-# multistart: the skill the selection rule ranks by (CLAUDE.md, "Data
-#   analysis"; src/mhd_surrogate/evaluation/selection.py's start_ensembles).
-#   A forecast from every `stride` frames from the context's end, as many
-#   as are followed by `leads` frames of truth (31 on the validation
-#   dataset, frames 80-680; 47 on re16k_t400_0), each an ensemble
-#   (`monitor_members` at a validation during training, `ensemble_size`
-#   when scored), scored against the truth at the same frames; its CRPS
-#   averaged per lead over the starts. The rule ranks by that curve's mean
-#   over the `leads` (`multistart_crps_mean`, lower first; since
-#   2026-12-09, the curve's horizon before, `skill_threshold`, which is
-#   reported). On flow matching's flat curves the horizon was noisy: 25-34
-#   of the 237 leads lie within 0.01 of 0.32, so 0.01 of CRPS moved it by
-#   tens of leads. Between the kept checkpoints, the mean's difference was
-#   1.3-9.0 times its bootstrap sd over the starts where the horizon's was
-#   0.1-1.9 (latent_linear against Hankel DMD: 10.8 against 3.4), and over 8
-#   groups of a validation's member seeds it moved by 0.8-1.2% where the
-#   horizon moved by 6-10%. And the horizon misses the leads after it: on
-#   skill alone the U-Net's 17 beat the linear models' 9 and 11, while its
-#   mean CRPS, its bulk flow lost, was twice theirs (0.91 against
-#   0.45-0.47). For an ensemble the mean is proper over every lead; for a
-#   deterministic model it is the absolute error, which a forecast smoothed
-#   toward the mean lowers once the phase is lost (flow matching noise
-#   0.03's ensemble mean: 0.49, against 0.67 for one of its members and
-#   0.33 for the ensemble), so among deterministic candidates it rewards
-#   damping, which the gate's physics guardrails bound. One trajectory's
-#   skill swings on its own events: every model's CRPS from frame 80 has a
-#   hump at leads 23-26, which a model ~0.04 better would clear, jumping
-#   from a horizon of ~12 to ~140, and frame 80 is the hardest of 32 starts
-#   for every flow-matching model (horizon 10-12, the median start's
-#   42-50). Averaged over 16 starts the hump is gone (largest dip 0.007)
-#   and two disjoint halves of them rank the models alike. 237 = 917 - 680:
-#   every start reaches it, so every lead averages all of them, and the
-#   mean weighs every start alike. Past it only the earliest starts would
-#   remain, whose curve differs from the late ones' by ~0.02 at leads
-#   151-200 (~0.01 on the average, ~50 leads of horizon on flow matching's
-#   flat curve), in opposite directions for the linear and the
-#   flow-matching models.
-#   stride 20 (40 until 2026-11-25): twice the starts, each with its own
-#   members' draws, halve the per-epoch horizon's noise (`monitor_members`
-#   below), and the starts' phases of the flow's coherent oscillation
-#   (domain-mean u_y) spread on any dataset. Its period is 24.8-36.3 frames
-#   on the readable datasets (25.1 on validation) and its phase drifts
-#   little, so a stride near a whole period bunches the starts: 40 would
-#   for a period of ~38 or more, which the test dataset's could be (it
-#   can't be looked at); 20 advances 0.5-0.83 cycles for any period of
-#   24-40. The starts' mean resultant length (1 = one phase) is 0.00-0.08
-#   with 20, 0.05-0.21 with 40 (up to 0.55 with 44). Insurance, not a
-#   measured bias: over the 31 starts the phase explains 2-20% of a
-#   start's CRPS at lead 10 (README, "The stride").
-#   bootstrap: the final scoring's intervals over the starts of the
-#   curve's mean and of its horizon (`_p05`, `_p95`;
-#   src/mhd_surrogate/evaluation/bootstrap.py), a circular
-#   block bootstrap of runs of `block` consecutive starts (neighbours share
-#   the trajectory's events; 8, 160 frames, as 4 were at stride 40),
-#   `resamples` resamples drawn from `seed`.
-#   Each start's members have seeds of their own (`ensemble_size` below),
-#   so resampling the starts resamples the members' draws too: the interval
-#   covers which starts and which draws, not which network a retrain with
-#   another seed gives. Reported, not selected on.
+# multistart: the skill the rule ranks by (src/mhd_surrogate/evaluation/
+#   selection.py's start_ensembles): a forecast from every `stride` frames
+#   from the context's end, as many as are followed by `leads` frames of
+#   truth (31 on the validation dataset, 47 on re16k_t400_0), each an
+#   ensemble (`monitor_members` during training, `ensemble_size` when
+#   scored), its CRPS averaged per lead over the starts. The rule ranks by
+#   that curve's mean over the leads (`multistart_crps_mean`, lower first).
+#   237 = 917 - 680, so every start reaches every lead; a stride of 20
+#   spreads the starts over the phases of the flow's oscillation on any
+#   dataset ("Skill from many starts").
+#   bootstrap: the final scoring's intervals over the starts of the curve's
+#   mean and horizon (`_p05`, `_p95`; evaluation/bootstrap.py), a circular
+#   block bootstrap of runs of `block` consecutive starts, `resamples`
+#   resamples drawn from `seed`. They cover which starts and which members'
+#   draws, not which network another seed trains. Reported, not selected
+#   on.
 #
-# stability: how long a forecast stays bounded
-#   (src/mhd_surrogate/evaluation/stability.py). The forecast is cut into
-#   `block_steps`-step blocks; a block fails when its mean kinetic energy or
-#   enstrophy exceeds `max_ratio` times the validation truth's largest mean
-#   over `block_steps` consecutive scored frames, and `stable_steps` counts
-#   the steps before the first failing block. The truth's own 100-frame
-#   means vary by ~4% (energy) and ~14% (enstrophy) on the validation
-#   dataset, so 2x is a blow-up, not noise. The same blocks, reference and
-#   threshold judge the validation forecast and the `rollouts`. The
-#   reference is the truth's largest window wherever it starts (since
-#   2026-12-08), not its largest block counted from frame 80: those end in a
-#   remainder, its length set by the dataset's (37 frames on validation),
-#   whose mean strays further: it held the validation truth's largest, 0.6%
-#   (energy) and 5.1% (enstrophy) above any 100 consecutive frames'.
-#   Re-judged from their logged peak ratios against the window, the kept
-#   checkpoints' pooled rollouts keep their usable counts but flow matching
-#   run 1's (31 of 62, from 32).
-#   `neighbors`: early stopping and the search judge a validation with the
-#   2 * neighbors + 1 validations nearest it (shifted inward at the ends of
-#   the run), its usable fraction being the share of their rollouts usable
-#   (`rollouts` below), all of them pooled
-#   (src/mhd_surrogate/evaluation/selection.py's RunSelection): they keep a
-#   run's best validation, the best of many draws, and a validation's own
-#   rollouts are few, so judged alone a recipe usable half the time would
-#   show a usable validation somewhere in most runs; and a network usable
-#   at one epoch and not the next is a lucky draw a retrain is unlikely to
-#   repeat. 2 (5 validations, a sixth of a 30-epoch schedule) separated a
-#   lone stable epoch (0.2) from a stable stretch (0.6-1.0) in the U-Net
-#   runs; 1 can't tell a lone one (0.33) from much, 3 spans enough of the
-#   learning-rate schedule that the neighbors are no longer much the same
-#   network.
+# stability: how long a forecast stays bounded (evaluation/stability.py).
+#   Cut into `block_steps`-step blocks, a forecast fails at the first block
+#   whose mean energy or enstrophy exceeds `max_ratio` times the validation
+#   truth's largest mean over any `block_steps` consecutive scored frames;
+#   `stable_steps` counts the steps before it ("Usable rollouts and the
+#   climatological drift band").
+#   neighbors: during training a validation is judged with the
+#   2 * neighbors + 1 validations nearest it, their rollouts pooled
+#   (selection.py's RunSelection; "An epoch is judged with its
+#   neighbours").
 #
-# rollouts: what early stopping and the search judge stability by (CLAUDE.md,
-#   "Data analysis"; selection.py's monitor_rollouts): every validation
-#   rolls a model out for `steps` steps, past the data, from each of
-#   `monitor_starts` frames after the context's end (every 80 frames from
-#   frame 80 to frame 640 of the validation dataset; multiples of
-#   `multistart.stride`, each drawing its seed from that start's range),
-#   with a new seed at every validation (protocol.py's rollout_seed:
-#   failures follow the seed, so with one seed at every validation the
-#   usable fraction would measure that seed). A rollout is usable if it is
-#   stable over all `steps` and, over its first `drift_band.window_steps`,
-#   in the climatological drift band; `rollout_stable_steps` is the median
-#   over a validation's rollouts (`usable_threshold` below for how they
-#   rank). 8 (2, frames 80 and 400, until 2026-12-04): a run keeps its best
-#   validation, so what matters is how often the best of its ~30 windows
-#   reaches 0.8 by luck. Simulated for a recipe whose rollouts are usable
-#   with probability p at every epoch (30 validations), the best window
-#   reached it at p = 0.52 / 0.65 / 0.7 in 60% / 95% / 99% of runs with 2
-#   rollouts per validation (and the guard then: one of its own usable),
-#   in 0% / 26% / 63% with 8 (and `usable_threshold`'s guard below), and at
-#   p = 0.75 / 0.8 still in 94% / 100% (the kept flow-matching
-#   checkpoints' pooled rollouts are usable 52%, 65% and 97% of the time):
-#   half the runs reach it at p = 0.5 with 2, at p = 0.69 with 8.
-#   In a run whose epochs alternate at random between networks usable 50%
-#   and 95% of the time, the kept one is a 95% one in 97% of runs with 8
-#   (64% with 2). Rollouts batch well: on latent flow matching (RTX 3060,
-#   2026-12-04) a validation took 13.4 s, its 2 rollouts 7.0 s of it; 4
-#   took 8.0 s, 8 10.5 s (+3.5 s, ~22% of an epoch), 16 14.5 s.
-#   The final scoring rolls out from every `multistart` start instead
-#   (src/mhd_surrogate/evaluation/pooled.py, the validation dataset only):
-#   `members` trajectories per start for a stochastic model, its scoring
-#   seeds 1000 k and 1000 k + 1 (whose first leads are two of the skill's
-#   members), one for a deterministic model -- 62 and 31 rollouts on the
-#   validation dataset -- what the gate's absolute check counts and its
-#   relative scores take the median of (`gate` below). 2 per start: at a
-#   per-rollout survival of 0.9 the share of 62 has a standard error of
-#   ~0.04; one per start would test one seed per context, as served by
-#   default.
+# rollouts: stability during training (selection.py's monitor_rollouts).
+#   Every validation rolls the model out for `steps` steps from each of
+#   `monitor_starts` (frames after the context's end, multiples of
+#   `multistart.stride`: frames 80-640 of the validation dataset), with new
+#   seeds at every validation (protocol.py's rollout_seed). A rollout is
+#   usable if it is stable over all `steps` and in the drift band over its
+#   first `drift_band.window_steps`. The final scoring rolls out from every
+#   `multistart` start instead (evaluation/pooled.py): `members`
+#   trajectories per start for a stochastic model (its scoring seeds 1000 k
+#   and 1000 k + 1), one for a deterministic model, 62 and 31 rollouts on
+#   the validation dataset, which the gate judges ("Pooled rollouts").
 #
-# drift_band: the climatological drift band (src/mhd_surrogate/evaluation/
-#   usable.py): over a rollout's first `window_steps` steps, each channel's
-#   domain-mean velocity within `max_offset` units of the real flow's level
-#   and its std over time at most `max_std_ratio` units, the units and
-#   level those of `climatology` (src/mhd_surrogate/data/climatology.py,
-#   the compute_climatology DVC stage: the training datasets'
-#   `window_steps`-frame windows every `stride` frames). Against the
-#   climatology rather than the validation truth because the truth covers
-#   frames 80-916 only, which a rollout from a later start doesn't, while
-#   the real bulk flow declines through every record (~0.6 units per 1000
-#   frames); the first `window_steps` steps only, since later ones reach
-#   times since the records' start that no record shows. 837 = the
-#   validation forecast's length; the final scoring's pooled rollouts are
-#   scored over the same steps, their time spectra in 200-step Welch
-#   segments, which the window must hold. The unit is the windows' median
-#   std over time (u_x: 0.36% of the bulk flow, u_y: 0.0055). The limits keep the
-#   old band's: 1 unit is ~2.6x the largest real window's offset (u_x:
-#   0.34 in the 66 training windows, 0.30-0.38 for the validation ones; u_y
-#   <= 0.09), as the old 1 was ~3x a different realization's; 2 lets a
-#   forecast vary at most twice as much as the truth within a window (real
-#   windows: 0.85-1.19 on u_x, 0.97-1.02 on u_y). Measured on the kept
-#   checkpoints' 3000-step rollouts from all 31 starts (2026-11-26): in the
-#   band Hankel DMD and latent_linear 100%, flow matching 73-98% (seed 43's
-#   bulk flow sits ~0.6 units high). `block_steps` and `slow_from`: the
-#   slow-variability ratio, logged only -- the std of a rollout's
-#   `block_steps`-step block means within each `window_steps` window from
-#   step `slow_from` on, over the real windows' (flow matching 1.35-1.54,
-#   the real validation windows 0.76-1.57). The climatology also records
-#   the real energy and enstrophy level over the same windows: a rollout's
-#   are reported against it, no limit here (2026-12-09: no model comes
-#   near the real windows' 0.7% and 2.3%; README, "Usable rollouts").
+# drift_band: the climatological drift band (evaluation/usable.py). Over a
+#   rollout's first `window_steps` steps, each channel's domain-mean
+#   velocity stays within `max_offset` units of the real flow's level, and
+#   its std over time at most `max_std_ratio` units. The level and the
+#   unit are those of `climatology` (data/climatology.py, the
+#   compute_climatology DVC stage: the training datasets'
+#   `window_steps`-frame windows every `stride` frames, the unit their
+#   median std over time). `block_steps` and `slow_from` set the
+#   slow-variability ratio, which is only logged. A rollout's energy and
+#   enstrophy against the climatology's level are reported, with no limit
+#   ("Usable rollouts and the climatological drift band", "Energy and
+#   enstrophy against the real flow").
 #
-# usable_threshold: the selection rule's first key (metrics.py's
-#   selection_score): every validation whose window's rollouts (pooled over
-#   the `stability.neighbors` window, 40 rollouts) are usable at least this
-#   often ranks above every one that aren't, these by their fraction; then
-#   the pooled rollouts' median stable steps, then the validation's own
-#   skill. 0.8 as the stable fraction's floor was. A validation whose own
-#   rollouts are usable less often than this (7 of its 8 reach it) doesn't
-#   count as reaching it (ranked by its window's fraction below the
-#   threshold, still above every window short of it): its own are the only
-#   direct look at its network, and the window's fraction speaks for its
-#   neighbors'. The same threshold judges the final scoring's pooled
-#   rollouts (`gate` below) and the finalists (`sensitivity`).
+# usable_threshold: the rule's first key (metrics.py's selection_score). A
+#   validation whose window's pooled rollouts are usable at least this often
+#   ranks above every one whose aren't, and these rank by their fraction; a
+#   validation whose own rollouts fall short doesn't count as reaching it.
+#   The same threshold judges the pooled rollouts (`gate`) and the
+#   finalists.
 #
-# finalist_seeds: when a finalist recipe is promotable (since 2026-12-09;
-#   src/mhd_surrogate/evaluation/sensitivity.py's SeedRule). An iterative
-#   model is trained with seeds 0..first-1 (0-4) and promotable if all of
-#   them pass the gate's checks on validation; if at least `extend_at` (4)
-#   pass but not all, seeds first..first+extra-1 (5-9) are trained too, and
-#   it is promotable if at least `min_total` (8) of all of them pass; with
-#   fewer, it isn't. A closed-form model's one fit passes or doesn't.
-#   Seeds of one recipe differ as much as the recipes a search compares
-#   (flow matching noise 0.03's seeds 0-4: a mean CRPS of 0.329-0.343, 12
-#   to 62 of 62 rollouts usable, the most skilful seed the one that blows
-#   up), so the decision is between recipes: the promotable ones rank by
-#   their seeds' median mean CRPS, and the winner serves its best seed
-#   that passes. Five seeds can't tell a recipe passing 95% of the time
-#   from one passing 60% (4 of 5 leaves 0.34-0.99 in a 90% interval): a
-#   recipe passing 60% would be promoted 34% of the time by 4 of 5 alone,
-#   17% by this rule, which keeps one passing 95% at 97% (5 of 5 alone:
-#   8% and 77%) and trains 6-7 seeds on average. Fixed before any search
-#   used it, and no `sensitivity` knob: a recipe at the line gets the
-#   evidence a neighbour would call for (the passing share as a knob,
-#   tried first with neighbours 3 and 5 of 5, flips every recipe at 4 of 5
-#   whatever its seeds; it was dropped after it flipped noise 0.03's
-#   decision, see the README). Not read by training or the scoring.
+# finalist_seeds: when a finalist recipe is promotable
+#   (evaluation/sensitivity.py's SeedRule). An iterative model is trained
+#   with seeds 0..first-1 and is promotable if all of them pass the gate's
+#   checks on validation. If at least `extend_at` pass but not all, seeds
+#   first..first+extra-1 are trained too, and it needs `min_total` of all
+#   of them; with fewer it isn't promotable. A closed-form model's one fit
+#   passes or doesn't. Fixed before any search used it, and not a
+#   `sensitivity` knob ("Recipes, not checkpoints"). Not read by training
+#   or the scoring.
 #
-# ensemble_size: members a stochastic (generative) model forecasts when it
-#   is scored: from the context's end seeds 0..n-1, and from each
-#   `multistart` start seeds of its own, member m of the k-th start (the
-#   context's end the 0th) drawing 1000 k + m
-#   (src/mhd_surrogate/evaluation/protocol.py's start_seeds): one seed at
-#   every start would replay the same noise sequence from each (a step's
-#   noise comes from the seed and the step's index), and run 1's rollout
-#   failures clustered by seed, not by start. The skill horizon and the
-#   ensemble scores (CRPS, spread vs error; see
-#   src/mhd_surrogate/evaluation/ensemble.py) are the ensemble's, and every
-#   score of a single trajectory -- RMSE, physics,
-#   drift, stability -- is the median over its members: each member is one
-#   trajectory as `predict` gives it (the ensemble mean would be smooth and
-#   fail the physics), and no single member, lucky or blown up, decides.
-#   Each member's own validation scores are kept too (`val.member_<seed>`,
-#   of the forecast from the context's end), reported: the gate's absolute
-#   check counts the pooled `rollouts` instead. A deterministic model has a
-#   single member whatever this says, so it doesn't change their scores.
+# ensemble_size: members a stochastic model forecasts when it is scored:
+#   seeds 0..n-1 from the context's end, seeds 1000 k + m from the k-th
+#   multi-start start (protocol.py's start_seeds). The CRPS and the spread
+#   are the ensemble's. Every single-trajectory score (RMSE, physics, drift,
+#   stability) is the median over its members, and each member's own
+#   validation scores are logged (`val.member_<seed>`) ("Members and
+#   seeds").
 # monitor_members: members a stochastic model forecasts at every validation
-#   during training (src/mhd_surrogate/training/run.py's ValidationMonitor:
-#   early stopping, the search), from the context's end and from every
-#   `multistart` start, scored like the ensemble above, with seeds of their
-#   own: member m of the k-th start draws 1000 k + 500 + m, the same at
-#   every validation and never a scored member's. Early stopping keeps the
-#   epoch whose members look best, so scoring those again would flatter it:
-#   the kept flow-matching runs' selection seeds (0 and 1, from frame 80)
-#   scored 0.7-1.2 sd better at lead 10 than 31 fresh pairs at the kept
-#   epoch (2026-11-25). 4: with 2, the fewest the CRPS is unbiased
-#   from, one network's multi-start horizon moved by ~19 leads (sd) from
-#   one pair of seeds to the next on flow matching's flat curves (run 1:
-#   62-93 over 8 disjoint pairs, at stride 40), with 4 by ~11; at stride
-#   20, with each start's own seeds, 4 members move it by 4.4-7.4 over 8
-#   groups of seeds (2 by 6.6-18), for 8.8 s per validation (run 1, RTX
-#   3060, 2026-11-25); the curve's mean, which the rule ranks by since
-#   2026-12-09, by 0.0025-0.0041 (0.8-1.2%; seeds 42 and 43 of one recipe
-#   differ by 0.015). The usable fraction pools the validations'
-#   `rollouts`, not these members.
-# member_batch: members sampled per call in the scoring by a model that can
-#   batch them (`predict_members`, `predict_device_blocks`), 1 = one member
-#   per call. Batching can change float rounding, which a long forecast
-#   amplifies, and a member is the one served for its seed only when
-#   sampled alone on the serving device, so the scoring stays at 1. It is
-#   part of what reproduces an ensemble's scores (a DVC param once a
-#   stochastic model is canonical, like ensemble_size and monitor_members;
-#   none can change a deterministic model's).
-# monitor_batch: the same for the validations during training (early
-#   stopping, the search), where throughput matters and a member needn't be
-#   the served one: the members of a validation are sampled in one call up
-#   to this many, the trajectories of several `multistart` starts together
-#   by a model that can (`predict_device_batch`). Measured for latent flow
-#   matching on the RTX 3060 (2026-11-23): a step of 1 member takes 1.2 ms,
-#   of 2 members 2.0 ms, of 32 members 4.7 ms, of 64 members 4.8 ms, so 64
-#   cost hardly more than 2; 128 makes the multi-start skill's 31 starts x
-#   4 members one call (run 1's validation: 8.8 s, against 9.7 s in calls
-#   of 64). A model that holds its forecasts' frames on the device bounds
-#   it (`max_device_batch`: the U-Net's 16, which then takes 37.5 s per
-#   validation). Part of what reproduces an iterative model's
-#   early stopping, so a DVC param of the train stage once a stochastic
-#   model is canonical; 1 samples every member alone, as the validations
-#   before it did.
+#   during training (training/run.py's ValidationMonitor), from every
+#   start, with seeds 1000 k + 500 + m: the same at every validation, and
+#   never a scored member's, since early stopping chose the epoch on them.
+# member_batch: members sampled per call in the scoring, where 1 samples
+#   each alone. A member is the one served for its seed only when it is
+#   sampled alone on the serving device, so the scoring stays at 1.
+# monitor_batch: the same for the validations during training, where
+#   throughput matters: up to this many trajectories, of several starts,
+#   go in one call to a model that can take them (`predict_device_batch`).
+#   A model that holds its frames on the device bounds it
+#   (`max_device_batch`).
+#   None of these four changes a deterministic model's scores (it has one
+#   member). Once a stochastic model is canonical they become DVC params,
+#   monitor_batch one of the train stage.
 #
-# gate: the bar the canonical model must still meet when the DVC pipeline
-#   retrains it (src/mhd_surrogate/evaluation/gate.py, the `gate` stage),
-#   checked on its validation scores in metrics.json alone, those of the
-#   final scoring's pooled `rollouts`: every `min_scores` score at or above
-#   its limit, every `max_scores` one at or below it.
-#   `min_scores` is absolute. `usable_rollout_fraction` >= 0.8: at least
-#   80% of the pooled rollouts usable, stable over all their steps and in
-#   the climatological drift band -- a rollout that blows up or drifts is a
-#   broken forecast, served to whoever asks for that context and seed,
-#   whichever check it fails. Were each rollout broken with probability q,
-#   a stochastic model's 62 would pass 99% of the time at q = 0.1, 53% at
-#   q = 0.2 and 4% at q = 0.3 (a deterministic model's 31: 97%, 57%, 14%);
-#   the kept flow-matching checkpoints' rollouts are usable 52% (run 1),
-#   65% (seed 43) and 97% (noise 0.03) of the time (2026-11-26). The
-#   pooled rollouts are the stored network's own, from every start; an
-#   iterative model's training window around its kept epoch, an estimate
-#   of the same from few rollouts of its neighbors, isn't gated (it was
-#   until 2026-12-04, when the final train + val refit it vouched for was
-#   dropped).
-#   `max_scores` are relative: the median over the pooled rollouts' first
-#   `drift_band.window_steps` steps against the validation truth's scored
-#   frames, a typical rollout against the canonical model's -- frozen when
-#   a model becomes canonical, its scores then plus the margins a
-#   replacement may be worse by (0.03 energy/enstrophy errors, 0.05
-#   spectrum distances, about the spread a different realization scores),
-#   and changed only with the next switch. Current: Hankel DMD's pooled
-#   medians (0.2276, 0.6854, 2.691, 2.147; re-frozen 2026-11-27 from its
-#   forecast from the context's end, 0.2635, 0.7276, 2.623, 2.097, its
-#   worst start for the energy and enstrophy errors: over 31 starts they
-#   span 0.206-0.264). The gate has no skill limit yet: a closed-form fit's
-#   retrain is the same model. Once an iterative model is canonical, its
-#   multi-start mean CRPS gets one: its recipe's median over the five
-#   finalist seeds on validation plus twice their standard deviation (flow
-#   matching noise 0.03, 2026-12-09: 0.3366 + 2 x 0.0050 = 0.347). A
-#   retrain is a new draw of the recipe, so the limit is the recipe's, not
-#   the served seed's own score, the best of the passing seeds.
+# gate: the bar the canonical model must still meet when the pipeline
+#   retrains it (evaluation/gate.py, the `gate` stage), checked on
+#   metrics.json alone: every `min_scores` score at or above its limit,
+#   every `max_scores` one at or below it ("The selection rule").
+#   `min_scores` is absolute: at least 80% of the pooled rollouts usable.
+#   `max_scores` apply to medians over the pooled rollouts' first
+#   `drift_band.window_steps` steps. They are frozen when a model becomes
+#   canonical, as its scores then plus the margins (0.03 on the energy and
+#   enstrophy errors, 0.05 on the spectrum distances), and change only with
+#   the next switch or when what a score measures changes. Current: Hankel
+#   DMD's pooled medians 0.2276, 0.6854, 2.691 and 2.147. There is no skill
+#   limit while the canonical model is closed-form. An iterative one's is
+#   its recipe's median multi-start mean CRPS over its finalist seeds plus
+#   twice their standard deviation.
 #
-# reference: the probabilistic climatology, the reference forecast of the
-#   CRPS skill scores (`multistart_crpss_*`; reported, not selected on;
-#   src/mhd_surrogate/evaluation/reference.py): an ensemble of every
-#   `member_stride`-th frame of every training dataset (714 members), the
-#   same at every lead and start. Its CRPS against every scored frame of the
-#   validation dataset is the `reference_crps` DVC stage's output `path`.
-#   10: the field decorrelates within 6-11 frames, so denser frames add
-#   little (every 20th frame moved a frame's CRPS by at most 0.003) at
-#   ~5 min for the stage. Validation only: a training dataset's would have
-#   to leave its own frames out of the members.
+# reference: the probabilistic climatology, the reference of the CRPS skill
+#   scores (`multistart_crpss_*`, reported; evaluation/reference.py). Its
+#   members are every `member_stride`-th frame of every training dataset,
+#   the same at every lead and start. Its CRPS against the validation
+#   dataset's scored frames is the `reference_crps` DVC stage's output
+#   `path` ("Against a probabilistic climatology").
 #
 # context_reference: the context climatology, the reference of the
-#   `multistart_context_crpss_*` scores (reported, not selected on; same
-#   module): for each multi-start start, an ensemble of the context_steps
-#   frames before it, the context the forecast is given, the same at every
-#   lead -- what knowing the context's statistics alone scores. Its CRPS
-#   from every start to the end of the validation dataset is the
-#   `context_reference_crps` DVC stage's output `path`, its starts by the
-#   multi-start rule (`multistart`).
+#   `multistart_context_crpss_*` scores (reported; same module). Each
+#   start's context frames are its members. Its CRPS from every multi-start
+#   start is the `context_reference_crps` stage's output `path` ("Against
+#   the context").
 #
 # sensitivity: the neighbouring values of the rule's numbers that the
-#   decision between a search's finalists is re-checked under, one at a
-#   time (scripts/evaluation/check_sensitivity.py,
-#   src/mhd_surrogate/evaluation/sensitivity.py), from logged scores only.
-#   The base rule decides; another winner under any of them says the
-#   finalists are inseparable at the rule's resolution, which calls for
-#   cross-validation over the realizations. Not read by training or the
-#   scoring. The skill has no number to move: the rule ranks by the mean
-#   CRPS over every lead every start reaches (`multistart`; the skill
-#   threshold moved to 0.30 and 0.34 until 2026-12-09). Each a step either
-#   side that the data can resolve: `usable_threshold`
-#   0.8 +- 0.1, two standard errors of the pooled rollouts' share at 0.8
-#   for a stochastic model's 62 (0.05; 1.4 for a deterministic model's 31),
-#   the fraction the finalists are ranked and gated on; `max_ratio`
-#   (`stability.max_ratio`) 1.5 and 3, half and twice the excess over the
-#   truth's largest 100-frame mean that the limit of 2 allows: no real flow
-#   comes near either (every training and validation record's 100-frame
-#   means stay within 1.03 times the validation truth's largest,
-#   2026-12-08), and blow-ups go far past both (U-Net 30x), while flow
-#   matching's rollouts sit across them (run 1's peaks: median 1.99, 90th
-#   percentile 4.4; usable 22, 31, 43 of 62 at 1.5, 2, 3); `max_offset`
-#   (`drift_band.max_offset`) 1 +- 0.25 units, across the drift that
-#   fails flow matching's rollouts (seed 43's pooled rollouts: 32, 40 and
-#   51 of 62 usable at 0.75, 1 and 1.25). Under another `max_ratio` a
-#   rollout's stability over all its steps is exact (its peak ratio is
-#   over the whole rollout) but a failing one's stable steps are only
-#   bounded, which orders only finalists that fail the gate.
+#   decision between a search's finalists is re-made under, one at a time
+#   (scripts/evaluation/check_sensitivity.py, evaluation/sensitivity.py),
+#   from logged scores only: `usable_threshold`, `stability.max_ratio` and
+#   `drift_band.max_offset`, each a step either side that the data can
+#   resolve. The base rule decides; another winner under any of them makes
+#   the finalists inseparable at the rule's resolution. Not read by
+#   training or the scoring ("Does the decision survive its numbers?").
 #
-# train_datasets: train datasets also scored the same way, logged as
-#   `train.<name>.*` -- a sanity check of the fit and the train/val gap, not
-#   a basis for decisions, with the same multi-start skill (47 starts on
-#   re16k_t400_0). One by default (Hankel DMD: 15 s on the GPU, against
-#   12 s for the validation dataset); must be a subset of
-#   data.train_datasets.
+# train_datasets: training datasets also scored the same way, logged as
+#   `train.<name>.*`: a sanity check of the fit and the train/val gap, not a
+#   basis for decisions. Must be a subset of data.train_datasets.
 final: true
 skill_threshold: 0.32
 report_leads: [1, 10, 40, 100]
