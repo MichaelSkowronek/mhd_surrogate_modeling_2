@@ -1,14 +1,15 @@
 # Serving and deployment
 
-Promotion, the forecast API, serve parity, the image, Kubernetes, continuous deployment and monitoring.
+Promotion, the forecast API, serve parity, the image, Kubernetes, continuous
+deployment and monitoring.
 
 ## Serving
 
 The canonical model is served from the MLflow Model Registry on the tracking
-server (see [Tracking stack](infrastructure.md#tracking-stack)), not from the experiment store it was trained
-in, by a FastAPI service that streams forecasts, deployed to a local
-Kubernetes cluster that Argo CD keeps in the state `main` describes, and
-monitored by Prometheus and Grafana.
+server (see [Tracking stack](infrastructure.md#tracking-stack)), not from
+the experiment store it was trained in, by a FastAPI service that streams
+forecasts, deployed to a local Kubernetes cluster that Argo CD keeps in the
+state `main` describes, and monitored by Prometheus and Grafana.
 
 ### Promotion
 
@@ -53,28 +54,29 @@ ops) changes neither the hash nor the pin.
 
 **`champion` names what serves.** Promotion doesn't move the alias: the
 deployment's post-sync check does, once it has verified the version serving
-(see "Continuous deployment"). A version registered by a pull request that
-never merged is never pinned and never gets the alias.
+(see [Continuous deployment](#continuous-deployment)). A version registered
+by a pull request that never merged is never pinned and never gets the
+alias.
 
 It also attaches the training data's normalization statistics to the
 version (`reference_stats`), the reference the server measures input drift
-against (see "Monitoring").
+against (see [Monitoring](#monitoring)).
 
 **Why a second store.** The experiment store (the local sqlite one) holds
-every sweep's runs and models; the registry holds only what was promoted,
-on the stack built to be shared (Postgres, S3 artifacts, an HTTP API a
-cluster can reach) -- separate experiment and production registries, the
-"deploy models" pattern. Open-source MLflow can't copy a model version
-between stores (`copy_model_version` stays within one registry), so
-promotion copies the logged model itself: it finds the experiment store's
-logged model holding the checkpoint by content hash (`checkpoint_sha256`,
-which every training run tags, see [Experiment tracking (MLflow)](training.md#experiment-tracking-mlflow)),
-downloads it, hashes the checkpoint again and uploads it as a new logged
-model on the server. Only the identity fields of its MLmodel (model id, run
-id, artifact location) are rewritten to the copy's; the checkpoint, the
-code, the pinned requirements and the signature are the source's, byte for
-byte. The registry serves the artifact that was trained and gated, not a
-rebuild of it.
+every sweep's runs and models; the registry holds only what was promoted, on
+the stack built to be shared (Postgres, S3 artifacts, an HTTP API a cluster
+can reach) -- separate experiment and production registries, the "deploy
+models" pattern. Open-source MLflow can't copy a model version between
+stores (`copy_model_version` stays within one registry), so promotion copies
+the logged model itself: it finds the experiment store's logged model
+holding the checkpoint by content hash (`checkpoint_sha256`, which every
+training run tags, see [Experiment tracking
+(MLflow)](training.md#experiment-tracking-mlflow)), downloads it, hashes the
+checkpoint again and uploads it as a new logged model on the server. Only
+the identity fields of its MLmodel (model id, run id, artifact location) are
+rewritten to the copy's; the checkpoint, the code, the pinned requirements
+and the signature are the source's, byte for byte. The registry serves the
+artifact that was trained and gated, not a rebuild of it.
 
 **Lineage.** The copy is logged by a run in the server's
 `mhd-surrogate-promotions` experiment. The copy and its registered version
@@ -108,7 +110,7 @@ A FastAPI service (`src/mhd_surrogate/serving/app.py`):
 | `POST /v1/forecast?n_steps=837&members=2&block_steps=100` | body: the context as `.npy` (`application/x-npy`), float32 frames in raw units; response: the forecast streamed as `.npy` records (`application/x-npy-stream`); `seeds=4&seeds=9` instead of `members` chooses the members' seeds |
 | `GET /v1/model` | what is served: registered name and version, logged model, checkpoint hash, `window`, frame shape, whether it's stochastic, training and image commits, the request limits |
 | `GET /healthz` | liveness |
-| `GET /metrics` | Prometheus metrics (see "Monitoring") |
+| `GET /metrics` | Prometheus metrics (see [Monitoring](#monitoring)) |
 
 ```python
 from mhd_surrogate.serving.client import ForecastClient
@@ -121,17 +123,18 @@ forecast.seeds  # [its seed], derived from the context
 
 - **Arrays as `.npy`, streamed.** A frame is 2x1151x127 float32 (1.17 MB),
   an 837-step forecast ~1 GB. JSON (or base64) would inflate that and hold
-  the whole forecast in one document -- which is also why this isn't
-  `mlflow models serve`, whose `/invocations` takes and returns JSON
-  without streaming. The request body is one `.npy` record, the response a
-  stream of them (`serving/stream.py`): the forecast's blocks as
-  `rollout_blocks` produces them, member after member, so the server holds
-  one block (100 frames, ~117 MB, by default), and a model's streamed
-  forecast is the one it is scored on. The headers give the members and
-  their seeds, steps and block size (`X-Members`, `X-Seeds`, `X-Steps`,
-  `X-Block-Steps`) and the model version. NumPy reads the stream record by record; `serving/client.py`'s
-  `ForecastClient` does, and raises if a stream ends before every frame
-  arrived (the status is already 200 when a forecast fails mid-stream).
+  the whole forecast in one document -- which is also why this isn't `mlflow
+  models serve`, whose `/invocations` takes and returns JSON without
+  streaming. The request body is one `.npy` record, the response a stream of
+  them (`serving/stream.py`): the forecast's blocks as `rollout_blocks`
+  produces them, member after member, so the server holds one block (100
+  frames, ~117 MB, by default), and a model's streamed forecast is the one
+  it is scored on. The headers give the members and their seeds, steps and
+  block size (`X-Members`, `X-Seeds`, `X-Steps`, `X-Block-Steps`) and the
+  model version. NumPy reads the stream record by record;
+  `serving/client.py`'s `ForecastClient` does, and raises if a stream ends
+  before every frame arrived (the status is already 200 when a forecast
+  fails mid-stream).
 - **Validated input.** pydantic validates the parameters
   (`serving/schemas.py`), and the context is checked against the served
   model: float32, frames of its signature's shape, at least `window` of
@@ -208,13 +211,13 @@ the canonical checkpoint's forecast from the validation dataset's context
 through the service in process -- the app with the deployment's defaults,
 the `.npy` stream, the client reading it back -- for every step a request
 may ask for, the gate's 3000 (`evaluation.rollouts.steps`; the service's
-limit is the horizon the gate validated), and compares it, block by block
-as it streams, with the model's forecast of those steps in one call, seed
-0 (`parity.offline_forecast`): the forecast its streamed ones must equal,
-the served one and the gate's first pooled rollout, from the same context
-with seed 0 ([Pooled rollouts](evaluation.md#pooled-rollouts)). Until 2026-12-08 it compared the 837
-steps the validation truth covers, so the last 2163 steps a request may
-ask for went unchecked.
+limit is the horizon the gate validated), and compares it, block by block as
+it streams, with the model's forecast of those steps in one call, seed 0
+(`parity.offline_forecast`): the forecast its streamed ones must equal, the
+served one and the gate's first pooled rollout, from the same context with
+seed 0 ([Pooled rollouts](evaluation.md#pooled-rollouts)). Until 2026-12-08
+it compared the 837 steps the validation truth covers, so the last 2163
+steps a request may ask for went unchecked.
 
 - **The serving code is a dependency.** The stage's deps are what it runs
   (all of `serving/`, plus what it imports; checked like the other stages'
@@ -247,16 +250,16 @@ ask for went unchecked.
   window as the network sees it (normalized and padded), and on the CPU a
   step's result doesn't depend on the block length. Measured on the U-Net
   baseline: a largest difference of exactly 0 over the 837 steps the check
-  then covered. A neural
-  model that fails the stage serves another forecast for real (one
-  restarted from its own output frames at every boundary would, late in a
-  long forecast), to fix in its `predict_blocks`, not by loosening the
-  tolerance. What a switch to a neural model does need to revisit is the
-  time: the U-Net's check took 1 h 20 min on the CPU (two 837-step
-  forecasts, about 2.9 s a step), ~4.8 h over 3000 steps, and a CPU pod
-  would take as long per request. Where such a model is served decides where the stage runs; on a
-  GPU, which compiles each block length separately and doesn't reproduce
-  bits across compiles, exact parity would have to be measured again.
+  then covered. A neural model that fails the stage serves another forecast
+  for real (one restarted from its own output frames at every boundary
+  would, late in a long forecast), to fix in its `predict_blocks`, not by
+  loosening the tolerance. What a switch to a neural model does need to
+  revisit is the time: the U-Net's check took 1 h 20 min on the CPU (two
+  837-step forecasts, about 2.9 s a step), ~4.8 h over 3000 steps, and a CPU
+  pod would take as long per request. Where such a model is served decides
+  where the stage runs; on a GPU, which compiles each block length
+  separately and doesn't reproduce bits across compiles, exact parity would
+  have to be measured again.
 
 It replaced a different design: storing a reference forecast with each
 registered version and checking it when a pod starts. That would have
@@ -310,16 +313,17 @@ curl -s localhost:8080/v1/model  # the forecast service (Argo CD's UI: localhost
 
 A local cluster (kind, Kubernetes 1.37, one node) runs the forecast service
 as a production cluster would, and Argo CD keeps it in the state `main`
-describes (see "Continuous deployment").
+describes (see [Continuous deployment](#continuous-deployment)).
 
 **Manifests** (`deploy/k8s/`, Kustomize). `base/` is the service, free of
 anything environment-specific: namespace `mhd-serving`, Deployment,
-Service; `smoke-check/` the post-sync check (see "Continuous deployment").
+Service; `smoke-check/` the post-sync check (see [Continuous
+deployment](#continuous-deployment)).
 The overlays pin what varies: `overlays/kind/` is the deployed one,
 `overlays/ci/` CI's smoke deploy, built on it. Kustomize rather than a Helm
 chart: one service in two environments is a few patches on plain YAML, and a
 chart would add a templating language with nothing to template; Helm earns
-its keep for third-party charts (monitoring, next). `deploy/validate.sh`
+its keep for third-party charts (the monitoring stack). `deploy/validate.sh`
 checks every rendered manifest against the Kubernetes 1.37 API (kubeconform,
 strict: an unknown field is an error), in CI too.
 
@@ -331,9 +335,10 @@ strict: an unknown field is an error), in CI too.
   fetches it again.
 - A startup probe covers the model load (up to 5 minutes), readiness and
   liveness probe `/healthz`, which answers during a forecast.
-- One forecast at a time per pod (see "Forecast API"), so it scales by
-  replicas. Requests 2 CPUs and 2 GiB, a 3 GiB memory limit, no CPU limit: a
-  forecast uses every core it gets, and a limit would only throttle it.
+- One forecast at a time per pod (see [Forecast API](#forecast-api)), so it
+  scales by replicas. Requests 2 CPUs and 2 GiB, a 3 GiB memory limit, no
+  CPU limit: a forecast uses every core it gets, and a limit would only
+  throttle it.
 - A rollout starts the new pod before the old one goes
   (`maxUnavailable: 0`), so the service answers throughout, and a new pod
   that can't fetch its model (the tracking stack is down) leaves the old one
@@ -342,10 +347,11 @@ strict: an unknown field is an error), in CI too.
   emptyDirs), no capabilities, the runtime's default seccomp profile.
 
 **Three pins, all in git.** The kind overlay pins
-- the image tag: the content hash of the image's inputs (see "Image
-  publishing"), which the pre-commit hook `serving-image-pin` writes and a
-  test checks (`test_the_deployed_overlay_pins_the_image_built_from_this_commit`),
-  so a commit's overlay names the image CI built from that commit's code;
+- the image tag: the content hash of the image's inputs (see [Image
+  publishing](#image-publishing)), which the pre-commit hook
+  `serving-image-pin` writes and a test checks
+  (`test_the_deployed_overlay_pins_the_image_built_from_this_commit`), so a
+  commit's overlay names the image CI built from that commit's code;
 - the model version, `models:/mhd-surrogate/1`, not the alias: pods that
   resolve `@champion` as they start would serve two versions once the alias
   moves, a deployment change nobody reviewed. Through `configMapGenerator`,
@@ -354,7 +360,7 @@ strict: an unknown field is an error), in CI too.
 - next to it, the checkpoint's hash as `dvc.lock` records it
   (`MHD_MODEL_CHECKPOINT_MD5`): CI checks it is this commit's canonical
   checkpoint and the init container that the registry's version is tagged
-  with it (see "Promotion").
+  with it (see [Promotion](#promotion)).
 
 **Reaching the tracking server.** The registry runs on the host (the compose
 stack, port 5000). kind's node is a container on a Docker network whose
@@ -368,9 +374,9 @@ list). With the tracking stack in the cluster, its Service would replace
 this.
 
 **No Ingress.** kind maps the NodePorts to localhost (8080: the service,
-8081: Argo CD, 8082: Grafana). ingress-nginx, the usual local ingress controller, was
-retired in March 2026, and a Gateway API controller would route a single
-service on a single machine.
+8081: Argo CD, 8082: Grafana). ingress-nginx, the usual local ingress
+controller, was retired in March 2026, and a Gateway API controller would
+route a single service on a single machine.
 
 Measured: the kind overlay rolls out in ~11 s (fetching the 865 MB model
 from the compose stack and loading it); the smoke check and the parity check
@@ -401,9 +407,9 @@ reverted (`selfHeal`).
   through the NodePort), and only then can it merge; Argo CD then rolls out
   that very image. Model: the pull request that makes a model canonical or
   retrains it runs `promote.py`, which registers the gated checkpoint and
-  pins its version and hash in the kind overlay (see "Promotion"); merging
-  it deploys the new code and the checkpoint it gated together. Rollback is
-  `git revert`.
+  pins its version and hash in the kind overlay (see
+  [Promotion](#promotion)); merging it deploys the new code and the
+  checkpoint it gated together. Rollback is `git revert`.
 - **Checked after every sync.** A PostSync hook (`deploy/k8s/smoke-check`, a
   Job running `scripts/serving/smoke_check.py` in the cluster) checks the
   service as deployed: it answers, serves the version the overlay pins
@@ -412,11 +418,11 @@ reverted (`selfHeal`).
   alias at that version, so `@champion` always names the version verified in
   service (for anyone reading the registry: notebooks, the compose `serve`
   service). A failed check fails the sync in Argo CD and leaves the alias
-  where it was; it doesn't roll back (Argo CD doesn't), a `git revert` does. It lives apart
-  from `base/` because the base's labels go into selectors, which a Job's
-  must not have, and its pod mustn't carry the server's labels, or the
-  Service would route requests to it. CI applies it too, without Argo CD,
-  where it runs once.
+  where it was; it doesn't roll back (Argo CD doesn't), a `git revert` does.
+  It lives apart from `base/` because the base's labels go into selectors,
+  which a Job's must not have, and its pod mustn't carry the server's
+  labels, or the Service would route requests to it. CI applies it too,
+  without Argo CD, where it runs once.
 - **What runs is what git says.** Every deployed image and model version is
   a line in `main`'s history, and Argo CD shows whether the cluster matches
   it.
@@ -451,11 +457,12 @@ labeled ConfigMap.
 - **Service.** Requests by route, method and status
   (`mhd_serve_requests_total`; the matched route's template, so the label
   set stays bounded; not called `endpoint`, the label the Prometheus
-  operator gives every scraped series), time to a response's start, forecasts in flight, their
-  duration and frames, forecasts that failed after their response started,
-  and which model is served (`mhd_model_info`). Counted by a plain ASGI
-  middleware: Starlette's `BaseHTTPMiddleware` would pass every streamed
-  forecast chunk through a queue of its own.
+  operator gives every scraped series), time to a response's start,
+  forecasts in flight, their duration and frames, forecasts that failed
+  after their response started, and which model is served
+  (`mhd_model_info`). Counted by a plain ASGI middleware: Starlette's
+  `BaseHTTPMiddleware` would pass every streamed forecast chunk through a
+  queue of its own.
 - **Model, by proxy.** A served forecast has no truth to be scored against,
   so two proxies stand in, with what they measure on known data:
   - *Input drift*: each context's per-channel mean and standard deviation,
@@ -466,9 +473,9 @@ labeled ConfigMap.
     validation datasets stays within +-0.03 training stds of the mean
     (-0.027 to +0.025) and at 0.78-1.24 times the std; a channel's 5th
     and 95th percentiles over those windows, which the alerts read, are
-    within +-0.019 and 0.88-1.12. (Measured on 3 of the 7 training
-    datasets and the validation dataset until 2026-12-08: +-0.025 and
-    0.83-1.22.)
+    within +-0.019 and 0.88-1.12. (Every window since 2026-12-08; the
+    basis was 3 of the 7 training datasets and the validation dataset
+    before.)
   - *Forecast energy*: each streamed block's mean kinetic energy over the
     context's (`mhd_forecast_energy_ratio`), the quantity the selection
     rule's stability check bounds. A request's context may end anywhere,
@@ -478,8 +485,8 @@ labeled ConfigMap.
     training datasets; Hankel DMD's 3000-step forecasts from the selection
     rule's 31 validation starts damp to ~0.7 (each one's median block
     0.69-0.73, the lowest block of all 0.69) and never exceed 0.93. A
-    blow-up grows it. (Measured from frame 80 alone until 2026-12-08: the
-    truth 1.00-1.05, Hankel DMD 0.72-0.85.)
+    blow-up grows it. (Every start since 2026-12-08; the basis was the
+    forecast from frame 80 alone before.)
   - *Probes stay out.* Synthetic requests -- the post-sync smoke check, any
     `ForecastClient(...).forecast(..., probe=True)` -- carry an `X-Probe`
     header: they count as service traffic but not in the two proxies,
@@ -529,4 +536,4 @@ labeled ConfigMap.
   keeps 7 days in an emptyDir (gone with the pod). Grafana's NodePort is
   mapped to localhost:8082 (`deploy/kind/cluster.yaml`; a cluster created
   before that mapping needs recreating: `kind delete cluster --name mhd`,
-  then the two commands under "Kubernetes").
+  then the two commands under [Kubernetes](#kubernetes)).
