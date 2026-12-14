@@ -180,24 +180,20 @@ there. What code and decisions must respect:
 ## Data versioning
 
 - The raw `.npy` files are versioned with DVC (`data/raw.dvc`); the
-  pipeline is `dvc.yaml` (raw -> zarr -> normalization stats and the
-  climatology, both from the training datasets only, and the probabilistic
-  and the context climatology's CRPS against the validation dataset -> the
-  canonical
-  model's `train` stage, which stores the checkpoint -> its
-  `evaluate` stage, which scores it into `metrics.json` -> its `gate`
-  stage, which fails `dvc repro` unless the checkpoint still meets the bar
-  that made it canonical; and `serve_parity`, which fails unless the
-  serving code serves that checkpoint's own forecast), run with
-  `uv run dvc repro`. Don't
+  pipeline is `dvc.yaml`, run with `uv run dvc repro`: the zarr store, the
+  normalization stats, the climatology and the two reference CRPSs, then
+  the canonical model's `train` (the checkpoint), `evaluate`
+  (`metrics.json`), `gate` and `serve_parity` stages (`docs/data.md`,
+  "Training and evaluation stages"). Don't
   rebuild the zarr, the stats or the canonical model by running the scripts
   by hand and leave `dvc.lock` out of date: a new pipeline step or
   dependency goes in `dvc.yaml`, and `dvc.lock` is committed with the change
   that produced it (`tests/data/test_dvc_lock.py` fails CI when a stage's
   code or params changed without the re-run, when a stage ran on another
   version of an upstream output -- e.g. a failed `gate` after `train` and
-  `evaluate` relocked -- or when the committed gate verdict isn't a pass). Exploration (sweeps, other models) stays in Hydra/MLflow,
-  not `dvc exp`.
+  `evaluate` relocked -- or when the committed gate verdict isn't a
+  pass). Exploration (sweeps, other models) stays in Hydra/MLflow, not
+  `dvc exp`.
 - The zarr store stays `cache: false` (a regenerable ~9 GB derivative, not
   stored in DVC's cache or the remote). The raw data, small outputs like the
   stats file, and the canonical model's checkpoint are cached and pushed.

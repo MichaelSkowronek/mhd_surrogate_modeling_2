@@ -7,22 +7,25 @@ The Hydra training config, normalization statistics and experiment tracking.
 ```bash
 uv run scripts/training/train.py                     # model=mean_field
 uv run scripts/training/train.py model=persistence
-uv run --extra gpu scripts/training/train.py        # on the GPU (see Setup)
+uv run --extra gpu scripts/training/train.py        # on the GPU (see the README's Setup)
 ```
 
-The exploration/analysis scripts above stay on plain argparse + PyYAML
-(`configs/analysis/split.yaml`, `configs/analysis/grid.yaml`) — they are finished, standalone
-tools and don't need config composition. New training/model code uses
-[Hydra](https://hydra.cc) instead, since that will need config groups (model,
-optimizer, trainer, ...) that compose, with CLI overrides and later multirun
-sweeps. `configs/config.yaml` is the root config (`data`, `dataset`,
-`normalization`, `model`, `evaluation`, `mlflow`, `seed` and `jax`); `configs/data/re16k.yaml` holds the zarr store path and the
-dataset-level split (`train_datasets`, `val_dataset`, `test_dataset` -- see
-[Train / val / test split](evaluation.md#train--val--test-split)), selected via the `data` default.
+The data and analysis scripts ([Data and pipeline](data.md), [Exploratory
+data analysis](eda.md)) stay on plain argparse + PyYAML
+(`configs/analysis/split.yaml`, `configs/analysis/grid.yaml`) — they are
+finished, standalone tools and don't need config composition. New
+training/model code uses [Hydra](https://hydra.cc) instead, since that will
+need config groups (model, optimizer, trainer, ...) that compose, with CLI
+overrides and later multirun sweeps. `configs/config.yaml` is the root
+config (`data`, `dataset`, `normalization`, `model`, `evaluation`, `mlflow`,
+`seed` and `jax`); `configs/data/re16k.yaml` holds the zarr store path and
+the dataset-level split (`train_datasets`, `val_dataset`, `test_dataset` --
+see [Train / val / test split](evaluation.md#train--val--test-split)),
+selected via the `data` default.
 
 Model code is in [JAX](https://jax.readthedocs.io), on the GPU when the
-`gpu` extra is installed (see Setup); each run logs which backend it used as
-the `jax_backend` param.
+`gpu` extra is installed (see [Setup](../README.md#setup)); each run logs
+which backend it used as the `jax_backend` param.
 
 JAX compiles each jitted function on its first call in every process, and
 on the GPU that includes autotuning the matmuls -- for (Hankel) DMD's Gram
@@ -97,13 +100,13 @@ stored, float32.
 
 `scripts/training/train.py` fits the model selected by the `model` group on
 the train datasets, saves its checkpoint, and scores it on the validation
-dataset (see [Baselines](models.md#baselines) for what it logs). It deliberately never opens
-`test_dataset`, not even for a shape check. Each run's resolved config and logs are written to
-`outputs/<date>/<time>/` (gitignored, like the other run artifacts).
-`hydra.job.chdir` is set to `false` so the working directory stays the repo
-root; without it, Hydra's default of chdir-ing into the run directory would
-break every relative path used throughout this project (`data/raw/...`,
-`configs/...`, etc.).
+dataset (see [Baselines](models.md#baselines) for what it logs). It
+deliberately never opens `test_dataset`, not even for a shape check. Each
+run's resolved config and logs are written to `outputs/<date>/<time>/`
+(gitignored, like the other run artifacts). `hydra.job.chdir` is set to
+`false` so the working directory stays the repo root; without it, Hydra's
+default of chdir-ing into the run directory would break every relative path
+used throughout this project (`data/raw/...`, `configs/...`, etc.).
 
 ### Normalization statistics
 
@@ -120,7 +123,7 @@ standard deviation used to normalize the fields. Decisions, and why:
   being predicted. The channels differ a lot (`u_x` has mean ~1, std ~0.8:
   the flow travels in x; `u_y` has mean ~0, std ~0.42), so each channel gets
   its own mean. Whether the std is per-channel or one shared scalar is a
-  config option in the next step.
+  config option (below).
 - **Streaming, float64.** Moments are accumulated `chunk_t` time steps at a
   time with the parallel (Chan et al.) update, so the 8.8 GB store is never
   loaded into memory, and pooled across datasets so the std includes
@@ -183,46 +186,53 @@ versioning (DVC)](data.md#data-versioning-dvc).
 
 `configs/mlflow/local.yaml` (selected via the `mlflow` default) points at a
 local, self-hosted MLflow backend — no external account needed. It uses a
-SQLite database (`mlruns.db`, gitignored) rather than the classic
-`./mlruns` file store: MLflow has deprecated the file store in favor of a
-database backend, so SQLite is the current recommended approach.
-`src/mhd_surrogate/training/mlflow_utils.py`'s `flatten_for_mlflow` turns the
-resolved (nested) Hydra config into the flat key-value pairs
+SQLite database (`mlruns.db`, gitignored) rather than the classic `./mlruns`
+file store: MLflow has deprecated the file store in favor of a database
+backend, so SQLite is the current recommended approach.
+`src/mhd_surrogate/training/mlflow_utils.py`'s `flatten_for_mlflow` turns
+the resolved (nested) Hydra config into the flat key-value pairs
 `mlflow.log_params` expects (e.g. `data.dataset`, `dataset.window`). Runs
 are named after their model (`mean_field`, `persistence`, ...) instead of
-MLflow's random names; the scores are described under [Baselines](models.md#baselines).
+MLflow's random names; the scores are described under
+[Baselines](models.md#baselines).
 
 **Logged models.** The fitted model is logged as an MLflow *model*, not just
-as files: `src/mhd_surrogate/training/mlflow_model.py` wraps the checkpoint in
-a `pyfunc` model named after the model, so it shows in the runs table's
+as files: `src/mhd_surrogate/training/mlflow_model.py` wraps the checkpoint
+in a `pyfunc` model named after the model, so it shows in the runs table's
 Models column and gets its own page in the UI, with the model config and its
-parameter count (`n_parameters`, see [Baselines](models.md#baselines)) as its params and every
-`val.*`/`train.*` score linked to it (the Models tab compares
-models directly). The logged model is self-contained -- the checkpoint as an
-artifact, this package's source as `code_paths`, pinned `numpy`/`jax`/`mlflow`
-requirements, and a signature (a stack of `(C, Nx, Ny)` float32 frames in and
-out, `n_steps` as a parameter) -- so it loads anywhere with
+parameter count (`n_parameters`, see [Baselines](models.md#baselines)) as
+its params and every `val.*`/`train.*` score linked to it (the Models tab
+compares models directly). The logged model is self-contained -- the
+checkpoint as an artifact, this package's source as `code_paths`, pinned
+`numpy`/`jax`/`mlflow` requirements, and a signature (a stack of `(C, Nx,
+Ny)` float32 frames in and out, `n_steps` as a parameter) -- so it loads
+anywhere with
 
 ```python
 model = mlflow.pyfunc.load_model(f"models:/{model_id}")
 forecast = model.predict(context, params={"n_steps": 837})  # last `window` frames are used
 ```
 
-and `mlflow models serve` can serve it, which is what the serving step will
-build on. A checkpoint is logged once per experiment: a run whose checkpoint
-is identical to an already logged model's (same `checkpoint_sha256`, which
-every run tags itself with) reuses that model instead of storing another
-copy (`training/mlflow_utils.py`'s `log_checkpoint_once`; codecs too) -- it's
-tagged `reused_logged_model`, lists the model among its outputs and links
-its scores to it. That's every re-run of the deterministic DVC `train`
-stage, which had stored another ~900 MB copy of Hankel DMD's checkpoint each
-time (seven identical copies of the current one by 2026-10-21). The model belongs to the run that logged it, so pruning
-that run's checkpoint also takes it from any run reusing it. Models are not registered in the Model Registry automatically:
-registering every experiment would bury the meaningful versions, so only the
-shortlist and the test-set finalists (see [The test evaluation](evaluation.md#the-test-evaluation))
-get registered, deliberately. The model that is served is registered in a
-registry of its own, on the tracking server (see [Promotion](serving.md#promotion)). No input example is logged: one real frame is
-~1 MB as JSON, and the signature already pins the shapes.
+and `mlflow models serve` could serve it. The project's own service loads
+the checkpoint with the image's code instead (see
+[Serving](serving.md#serving)). A checkpoint is logged once per experiment:
+a run whose checkpoint is identical to an already logged model's (same
+`checkpoint_sha256`, which every run tags itself with) reuses that model
+instead of storing another copy (`training/mlflow_utils.py`'s
+`log_checkpoint_once`; codecs too) -- it's tagged `reused_logged_model`,
+lists the model among its outputs and links its scores to it. That's every
+re-run of the deterministic DVC `train` stage, which had stored another ~900
+MB copy of Hankel DMD's checkpoint each time (seven identical copies of the
+current one by 2026-10-21). The model belongs to the run that logged it, so
+pruning that run's checkpoint also takes it from any run reusing it. Models
+are not registered in the Model Registry automatically: registering every
+experiment would bury the meaningful versions, so only the shortlist and the
+test-set finalists (see [The test
+evaluation](evaluation.md#the-test-evaluation)) get registered,
+deliberately. The model that is served is registered in a registry of its
+own, on the tracking server (see [Promotion](serving.md#promotion)). No
+input example is logged: one real frame is ~1 MB as JSON, and the signature
+already pins the shapes.
 
 `src/mhd_surrogate/training/tracking.py`'s `tracked_run` owns the run
 lifecycle so entry points don't repeat it: it selects the experiment, starts
@@ -238,12 +248,13 @@ via `mlflow.log_metrics(..., step=...)`, never into log files; the log file
 holds *events* ("checkpoint saved", "resumed from ...", warnings,
 tracebacks); params, config and checkpoints are MLflow params/artifacts.
 Logging for training runs is Hydra's own `job_logging`, selected in
-`config.yaml` with a project config (`configs/hydra/job_logging/project.yaml`)
-instead of Hydra's default: the root logger stays at `WARNING` so
-third-party libraries stay quiet, and this project's loggers get `DEBUG`.
-The console shows `INFO` and up (`hydra.job_logging.handlers.console.level=DEBUG`
-changes that); `train.log`, written into the run's `outputs/<date>/<time>/`
-directory, always records `DEBUG` and up. `tracked_run` uploads it to MLflow.
+`config.yaml` with a project config
+(`configs/hydra/job_logging/project.yaml`) instead of Hydra's default: the
+root logger stays at `WARNING` so third-party libraries stay quiet, and this
+project's loggers get `DEBUG`. The console shows `INFO` and up
+(`hydra.job_logging.handlers.console.level=DEBUG` changes that);
+`train.log`, written into the run's `outputs/<date>/<time>/` directory,
+always records `DEBUG` and up. `tracked_run` uploads it to MLflow.
 
 **Dependency note:** `hydra-core` is pinned to the `1.4.0.dev9` pre-release.
 The latest stable release (1.3.7) is broken on Python 3.14 (this project's

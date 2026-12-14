@@ -1,6 +1,7 @@
 # Exploratory data analysis
 
-The analysis suite run on the eight readable datasets, and what it found about the flow.
+The analysis suite run on the eight readable datasets, and what it found
+about the flow.
 
 ## The datasets in full (`check_split.py`)
 
@@ -47,10 +48,10 @@ trainval_end)` region -- so that developing the analysis suite couldn't see
 data that would later be held out for evaluating a model trained
 per-dataset. That plan (train/evaluate one dataset at a time) is superseded
 now that all 9 datasets are confirmed to be one regime rather than different
-ones (see "Train plan" reasoning above): training pools multiple datasets,
+ones: training pools multiple datasets,
 held out *whole*, so a within-dataset time split no longer serves the
 purpose it was built for. `trailing_split`, `scripts/data/split_data.py`,
-and the generated manifest are gone; `scripts/data/dataset.py`'s
+and the generated manifest are gone; `src/mhd_surrogate/data/dataset.py`'s
 `load_full_dataset` (whole-dataset windowed sampling) replaced the
 manifest-based loader.
 
@@ -130,13 +131,13 @@ uv run scripts/analysis/check_vorticity.py [--dx DX --dy DY]
 ```
 
 Computes the out-of-plane vorticity `w = du_y/dx - du_x/dy` (same central
-differences, layout and `configs/analysis/grid.yaml` spacing as the divergence check)
-and the enstrophy proxy `0.5*w^2` (spatial mean per time step, matching the
-`0.5*u^2` energy convention), over the train+val region. Only the
-z-component exists in a 2D slice, so this is a 2D enstrophy, not the full 3D
-one. It prints mean/std for the mean vorticity and the enstrophy, plots both
-over time, and maps the vorticity at the first/middle/last step of that
-region.
+differences, layout and `configs/analysis/grid.yaml` spacing as the
+divergence check) and the enstrophy proxy `0.5*w^2` (spatial mean per time
+step, matching the `0.5*u^2` energy convention), over the train+val region.
+Only the z-component exists in a 2D slice, so this is a 2D enstrophy, not
+the full 3D one. It prints mean/std for the mean vorticity and the
+enstrophy, plots both over time, and maps the vorticity at the
+first/middle/last step of that region.
 
 Vorticity scales with 1/length and enstrophy with 1/length^2, so the absolute
 values below depend on the domain lengths in `configs/analysis/grid.yaml`. The
@@ -177,7 +178,8 @@ interpolated from a non-uniform DNS grid, which acts as a smoothing filter
 and gives a piecewise-linear profile, so the high-k part of the y spectrum
 cannot be attributed purely to the flow.
 
-For `re16k_t400_0`'s train+val region (re-measured after the overhaul above;
+For `re16k_t400_0`'s train+val region (re-measured after the retired
+split's overhaul above;
 peak location and shape are essentially unchanged from the pre-overhaul
 numbers, as expected since the spectrum is dominated by spatial structure
 rather than the exact time range averaged over):
@@ -198,15 +200,15 @@ rather than the exact time range averaged over):
   of `u_y` at low k, closing to a factor of a few at high k (read from the
   plot). Given the interpolation, these y slopes and the high-k flattening
   are probably not clean flow properties.
-- The slope of ~ -3 in x (-2.9 measured) is the classic 2D enstrophy-cascade value, but it
-  is also what smooth fields dominated by isolated vortices and shear layers
-  give, and the 1D spectra of a bounded, inhomogeneous domain are not a
-  clean test, so this is consistent with rather than evidence for such a
-  cascade.
+- The slope of ~ -3 in x (-2.9 measured) is the classic 2D enstrophy-cascade
+  value, but it is also what smooth fields dominated by isolated vortices
+  and shear layers give, and the 1D spectra of a bounded, inhomogeneous
+  domain are not a clean test, so this is consistent with rather than
+  evidence for such a cascade.
 
 The train-vs-test spectral comparison this section used to report is gone:
 it directly compared test-region power against train, which is exactly the
-kind of held-out-set snooping the train+val/test overhaul above removes.
+kind of held-out-set snooping the dataset-level split removes.
 
 ## Temporal autocorrelation
 
@@ -244,12 +246,12 @@ For `re16k_t400_0`'s train+val region (729 steps):
   longer memory than the field autocorrelation (`tau_int` 30.9 steps for
   `u_x`, 16.7 for `u_y`), with `N_eff` over train+val of only ~12 (`u_x`)
   and ~22 (`u_y`) — even the sized-up val/test windows below hold just a
-  handful of effectively independent samples of this slow variation. This estimate is itself
-  sensitive to how much of the series is available (an earlier, longer
-  pre-overhaul window found a noticeably different tail), since the tail of
-  the FFT-based estimate is noisy for a diagnostic this slowly varying
-  relative to the window; treat it as rough and expect it to keep moving as
-  the analysis window changes.
+  handful of effectively independent samples of this slow variation. This
+  estimate is itself sensitive to how much of the series is available (an
+  earlier, longer pre-overhaul window found a noticeably different tail),
+  since the tail of the FFT-based estimate is noisy for a diagnostic this
+  slowly varying relative to the window; treat it as rough and expect it to
+  keep moving as the analysis window changes.
 - **Implication for the split, checked across all 9 datasets:** snapshots
   are highly correlated at short lags, so a random split would leak
   information, as assumed. The direct (monotone) correlation crosses zero
@@ -283,10 +285,11 @@ process is statistically stationary over the analysis window -- Welch
 averages segments together, DMD fits one linear operator for the whole
 window, SPOD averages cross-spectral density across segments -- but none of
 them test that assumption directly. The DNS discards a 400-step warm-up
-(spin-up) phase before the saved series begins (see [Origin: from the 3D
-DNS to this dataset](data.md#origin-from-the-3d-dns-to-this-dataset)), so a strong startup transient wasn't expected
-in what's recorded, but that's a design choice made upstream of this
-project, not something verified against the actual data here until now.
+(spin-up) phase before the saved series begins (see [Origin: from the 3D DNS
+to this dataset](data.md#origin-from-the-3d-dns-to-this-dataset)), so a
+strong startup transient wasn't expected in what's recorded, but that's a
+design choice made upstream of this project, not something verified against
+the actual data here until now.
 
 This is a lightweight, direct check: split train+val into two contiguous
 halves and compare, per channel, the spatial mean/std, the kinetic energy
@@ -590,9 +593,10 @@ to be.
 
 That was the right sizing *for a per-dataset time split* -- once it became
 clear all 9 datasets are one regime rather than different ones, the split
-moved to the dataset level instead (see [Train / val / test split](evaluation.md#train--val--test-split),
-and its "Earlier: a per-dataset time split" subsection for what this
-decision looked like in practice before that change). T=40 and
+moved to the dataset level instead (see [Train / val / test
+split](evaluation.md#train--val--test-split), and [Earlier: a per-dataset
+time split (retired)](#earlier-a-per-dataset-time-split-retired) for what
+this decision looked like in practice before that change). T=40 and
 `buffer_steps: 20` are still the right numbers, though: they're properties
 of the flow itself, not of how the split is structured, and still explain
 why `buffer_steps` shows up in the autocorrelation section above.
@@ -626,13 +630,14 @@ half-to-half change from the stationarity check). The full detail stays in
 the individual JSON files; the table is meant for a quick side-by-side
 look, not the final word.
 
-**Parallelization:** each (script, dataset) pair is independent, so the suite
-dispatches them as separate `python check_*.py --dataset X` subprocesses via
-`mhd_surrogate.utils.parallel`, on a backend chosen with `--backend`
-(`sequential`, `processes` — the default, a thread pool whose threads block on
-`subprocess.run` — or `ray`); see [Parallel backends](infrastructure.md#parallel-backends) for timings and
-for the memory constraint that dominates this workload. `make_all_videos.py`
-uses the same layer.
+**Parallelization:** each (script, dataset) pair is independent, so the
+suite dispatches them as separate `python check_*.py --dataset X`
+subprocesses via `mhd_surrogate.utils.parallel`, on a backend chosen with
+`--backend` (`sequential`, `processes` — the default, a thread pool whose
+threads block on `subprocess.run` — or `ray`); see [Parallel
+backends](infrastructure.md#parallel-backends) for timings and for the
+memory constraint that dominates this workload. `make_all_videos.py` uses
+the same layer.
 
 **First cross-dataset result:** the divergence residual clusters tightly
 across all 8 configured datasets (0.4146-0.4251), and so does enstrophy
@@ -661,14 +666,12 @@ package, so no system ffmpeg install is required. The default vorticity video
 for `re16k_t400_0` (1248 frames, 24 fps) is ~52s and ~19.5 MB, taking about a
 minute to render.
 
-Watching the full vorticity video, the flow looks visually consistent across
-the train/test boundary — no obvious change in structure, scale, or activity
-level. This is a subjective, qualitative check, not a measurement; it
-predates the train+val/test overhaul above (the quantitative check it used
-to line up with, `check_split.py`'s train-vs-test comparison, no longer
-exists), but a human eyeballing the rendered video isn't the automated
-per-run data snooping that overhaul addresses, so watching the whole series
-this way remains fine.
+Watching the full vorticity video, the flow looks visually consistent over
+a dataset's whole length — no obvious change in structure, scale, or
+activity level. This is a subjective, qualitative check, not a measurement.
+(It was first made across the retired per-dataset split's train/test
+boundary; the test dataset is now excluded from every script, the videos
+included.)
 
 To render every dataset at once (same field/stride/fps for all of them):
 
@@ -680,7 +683,9 @@ uv run scripts/viz/make_all_videos.py --field speed --stride 2 --fps 30
 Same parallel dispatch as `run_all_checks.py` (see "Running the suite across
 all datasets"): one `make_video.py --dataset X` subprocess per dataset,
 concurrently. All 9 default (vorticity) videos took ~157s wall time against
-~25 minutes of aggregate CPU time on this 12-core machine, ~133 MB total.
+~25 minutes of aggregate CPU time on this 12-core machine, ~133 MB total
+(measured before the test dataset left the list; it renders the 8
+configured datasets now).
 
 ### Forecast videos
 

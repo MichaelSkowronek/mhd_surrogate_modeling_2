@@ -1,6 +1,7 @@
 # Data and pipeline
 
-Where the data comes from, how it is stored and versioned, and the DVC pipeline that trains, scores and gates the canonical model.
+Where the data comes from, how it is stored and versioned, and the DVC
+pipeline that trains, scores and gates the canonical model.
 
 ## Data
 
@@ -57,14 +58,15 @@ part of the dataset.
   steps before the saved time series begins; `t400` in the filenames refers
   to this. The recorded snapshots (1248 for `re16k_t400_0.npy`) therefore
   start after the warm-up, not at initialization. Whether "time steps" here
-  is the same unit as the snapshot spacing used elsewhere in this README
+  is the same unit as the snapshot spacing used elsewhere in these documents
   (autocorrelation lags, `buffer_steps`) is not known — it may be the DNS's
   internal integration steps, which are not necessarily saved 1:1 with
-  snapshots. This is consistent with the [Stationarity check](eda.md#stationarity-check) section,
-  which directly compares the first and second half of train+val and finds
-  no meaningful shift in mean or dominant period across all 9 datasets --
-  no early-time transient is visible, though a slow, small drift in
-  variance is (see that section for the full picture).
+  snapshots. This is consistent with the [Stationarity
+  check](eda.md#stationarity-check) section, which directly compares the
+  first and second half of train+val and finds no meaningful shift in mean
+  or dominant period across all 9 datasets -- no early-time transient is
+  visible, though a slow, small drift in variance is (see that section for
+  the full picture).
 
 ### Grid
 
@@ -96,10 +98,12 @@ uv run scripts/data/convert_to_zarr.py
 ```
 
 (`--backend`/`--workers` choose how the files are converted in parallel; see
-[Parallel backends](infrastructure.md#parallel-backends).) Writes all simulations in `data/raw/` into a single zarr store at
-`data/processed/re16k_t400.zarr` (also gitignored). Since each simulation has
-a different number of time steps on the same spatial grid, they are stored as
-separate arrays within one group rather than stacked into one array:
+[Parallel backends](infrastructure.md#parallel-backends).) Writes all
+simulations in `data/raw/` into a single zarr store at
+`data/processed/re16k_t400.zarr` (also gitignored). Since each simulation
+has a different number of time steps on the same spatial grid, they are
+stored as separate arrays within one group rather than stacked into one
+array:
 
 ```python
 import zarr
@@ -117,13 +121,13 @@ was run against, and a fresh clone can fetch it. Only the raw files are
 tracked as data; everything derived from them is a pipeline output.
 
 **Remote.** The SeaweedFS S3 gateway already in the compose stack (see
-[Tracking stack](infrastructure.md#tracking-stack)) serves a second bucket, `dvc`, next to MLflow's `mlflow`
-one; `s3-init` creates both and the gateway is published on
-`127.0.0.1:8333`. Because it speaks the S3 API, pointing the remote at real
-S3 later is a one-line change. Its files live in the bind-mounted
-`mlflow/seaweedfs/`, i.e. on the same disk as the working copy, so for now it
-guards against accidental deletion and gives the versioning workflow, not
-against disk loss.
+[Tracking stack](infrastructure.md#tracking-stack)) serves a second bucket,
+`dvc`, next to MLflow's `mlflow` one; `s3-init` creates both and the gateway
+is published on `127.0.0.1:8333`. Because it speaks the S3 API, pointing the
+remote at real S3 later is a one-line change. Its files live in the
+bind-mounted `mlflow/seaweedfs/`, i.e. on the same disk as the working copy,
+so for now it guards against accidental deletion and gives the versioning
+workflow, not against disk loss.
 
 ```bash
 docker compose up -d seaweedfs s3-init        # remote up, buckets created
@@ -141,20 +145,24 @@ store, and `compute_stats` turns the zarr store plus the train split into
 `data/processed/normalization_stats.json`; `compute_climatology` turns the
 same into `data/processed/climatology.json`, the real flow's range of its
 domain-mean velocity that the drift band judges rollouts against and the
-level of its energy and enstrophy that a rollout's are reported against
-(see [Usable rollouts](evaluation.md#usable-rollouts-and-the-climatological-drift-band)); and `reference_crps` (`scripts/evaluation/`) turns the
-training datasets' frames and the validation dataset into
-`data/processed/reference_crps.json`, the probabilistic climatology's CRPS
-that the skill scores are read against, and `context_reference_crps` the
-validation dataset alone into `data/processed/context_reference_crps.json`,
-the context climatology's (see [Against a probabilistic climatology](evaluation.md#against-a-probabilistic-climatology) and
-[Against the context](evaluation.md#against-the-context)). DVC re-runs a stage only when its
-dependencies changed: the stats stage depends on just the `train_datasets` and
-`zarr_store` keys of `configs/data/re16k.yaml` (via `params`), so editing the
-val/test names doesn't invalidate it. `dvc.lock` pins the hash of every input
-and output, so which data and which stats a commit used is recorded in git.
-The stats file embeds no timestamp, so re-running the stage on the same inputs
-reproduces it byte for byte (the lock file doesn't change).
+level of its energy and enstrophy that a rollout's are reported against (see
+[Usable
+rollouts](evaluation.md#usable-rollouts-and-the-climatological-drift-band));
+and `reference_crps` (`scripts/evaluation/`) turns the training datasets'
+frames and the validation dataset into `data/processed/reference_crps.json`,
+the probabilistic climatology's CRPS that the skill scores are read against,
+and `context_reference_crps` the validation dataset alone into
+`data/processed/context_reference_crps.json`, the context climatology's (see
+[Against a probabilistic
+climatology](evaluation.md#against-a-probabilistic-climatology) and [Against
+the context](evaluation.md#against-the-context)). DVC re-runs a stage only
+when its dependencies changed: the stats stage depends on just the
+`train_datasets` and `zarr_store` keys of `configs/data/re16k.yaml` (via
+`params`), so editing the val/test names doesn't invalidate it. `dvc.lock`
+pins the hash of every input and output, so which data and which stats a
+commit used is recorded in git. The stats file embeds no timestamp, so
+re-running the stage on the same inputs reproduces it byte for byte (the
+lock file doesn't change).
 
 The lock is only true if it's refreshed with every change to what a stage
 depends on. `tests/data/test_dvc_lock.py` asks DVC for the status of every
@@ -224,8 +232,9 @@ uv run dvc metrics diff     # ... compared with the last commit
 
 DVC is more than data versioning: `dvc.yaml` is a pipeline of stages with
 declared dependencies, parameters and outputs, and four stages extend it
-from the data to the **canonical model** and how it is served -- currently Hankel DMD at the delays and
-rank its validation sweep selected (see [Delay sweep](models.md#delay-sweep)):
+from the data to the **canonical model** and how it is served -- currently
+Hankel DMD at the delays and rank its validation sweep selected (see [Delay
+sweep](models.md#delay-sweep)):
 
 - **`train`** fits the model (`train.py ... evaluation.final=false`) and
   stores its checkpoint at a fixed path (`export.dir`): `models/<model>/model`,
@@ -249,8 +258,9 @@ rank its validation sweep selected (see [Delay sweep](models.md#delay-sweep)):
   the horizon it validated (the pooled rollouts' length and median stable
   steps, which the server caps forecasts at).
 - **`serve_parity`** checks the serving code against that checkpoint
-  (`scripts/serving/serve_parity.py`, see [Serve parity](serving.md#serve-parity) under Serving): the
-  forecast the service serves must be the model's own. It writes
+  (`scripts/serving/serve_parity.py`, see [Serve
+  parity](serving.md#serve-parity) under Serving): the forecast the service
+  serves must be the model's own. It writes
   `models/<model>/serve_parity.json`, kept in git, which must say `passed`.
 
 The split is about what a change costs. A new score or a fix in the
@@ -260,30 +270,31 @@ for a neural network), and the `metrics.json` diff then shows the change's
 effect on the *same* model. What early stopping needs from the evaluation
 code (`evaluation/selection.py`: the selection score, the stability check
 and the rollouts' drift band, with the climatology it reads) is a `train`
-dep; the rest (diagnostics, ensemble scores, the full
-`evaluate`) is only `evaluate`'s, because `run.py` imports the final scoring
+dep; the rest (diagnostics, ensemble scores, the full `evaluate`) is only
+`evaluate`'s, because `run.py` imports the final scoring
 (`training/scoring.py`) by name and only when a run scores itself, which the
 `train` stage doesn't. Both stages still log to MLflow like any run: the
 `train` run tags itself and its logged model with the checkpoint's content
-hash (`checkpoint_sha256`), and the `evaluate` run finds that logged model by
-it and links its scores to it. A re-run that reproduces the checkpoint bit
-for bit doesn't log it again: it reuses the logged model of identical
-content (see [Logged models](training.md)), so re-running the pipeline doesn't
-store another ~900 MB copy each time.
+hash (`checkpoint_sha256`), and the `evaluate` run finds that logged model
+by it and links its scores to it. A re-run that reproduces the checkpoint
+bit for bit doesn't log it again: it reuses the logged model of identical
+content (see "Logged models" in [Experiment tracking
+(MLflow)](training.md#experiment-tracking-mlflow)), so re-running the
+pipeline doesn't store another ~900 MB copy each time.
 
 **A retrain has to pass the gate.** A retrain is a new draw of its recipe:
 a deterministic retrain of the noise-0.1 U-Net (2026-10-08) came out
 stable for only 400 of the 837 validation steps, where three earlier draws of
-the same recipe had been stable throughout (see [Input noise](models.md#input-noise-2026-10-07)), and nothing
+the same recipe had been stable throughout (see [Robustness across
+seeds](models.md#robustness-across-seeds-2026-10-08)), and nothing
 in `train` or `evaluate` would have noticed -- whatever the retrain produced
 would have become the canonical model, `metrics.json` and all. The `gate`
-stage applies the selection rule's guardrails to the canonical model itself
-(`evaluation/gate.py`), on the final scoring's pooled rollouts: at least
-80% of them usable (stable over 3000 steps, the same 100-step blocks and
-2x threshold, and in the climatological drift band) and the medians of
-their energy and enstrophy errors and spectrum distances within limits
-(`configs/evaluation/default.yaml`,
-`gate`; see [Pooled rollouts](evaluation.md#pooled-rollouts)). When it fails, the command exits non-zero: `dvc repro` stops and
+stage applies the gate of [the selection
+rule](evaluation.md#the-selection-rule) to the canonical model itself
+(`evaluation/gate.py`), on the final scoring's [pooled
+rollouts](evaluation.md#pooled-rollouts), with the limits in
+`configs/evaluation/default.yaml`'s `gate`. When it fails, the command
+exits non-zero: `dvc repro` stops and
 the stage stays stale in `dvc status`, while `gate.json` and the printed
 failures say what went wrong. That alone doesn't keep the failed model out
 of a commit: DVC locks each stage as it finishes, so `train` and `evaluate`
@@ -293,12 +304,13 @@ CI closes that gap from `dvc.lock` and git alone, no data needed
 an upstream output its producer locked (the failed `gate` still records the
 old checkpoint and scores), the committed metrics files must be the ones the
 lock records, and `gate.json` must say `passed`. So a commit is green only if
-the gate passed on exactly the committed model and scores. The limits are **frozen when a model becomes canonical**:
-its validation scores then plus the margins a replacement may be worse by
-(0.03 on the errors, 0.05 on the spectra), currently Hankel DMD's; the
-usable fraction's limit is absolute and the same for every model. They are
-not the last `metrics.json`: limits that followed each retrain would let
-every retrain get a margin worse than the one before and the bar drift down.
+the gate passed on exactly the committed model and scores.
+
+The limits are **frozen when a model becomes canonical** (its validation
+scores then plus the rule's margins, currently Hankel DMD's), not taken
+from the last `metrics.json`: limits that followed each retrain would let
+every retrain be a margin worse than the one before, and the bar would
+drift down.
 Replacing the canonical model stays a decision made on validation runs;
 the gate only checks that a retrain of it still meets the bar that decision
 set. It checks, it doesn't fix: for a recipe that passes on some draws only,
@@ -309,28 +321,30 @@ stage, the gate itself a second.)
 
 **Deps are exactly what's imported.** Each stage's code deps are the modules
 its entry point imports, transitively -- not the whole package -- so editing
-an unrelated module (`analysis/pod.py`, say) doesn't make either stale. A test
-(`tests/training/test_dvc_train_stage.py`) computes those import sets and
-fails if a module isn't covered, and that the `train` stage really leaves
-scoring to `evaluate`. Only the canonical model's modules are deps, not all
-of `models/` (and none of the gate's, which loads no model): `models/registry.py` maps each model name to an import path and
-imports a model's module only when it's built or loaded, so editing another
-model doesn't mark the stages stale (the test adds the trained model's module
+an unrelated module (`analysis/pod.py`, say) doesn't make either stale. A
+test (`tests/training/test_dvc_train_stage.py`) computes those import sets
+and fails if a module isn't covered, and that the `train` stage really
+leaves scoring to `evaluate`. Only the canonical model's modules are deps,
+not all of `models/` (and none of the gate's, which loads no model):
+`models/registry.py` maps each model name to an import path and imports a
+model's module only when it's built or loaded, so editing another model
+doesn't mark the stages stale (the test adds the trained model's module
 itself, from the `train` stage's `model=` override). A second test
 (`tests/data/test_dvc_lock.py`) asks DVC whether any stage's code or params
 changed since `dvc.lock` was written, so a PR can't merge with a stale lock.
 `.dvcignore` excludes `__pycache__`, which importing the package would
-otherwise change. When only the dep *list* changes, not the code, `uv run dvc
-commit -f <stage>` records the new deps without re-running.
+otherwise change. When only the dep *list* changes, not the code, `uv run
+dvc commit -f <stage>` records the new deps without re-running.
 
-**Re-runs reproduce their outputs.** The model stages run with deterministic GPU
-kernels (`jax.deterministic_ops=true`, see [Training config (Hydra)](training.md#training-config-hydra)), so on
-the same GPU and software stack a re-run produces the same checkpoint and
-the same `metrics.json`, bit for bit, and a re-run after a change that
-shouldn't alter the model (a refactor) is a regression test: anything but an
-unchanged `metrics.json` means it did. Since identical checkpoints share a
-cache entry, an unchanged re-run doesn't grow the cache either; a real change
-adds one entry per checkpoint version, which `uv run dvc gc --workspace
+**Re-runs reproduce their outputs.** The model stages run with deterministic
+GPU kernels (`jax.deterministic_ops=true`, see [Training config
+(Hydra)](training.md#training-config-hydra)), so on the same GPU and
+software stack a re-run produces the same checkpoint and the same
+`metrics.json`, bit for bit, and a re-run after a change that shouldn't
+alter the model (a refactor) is a regression test: anything but an unchanged
+`metrics.json` means it did. Since identical checkpoints share a cache
+entry, an unchanged re-run doesn't grow the cache either; a real change adds
+one entry per checkpoint version, which `uv run dvc gc --workspace
 --all-commits` prunes to what some commit references (not `--cloud` without
 thinking: that deletes from the remote too). `metrics.json` is still rounded
 to 6 significant digits, as a margin against float noise from other sources.
@@ -344,14 +358,15 @@ Re-run in the PR whose change touches a stage's deps (the lock test insists),
 so its `metrics.json` diff sits next to the code that caused it.
 
 **Division of labor with MLflow.** MLflow is the experiment record: every
-run, sweep and model, with its metric histories -- exploration happens there,
-through Hydra multiruns and Ray Tune. DVC answers a different question for
-the few canonical artifacts: exactly what produced this, and is it still up
-to date? `dvc exp run` is deliberately not used for sweeps, so there aren't
-two experiment systems to look in. The final evaluation (score the frozen
-finalists' checkpoints on test, see [The test evaluation](evaluation.md#the-test-evaluation))
-will become stages too, added only once the finalists are frozen and marked
-`frozen: true`, so `dvc repro` can never re-read the test set by accident.
+run, sweep and model, with its metric histories -- exploration happens
+there, through Hydra multiruns and Ray Tune. DVC answers a different
+question for the few canonical artifacts: exactly what produced this, and is
+it still up to date? `dvc exp run` is deliberately not used for sweeps, so
+there aren't two experiment systems to look in. The final evaluation (score
+the frozen finalists' checkpoints on test, see [The test
+evaluation](evaluation.md#the-test-evaluation)) will become stages too,
+added only once the finalists are frozen and marked `frozen: true`, so `dvc
+repro` can never re-read the test set by accident.
 
 ### Reproducibility
 
@@ -375,9 +390,10 @@ built to deliver each to the extent it can be delivered:
    is the claim the decisions rest on -- e.g. "input noise 0.1 makes the
    U-Net stable" -- and that is a statistical statement: it is backed by
    several seeds, not by one checkpoint's score, and a retrain elsewhere
-   should land within that seed-to-seed spread. Which is also why the
-   number of seeds matters: 3 of 3 stable turned into 4 of 5 with two more
-   seeds and one deterministic retrain (see [Robustness across seeds](models.md#robustness-across-seeds-2026-10-08)).
+   should land within that seed-to-seed spread. Which is also why the number
+   of seeds matters: 3 of 3 stable turned into 4 of 5 with two more seeds
+   and one deterministic retrain (see [Robustness across
+   seeds](models.md#robustness-across-seeds-2026-10-08)).
 
 Bit-for-bit reproduction on our own machine (point 1 and the deterministic
 stages) is what makes `dvc repro` a regression test and `metrics.json` diffs
