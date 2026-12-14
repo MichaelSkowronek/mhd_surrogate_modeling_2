@@ -8,10 +8,10 @@ Tests, logging, parallel backends and the Docker images and tracking stack.
 uv run pytest
 ```
 
-Unit tests live in `tests/`, covering the pure computational logic: the
-`src/mhd_surrogate/` modules (`grid`, `fields`, `dataset`, `summary`,
-`spectral`, `dmd`, `hankel_dmd`, `pod`, `spod`, `parallel`, `mlflow_utils`,
-`logging_config`) plus the computational core functions inside the
+Unit tests live in `tests/`, which mirrors the pipeline stages of
+`src/mhd_surrogate/` (`tests/data/`, `tests/analysis/`, ...), covering the
+pure computational logic: the package's modules plus the computational core
+functions inside the
 `check_*.py`/`make_video.py` scripts (e.g. `per_timestep_stats`,
 `field_acf`, `spectrum_sum`, `divergence_stats`, `vorticity_stats`,
 `compute_field`) — the `scripts/**/*.py` files aren't part of the installed
@@ -24,6 +24,14 @@ known variance and peak wavenumber (spectrum), and analytic velocity fields
 with known divergence/vorticity (e.g. solid-body rotation `u_x=-y, u_y=x`
 has constant vorticity 2 everywhere, since both fields are linear so finite
 differences are exact).
+
+**Two pytest runs.** CI runs the suite twice, deliberately: `tests.yml`
+against an editable install, `docker.yml` against the image's non-editable
+one. The two installs can diverge: `parallel.SCRIPTS_DIR`'s old lookup,
+`parents[3]` from `__file__`, worked under the editable install and
+silently broke non-editably, inside the image. CI's runners have no GPU,
+so device-dependent failures of a JAX model (like TF32 rounding) show only
+in a local run with the GPU visible.
 
 What's deliberately **not** tested here: the CLI/argparse/plotting glue in
 each script, and whether a result is *physically* reasonable for the real
@@ -60,28 +68,29 @@ checked into git, these tests skip themselves automatically when it isn't
 present locally, including in CI.
 
 `tests/analysis/test_pipeline_integration.py` is the same idea, one level
-up: instead of checking the raw data's structural contract, it runs the
-real CLI entry point as a subprocess -- `scripts/analysis/run_all_checks.py`'s
+up: instead of checking the raw data's structural contract, it runs the real
+CLI entry point as a subprocess -- `scripts/analysis/run_all_checks.py`'s
 six check scripts against one dataset -- and checks the *pipeline* still
 wires together, not that any result is correct or physically reasonable
 (still a human judgement call, unchanged). Concretely: every script runs
 without error, and the comparison table's `n_steps` column is cross-checked
-against the dataset's actual length read straight from the zarr store,
-since each script already has thorough unit tests in isolation but nothing
+against the dataset's actual length read straight from the zarr store, since
+each script already has thorough unit tests in isolation but nothing
 previously checked the wiring between them -- which is exactly how a real
 bug (`run_all_checks.py` silently reading the wrong manifest key after an
 earlier schema refactor, reporting the wrong step count) slipped through
-unnoticed until caught by hand. That was against the now-retired
-per-dataset split manifest (see [Train / val / test split](evaluation.md#train--val--test-split)'s [Earlier: a
-per-dataset time split](eda.md#earlier-a-per-dataset-time-split-retired) section); the test still guards against the same
-class of bug in the current, simpler pipeline. Same skip-if-store-absent
-behavior as the data contract tests above.
+unnoticed until caught by hand. That was against the now-retired per-dataset
+split manifest (see [Earlier: a per-dataset time split
+(retired)](eda.md#earlier-a-per-dataset-time-split-retired)); the test still
+guards against the same class of bug in the current, simpler pipeline. Same
+skip-if-store-absent behavior as the data contract tests above.
 
 ## Logging
 
 Every `scripts/**/*.py` CLI script accepts `--log-level` (`DEBUG`/`INFO`/
-`WARNING`/`ERROR`, default `INFO`). `src/mhd_surrogate/utils/logging_config.py`'s
-`setup_logging` is called once at the start of each script's `main()`.
+`WARNING`/`ERROR`, default `INFO`).
+`src/mhd_surrogate/utils/logging_config.py`'s `setup_logging` is called once
+at the start of each script's `main()`.
 
 Status/progress/diagnostic messages (warnings like "skipping this dataset,
 wrong shape", orchestration progress like `run_all_checks.py`'s per-job
@@ -108,6 +117,10 @@ Two things worth knowing about `setup_logging`:
   "late" relative to its own logged status lines under redirection without
   this.
 
+Training entry points log through Hydra's `job_logging` instead, and send
+their metrics to MLflow (see [Experiment tracking
+(MLflow)](training.md#experiment-tracking-mlflow)).
+
 ## Parallel backends
 
 The preprocessing stages and the analysis suite share one parallel layer,
@@ -130,10 +143,10 @@ the Docker image and in CI, but not required for the other backends).
 `--backend`/`--workers`.
 
 **Measured** with `scripts/analysis/benchmark_backends.py` on this machine
-(12 cores; WSL was capped at 16 GB for the first measurements and later raised
-to 24 GB, both noted below; wall seconds, median of n runs after an untimed warmup,
-backends interleaved so the OS page cache doesn't favor one; it times the real
-scripts as subprocesses, so Ray's startup is included):
+(12 cores; WSL was capped at 16 GB for the first measurements and later
+raised to 24 GB, both noted below; wall seconds, median of n runs after an
+untimed warmup, backends interleaved so the OS page cache doesn't favor one;
+it times the real scripts as subprocesses, so Ray's startup is included):
 
 | workload | sequential | processes | ray |
 |---|---|---|---|
@@ -205,8 +218,10 @@ the stats file is byte-identical across backends.
   default); compose sets `shm_size: 1gb`. The `ray` extra adds ~0.3 GB to the
   image (2.0 -> 2.3 GB).
 - Ray is not warranted at this data size for its own sake. It earns its keep
-  here through memory-aware scheduling, and is the natural base for the
-  later steps that do need a cluster scheduler (sweeps, KubeRay).
+  here through memory-aware scheduling, runs the hyperparameter search
+  (Ray Tune, see [Hyperparameter
+  search](models.md#hyperparameter-search-ray-tune-optuna--asha)), and is
+  the step to a cluster scheduler (KubeRay).
 
 Reproduce:
 
@@ -221,7 +236,8 @@ uv run scripts/analysis/benchmark_backends.py --workload suite --backend process
 
 The project ships as a container image so the exact environment (Python
 3.14, the locked dependency set, the bundled ffmpeg) is reproducible on any
-machine, and later stages (training jobs, serving) have a unit to deploy.
+machine, and serving has a unit to deploy (see [Image
+publishing](serving.md#image-publishing)).
 
 - **`Dockerfile`** — multi-stage. `builder` installs the locked dependencies
   with uv (in their own cached layer, so source edits don't reinstall
@@ -233,7 +249,8 @@ machine, and later stages (training jobs, serving) have a unit to deploy.
 - **Data is never in the image.** The zarr store is ~9 GB and changes
   independently of the code, so `data/`, `reports/`, and `outputs/` are bind
   mounts, as is the JAX compilation cache (`.jax_cache/`), so the container
-  doesn't recompile on every run. `.dockerignore` keeps them out of the build context too.
+  doesn't recompile on every run. `.dockerignore` keeps them out of the
+  build context too.
 - **`docker-compose.yml`** — the app container plus a full MLflow tracking
   stack (below), and the forecast service (`serve-fetch`, `serve`; see
   [Forecast API](serving.md#forecast-api)).
@@ -257,7 +274,8 @@ docker compose --profile serve up -d          # the forecast service (see [Forec
 docker compose down                           # stop; all state stays in ./mlflow
 ```
 
-(`--no-deps` skips starting the tracking stack for scripts that don't log to it.)
+(`--no-deps` skips starting the tracking stack for scripts that don't log to
+it.)
 
 ### GPU image
 
@@ -272,12 +290,14 @@ default image and CI stay CPU-only:
   the CPU one).
 - `docker-compose.yml` reserves the host GPU for the service
   (`deploy.resources.reservations.devices`).
-- The host needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
-  registered with Docker (`sudo nvidia-ctk runtime configure --runtime=docker`).
-  Under WSL2 the Windows driver provides the GPU; don't install a Linux driver
-  inside WSL. Check with `docker run --rm --gpus all ubuntu nvidia-smi`.
-- Verify the image sees the GPU:
-  `docker compose run --rm --no-deps app-gpu python -c "import jax; print(jax.devices())"`.
+- The host needs the [NVIDIA Container
+  Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+  registered with Docker (`sudo nvidia-ctk runtime configure
+  --runtime=docker`). Under WSL2 the Windows driver provides the GPU; don't
+  install a Linux driver inside WSL. Check with `docker run --rm --gpus all
+  ubuntu nvidia-smi`.
+- Verify the image sees the GPU: `docker compose run --rm --no-deps app-gpu
+  python -c "import jax; print(jax.devices())"`.
 - CI doesn't build this image (no GPU on the runners, and the CUDA layers are
   large); `docker compose config -q` still validates the service.
 
@@ -297,7 +317,8 @@ app ──HTTP──▶ mlflow server ──SQL──▶ postgres     runs, para
 This is the layout MLflow recommends for real deployments, run locally:
 
 - **Postgres** is the backend store. SQLite (used for plain local runs, see
-  above) can't handle concurrent writers, which parallel training runs would be.
+  [Experiment tracking (MLflow)](training.md#experiment-tracking-mlflow))
+  can't handle concurrent writers, which parallel training runs would be.
 - **SeaweedFS** provides an S3-compatible object store for artifacts. Model
   checkpoints and plots don't belong in a relational database. It stands in
   for S3/GCS: because MLflow talks to it over the standard S3 API, pointing
@@ -309,12 +330,13 @@ This is the layout MLflow recommends for real deployments, run locally:
   needs no S3 credentials or endpoint. Host validation is on
   (`--allowed-hosts`), with the in-network name `mlflow:5000` allow-listed.
 - A one-shot `s3-init` container creates the buckets: `mlflow` for artifacts
-  and `dvc` for the data remote (see [Data versioning (DVC)](data.md#data-versioning-dvc)).
-- The server's extra dependencies (`psycopg2`, `boto3`) live in the
-  `server` extra in `pyproject.toml`; training clients don't need them. The
-  image also installs the `ray` extra (for `--backend ray`; see "Parallel
-  backends"), and compose gives the containers `shm_size: 1gb` for Ray's
-  object store.
+  and `dvc` for the data remote (see [Data versioning
+  (DVC)](data.md#data-versioning-dvc)).
+- The server's extra dependencies (`psycopg2`, `boto3`) live in the `server`
+  extra in `pyproject.toml`; training clients don't need them. The image
+  also installs the `ray` extra (for `--backend ray`; see [Parallel
+  backends](#parallel-backends)), and compose gives the containers
+  `shm_size: 1gb` for Ray's object store.
 
 **Persistence.** All state lives in bind mounts inside the project —
 `mlflow/postgres/` and `mlflow/seaweedfs/` (gitignored, with tracked
@@ -359,7 +381,7 @@ retrying it. `train.py mlflow=server` from the host with a checkpoint that
 large (Hankel DMD's 865 MB) needs them exported too.
 
 The default image is CPU-only; `app-gpu` adds the CUDA build of JAX (see
-"GPU image").
+[GPU image](#gpu-image)).
 
 `scripts/` is located relative to the working directory (`/app` in the
 container), not relative to the installed package, since in the image the
