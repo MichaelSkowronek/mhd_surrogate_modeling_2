@@ -8,7 +8,7 @@ known before the commit is made, while this is. So the deployment can pin
 the tag in the same pull request that changes the code, and CI builds and
 pushes the image under it on that pull request, before it merges, never
 overwriting a tag: the image that deploys is the one CI built and tested
-from exactly those inputs (README, "Image publishing").
+from exactly those inputs (docs/serving.md, "Image publishing").
 
 The hash is over git's index (`git ls-files -s`: the mode, blob hash and
 path of every tracked input file), so it's what is committed, not the

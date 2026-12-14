@@ -7,7 +7,7 @@ one, `configs/mlflow/local.yaml`) holds every sweep's models besides; what
 gets served comes from a registry of its own, the MLflow Model Registry on
 the tracking server (`configs/mlflow/server.yaml`). Promotion registers the
 gated checkpoint there as a version of a registered model; the deployment
-pins that version (README, "Continuous deployment"), and the deployment,
+pins that version (docs/serving.md, "Continuous deployment"), and the deployment,
 once it has checked the version serving, points the `champion` alias at
 it, so the alias always names the version verified in service. (A caller
 may still move an alias itself: CI's smoke model has no deployment to.)

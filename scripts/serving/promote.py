@@ -1,7 +1,7 @@
 """Promote the canonical model to the serving registry and pin it.
 
 Part of the pull request that makes a model canonical or retrains it
-(README, "Continuous deployment"): after `dvc repro` has trained, scored
+(docs/serving.md, "Continuous deployment"): after `dvc repro` has trained, scored
 and gated it, this copies the gated checkpoint (`<model-dir>/model`) from
 the experiment store (`--source`, the local sqlite store) into the MLflow
 Model Registry on the tracking server (`--target`) as a version of
@@ -52,7 +52,7 @@ KIND_OVERLAY = Path("deploy/k8s/overlays/kind/kustomization.yaml")
 # The tracking server advertises presigned multipart transfers for artifacts
 # of 500 MB or more, signed for its object store's address inside the
 # compose network, which this host can't resolve: send them through the
-# server like every other artifact (README, "Tracking stack").
+# server like every other artifact (docs/infrastructure.md, "Tracking stack").
 os.environ.setdefault("MLFLOW_ENABLE_PROXY_MULTIPART_UPLOAD", "false")
 os.environ.setdefault("MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD", "false")
 

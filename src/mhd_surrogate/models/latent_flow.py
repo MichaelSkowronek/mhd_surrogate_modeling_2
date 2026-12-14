@@ -42,8 +42,8 @@ Its matmuls run in full float32 on the GPU too, not the GPU's default
 TF32, with which even a short forecast depends on its batch. A long one
 does anyway: a forecast amplifies rounding (a whole std apart within a
 few hundred steps), so a member reproduces exactly only when sampled the
-same way, alone on the CPU as serving samples it (README "Latent flow
-matching"). Alone, float32 costs nothing (sampling a member is
+same way, alone on the CPU as serving samples it (docs/models.md,
+"Latent flow matching"). Alone, float32 costs nothing (sampling a member is
 memory-bound); batched, a few percent.
 
 `sampling_steps` Euler steps per forecast step (8 by default) is a
@@ -61,8 +61,8 @@ against the true change instead, it would learn to ignore it, and the
 forecast, which adds its sample to the perturbed latent, would carry it
 on. Step RMS, not std, because the leading modes are slow (one std is
 several of their steps): in std units they would be perturbed by many
-steps, and the target would ask for the whole correction in one (README
-"Latent flow matching").
+steps, and the target would ask for the whole correction in one
+(docs/models.md, "Latent flow matching").
 """
 
 from __future__ import annotations

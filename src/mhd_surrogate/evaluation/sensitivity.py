@@ -1,5 +1,5 @@
-"""The finalists' sensitivity check (CLAUDE.md, "Data analysis"; README,
-"Does the decision survive its numbers?"): does the decision between a
+"""The finalists' sensitivity check (CLAUDE.md, "Data analysis";
+docs/evaluation.md, "Does the decision survive its numbers?"): does the decision between a
 search's finalists hold when one of the rule's numbers moves to a
 neighbouring value?
 

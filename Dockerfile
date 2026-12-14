@@ -93,7 +93,7 @@ RUN mkdir -p data reports/figures reports/videos reports/summaries outputs model
     && chown -R app:app data reports outputs models .jax_cache
 
 # Links the image, published to GitHub's container registry (the serving
-# image, README "Image publishing"), to this repository.
+# image, docs/serving.md, "Image publishing"), to this repository.
 LABEL org.opencontainers.image.source="https://github.com/MichaelSkowronek/mhd_surrogate_modeling_2"
 
 # The commit the image is built from, for MLflow's source-commit tag

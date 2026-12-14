@@ -29,7 +29,7 @@ Usage:
     uv run scripts/training/train.py model=unet
     uv run scripts/training/train.py model=unet resume=outputs/<date>/<time>  # continue it
     uv run dvc repro train   # the canonical model, as a DVC pipeline stage
-    uv run scripts/training/train.py mlflow=server  # Docker stack, see README
+    uv run scripts/training/train.py mlflow=server  # Docker stack, see docs/infrastructure.md
     uv run mlflow ui --backend-store-uri sqlite:///mlruns.db  # view runs
 """
 
