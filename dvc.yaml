@@ -136,8 +136,8 @@ stages:
     outs:
       - data/processed/context_reference_crps.json
 
-  # The canonical model (see README "Data versioning (DVC)" -> "Training
-  # stage"), in two stages: `train` fits it and stores the checkpoint,
+  # The canonical model (see docs/data.md, "Training and evaluation
+  # stages"), in two stages: `train` fits it and stores the checkpoint,
   # `evaluate` scores the stored checkpoint into metrics.json. A change to
   # the evaluation code then re-scores the model instead of retraining it.
   # Exploration (sweeps, other models) stays in Hydra/MLflow; these stages

@@ -15,7 +15,7 @@ These assert only objective, storage-agnostic structural properties (shape,
 dtype, finiteness, a broad sanity value range) -- not statistical
 representativeness or physical plausibility, which stay human judgement
 calls made via check_split.py and the other check_*.py scripts (see their
-README sections).
+sections in docs/eda.md).
 """
 
 from __future__ import annotations

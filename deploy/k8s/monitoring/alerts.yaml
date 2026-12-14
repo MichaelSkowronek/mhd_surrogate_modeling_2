@@ -1,4 +1,4 @@
-# The forecast service's alerts (README, "Monitoring"), on the metrics of
+# The forecast service's alerts (docs/serving.md, "Monitoring"), on the metrics of
 # src/mhd_surrogate/serving/metrics.py. The model alerts' thresholds come
 # with their measured basis (train and validation data only), reviewed
 # like the selection rule's guardrails; tests/serving/test_alert_rules.py

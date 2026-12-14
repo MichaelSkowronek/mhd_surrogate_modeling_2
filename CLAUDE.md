@@ -39,6 +39,11 @@ conventions below; it shifts which tools are worth reaching for at all.
   `config_path` (relative to the script), `parallel.SCRIPTS_DIR`-relative
   job paths, `tests/conftest.py`, and path references in the docs.
 - See the README's "Project layout" section for the full tree.
+- `README.md` is the overview: status, the list of documents, setup and
+  layout. The design record lives in `docs/`, one document per topic
+  (`data`, `eda`, `evaluation`, `training`, `models`, `serving`,
+  `infrastructure`). A decision's rationale goes in its topic's document,
+  and a reference to a section of another document is a link.
 
 ## Data analysis
 
@@ -247,9 +252,9 @@ conventions below; it shifts which tools are worth reaching for at all.
   dataset needs bounding. When adding a new check script, follow the same
   pattern: `zarr_store`/`datasets` from the config, `filter_datasets` for
   `--dataset`.
-- See the README's "Train / val / test split" section for the full history
-  (the earlier per-dataset trailing split it replaced, and why) and
-  rationale.
+- See `docs/evaluation.md`'s "Train / val / test split" section for the
+  full rationale, and `docs/eda.md`'s "Earlier: a per-dataset time split"
+  for the trailing split it replaced and why.
 
 ## Data versioning
 
@@ -285,22 +290,22 @@ conventions below; it shifts which tools are worth reaching for at all.
   (`data_provenance`'s `dvc.lock` hashes as MLflow params, plus `dvc.lock`
   and the stats file as artifacts), as `train.py` does. They don't verify it
   against disk: staying in sync is the workflow's job (`dvc repro`), and an
-  in-script check was deliberately dropped (see the README).
-- Once a sweep's winner is selected, prune the losing runs' checkpoints
-  (each run stores ~1-2 GB twice: its MLflow logged model and the Hydra
-  output's `model/` directory). Delete the logged model
+  in-script check was deliberately dropped (`docs/data.md`, "Provenance in
+  MLflow").
+- Once a sweep's winner is selected, prune the losing runs' checkpoints (each
+  run stores ~1-2 GB twice: its MLflow logged model and the Hydra output's
+  `model/` directory). Delete the logged model
   (`MlflowClient.delete_logged_model`, then its artifact directory) and the
   `model/` directory, and tag the run `checkpoint_pruned`; keep the run
-  record itself (params, metrics, log, small artifacts) -- the README's sweep
-  tables and later comparisons rely on it. The same goes for a Ray Tune
-  search's trials (`scripts/training/tune.py`), plus each losing trial's
-  `training_state/` directory (resumable weights). Trials ASHA stopped have
-  no logged model; they're already KILLED and tagged `pruned`, which is
-  distinct from `checkpoint_pruned`. The same goes for a trial the search's
-  time budget (`search.time_budget_s`) stopped, tagged `time_budget`
-  instead: it was cut short, not judged worse. A finalist's seed runs,
-  which the test evaluation scores, keep their checkpoints until it has
-  run.
+  record itself (params, metrics, log, small artifacts) -- the sweep tables
+  in `docs/models.md` and later comparisons rely on it. The same goes for a
+  Ray Tune search's trials (`scripts/training/tune.py`), plus each losing
+  trial's `training_state/` directory (resumable weights). Trials ASHA
+  stopped have no logged model; they're already KILLED and tagged `pruned`,
+  which is distinct from `checkpoint_pruned`. The same goes for a trial the
+  search's time budget (`search.time_budget_s`) stopped, tagged `time_budget`
+  instead: it was cut short, not judged worse. A finalist's seed runs, which
+  the test evaluation scores, keep their checkpoints until it has run.
 - Codecs aren't pruned by reconstruction scores alone (the latent models
   choose between them). Once no latent model will train on a codec any
   more, its checkpoint may go, since latent checkpoints carry a copy, but
@@ -325,7 +330,7 @@ conventions below; it shifts which tools are worth reaching for at all.
   byte-identically.
 - A logged score keeps its meaning: when what a metric measures changes
   (not just a threshold, which is a run param), it gets a new name in
-  MLflow and `metrics.json`, and the README says so. The RMSE-based
+  MLflow and `metrics.json`, and the docs say so. The RMSE-based
   `skill_horizon` became the CRPS-based `crps_skill_horizon` this way
   (#101): runs before and after can't be compared silently, and no old run
   needs re-scoring or tagging. `selection_score` is the deliberate
@@ -341,7 +346,8 @@ conventions below; it shifts which tools are worth reaching for at all.
   without it JAX silently falls back to CPU, whose float32 results differ
   from the GPU-produced canonical outputs (a spurious `metrics.json` diff and
   a new ~GB checkpoint in the cache).
-- See the README's "Data versioning (DVC)" section for the full rationale.
+- See `docs/data.md`'s "Data versioning (DVC)" section for the full
+  rationale.
 
 ## Models
 
@@ -454,7 +460,8 @@ conventions below; it shifts which tools are worth reaching for at all.
 - Memory-heavy jobs: order the jobs so heavy ones aren't adjacent, and give
   Ray a per-script memory request (`JOB_MEMORY_GB` in `run_all_checks.py`);
   the suite runs ~2.5 GB jobs and exhausted a 16 GB machine at 12 workers.
-- See the README's "Parallel backends" section for measurements and rationale.
+- See `docs/infrastructure.md`'s "Parallel backends" section for
+  measurements and rationale.
 
 ## Docker
 
@@ -485,8 +492,8 @@ conventions below; it shifts which tools are worth reaching for at all.
   model from it. Once stopped on purpose (`docker compose stop`/`down`), it
   stays down until `docker compose up -d`; start it before anything that
   needs the registry.
-- See the README's "Docker" section for the full rationale and the
-  tracking-stack architecture.
+- See `docs/infrastructure.md`'s "Docker" section for the full rationale
+  and the tracking-stack architecture.
 
 ## Serving and deployment
 
@@ -552,7 +559,7 @@ conventions below; it shifts which tools are worth reaching for at all.
   (`tests/serving/test_alert_routing.py` checks it). The SMTP password is
   the one Secret outside git (`deploy/argocd/smtp-secret.sh`); a second
   secret is the point to revisit Sealed Secrets.
-- See the README's "Serving" section for the full rationale.
+- See `docs/serving.md` for the full rationale.
 
 ## Code style
 
@@ -584,7 +591,8 @@ conventions below; it shifts which tools are worth reaching for at all.
   a local `pytest tests/foo.py` subset run stays fast and isn't gated on
   partial coverage; only the full-suite CI run is. If new `src/` code drops
   coverage below 95%, add the missing test rather than lowering the gate.
-- See the README's "Tests" section for the full rationale and examples.
+- See `docs/infrastructure.md`'s "Tests" section for the full rationale
+  and examples.
 
 ## Logging
 
@@ -609,7 +617,8 @@ conventions below; it shifts which tools are worth reaching for at all.
   (`configs/hydra/job_logging/project.yaml`: DEBUG file in the run's output
   directory, INFO console), not `setup_logging`, which is for the argparse
   scripts.
-- See the README's "Logging" section for the full rationale.
+- See `docs/infrastructure.md`'s "Logging" section for the full
+  rationale.
 
 ## Git workflow
 
@@ -651,7 +660,8 @@ conventions below; it shifts which tools are worth reaching for at all.
   of work, consider whether it introduced a standing convention,
   architectural decision, or non-obvious constraint (like the ones
   already in this file) that would trip up future work if left
-  undocumented, and if so add it here and its rationale to the README.
+  undocumented, and if so add it here and its rationale to its topic's
+  document in `docs/`.
   Don't add it silently: name it when reporting the finished work and in
   the pull request description, and let the user decide whether it stays.
   Only what surfaces after the merge (a rollout, runs started after it)
