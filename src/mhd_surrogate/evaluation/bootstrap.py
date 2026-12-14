@@ -15,11 +15,15 @@ starts. Seeded, so a score computed from it reproduces.
 - `BlockBootstrap.interval`: the same of the capped skill horizon
   (`multistart_crps_skill_horizon_p05` and `_p95`), reported, not
   selected on.
-- `BlockBootstrap.compare`: two models' per-start curves resampled
+- `BlockBootstrap.compare`: two networks' per-start curves resampled
   together, the same starts in every resample, and how often each ranks
-  first by the selection rule's skill, the lower mean CRPS: for finalists
-  closer than their intervals
-  (`scripts/evaluation/compare_multistart.py`).
+  first by the selection rule's skill, the lower mean CRPS: for networks
+  closer than their intervals (`scripts/evaluation/compare_multistart.py`).
+
+The bootstrap measures one network's skill on the validation dataset's
+starts, not what a recipe gives: retraining with another seed moves the
+mean CRPS by several times its interval, so recipes are compared by their
+seeds (`sensitivity.py`), never by this.
 """
 
 from __future__ import annotations

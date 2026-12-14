@@ -656,8 +656,9 @@ read once, at the end:
 2. Fix what each is scored as, before any test score exists. A
    closed-form finalist (DMD, the mean field) is the model fit on the
    training datasets and validated, the same on every fit. An iteratively
-   trained one is five runs of its recipe, seeds 0-4, each trained on the
-   training datasets and early-stopped on validation, the served
+   trained one is the runs of its recipe the seed rule called for (seeds
+   0-4, and 5-9 for a recipe at 4 of 5, see "Recipes, not checkpoints"),
+   each trained on the training datasets and early-stopped on validation, the served
    checkpoint among them; their checkpoints are exempt from pruning until
    the test evaluation has scored them. One run is one draw, and a stable validation
    epoch is often a lucky one (see the usable fraction below): the U-Net
@@ -2895,31 +2896,44 @@ re-choose their epochs. Before any variant, the base rule must reproduce
 every finalist's logged pooled fraction and mean CRPS, or the script stops: then
 its inputs aren't the decision's.
 
-The finalists are ranked the way the rule ranks candidates, on what it
-reads after the final scoring:
+A finalist is a recipe (since 2026-12-09, "Recipes, not checkpoints"
+below): an iterative model's seed runs, a closed-form model's one fit. Each of its checkpoints is judged the way the rule ranks
+candidates, on what it reads after the final scoring:
 
 1. the usable fraction of its pooled rollouts, the one the gate checks,
    against the threshold;
 2. those rollouts' median stable steps;
-3. the final scoring's multi-start mean CRPS, lower first. A finalist
+3. the final scoring's multi-start mean CRPS, lower first. A checkpoint
    short of full stability goes by its median peak ratio instead.
 
-The winner is the best-ranked finalist that passes the gate.
-
-Iterative or closed-form, a finalist's pooled rollouts are its own
+Iterative or closed-form, a checkpoint's pooled rollouts are its own
 network's, rolled out from every start by the final scoring. Neither its
 training window nor early stopping's guard on an epoch's own rollouts
 enters: both estimate, in training, what the pooled rollouts measure. So
-among the finalists that pass the gate, which all reach the threshold
+among the checkpoints that pass the gate, which all reach the threshold
 and stay stable over a median of all 3000 steps, the mean CRPS decides.
-Steps 1 and 2 order the finalists that fail.
+Steps 1 and 2 order the checkpoints that fail.
+
+Whether a recipe is promotable follows the seed rule
+(`evaluation.finalist_seeds`): all of seeds 0-4 pass the gate; or 4 of
+them do, seeds 5-9 are trained, and at least 8 of the 10 pass; 3 of 5 or
+fewer is not promotable. A closed-form model's one fit passes or doesn't.
+While a recipe at 4 of 5 lacks its extra seeds there is no decision:
+its median would move with them. The promotable recipes rank by their
+seeds' median mean CRPS, lower first, the others below them by the share
+of their seeds that pass, then by the median of their seeds' scores. The
+winner is the best-ranked promotable recipe, and it serves its
+best-ranked seed that passes the gate.
 
 The base rule decides. Suppose another finalist wins under some
 neighbour. Then the finalists are inseparable at the rule's resolution,
 and that calls for more evidence (cross-validation over the
 realizations), not for the setting that gives the preferred answer. A
 decision that holds doesn't make the winner better than its scores, and
-the neighbours aren't moved after a result.
+the neighbours aren't moved after a result. The same winner serving
+another of its seeds under a neighbour is reported, not a flip; a
+neighbour that puts a recipe at 4 of 5 without its extra seeds leaves no
+winner there, a flip whose evidence is those seeds.
 
 Run on the kept reference checkpoints (2026-12-03), the decision held
 under all eight neighbours: latent_linear (horizon 11) over Hankel DMD
@@ -2953,6 +2967,89 @@ CRPS (seed 43 at the 1.25 band: 0.347 against 0.329; latent_linear and
 Hankel DMD: 0.450, 0.467). The flip between run 1 and noise 0.03 is gone
 with the threshold; noise 0.03 comes first in 90% of the paired
 resamples, so the two would still be close.
+
+**Recipes, not checkpoints** (2026-12-09). Each of those checkpoints is
+one training run, and a run is one draw of its recipe. Seeds 42 and 43
+of one recipe (run 1 and seed 43) score a mean CRPS of 0.332 and 0.347,
+~6 times the paired start bootstrap's sd apart, and 31 and 40 of 62
+rollouts usable. Noise 0.03 and run 1 differ only in the input noise, but
+the noise changes every training draw after the first, so their gap mixes
+the recipe's effect with another seed's. To see how far one recipe's
+draws spread, noise 0.03 was retrained with seeds 0-4 (deterministic ops,
+each early-stopped on validation under today's rule and scored in full).
+The October checkpoints kept their epochs under that month's rule (2
+rollouts per validation from one start, the skill horizon, no drift band;
+run 1 and seed 43 alike, so their comparison holds), so noise 0.03's
+seed-42 run (59 of 62 usable, mean CRPS 0.329) isn't a sixth seed of this
+table: its gap to these mixes the seed with the rule.
+
+| seed | kept epoch | window fraction in training | usable (of 62) | mean CRPS [90%] | gate |
+|---|---|---|---|---|---|
+| 0 | 28 | 1.0 | 61 | 0.343 [0.340, 0.346] | passes |
+| 1 | 24 | 0.975 | 62 | 0.337 [0.328, 0.345] | passes |
+| 2 | 17 | 0.8 | 61 | 0.339 [0.333, 0.346] | passes |
+| 3 | 25 | 1.0 | 62 | 0.337 [0.329, 0.346] | passes |
+| 4 | 21 | 0.625 | 12 | 0.329 [0.320, 0.338] | fails (50 rollouts blow up, peak ratio median 30) |
+
+The most skilful seed is the one that blows up: judged by one checkpoint,
+the recipe would have been unusable (seed 4) or usable with a mean CRPS
+anywhere from 0.337 to 0.343, depending on the seed. Training saw it coming: no window of seed 4's reached the
+threshold (its validations' own rollouts swing between 0 and 8 of 8
+stable from one epoch to the next). Among the passing seeds the skill
+differs by about the start noise (paired, seeds 1 and 3 come first in
+49% and 51% of the resamples, seed 0 is behind seed 1 in 93%); with seed
+4, seeds' mean CRPS spread by 0.005 (sd), and seed 4 ahead of the others
+in 95-100%.
+
+So the finalists are recipes, judged by their seeds (the ones the test
+evaluation scores). Five seeds can't tell a recipe that passes the gate
+95% of the time from one that passes 60%: 4 passes in 5 leave anything
+from 0.34 to 0.99 in a 90% interval. The seed rule
+(`evaluation.finalist_seeds`) trains more seeds only where that matters:
+all of seeds 0-4 passing promotes a recipe, 3 or fewer don't, and at 4
+seeds 5-9 are trained and 8 of the 10 must pass. How often each rule
+promotes a recipe whose seeds pass with probability p:
+
+| rule | p = 0.6 | p = 0.8 | p = 0.95 | seeds trained |
+|---|---|---|---|---|
+| 4 of 5 | 34% | 74% | 98% | 5 |
+| 5 of 5 | 8% | 33% | 77% | 5 |
+| 5 of 5, or 4 of 5 and 8 of 10 (the rule) | 17% | 63% | 97% | 6-7 on average |
+
+A recipe whose retrains fail the gate 2 times in 5 is promoted half as
+often as with 4 of 5 alone, and one passing 95% of the time still almost
+always.
+
+The rule came out of a mistake (2026-12-09, replaced 2026-12-14). It was
+first 4 of 5, with the passing share a sensitivity knob whose neighbours,
+3 and 5 of 5, were set before the seeds above were trained. On them the
+5-of-5 neighbour flipped the decision to Hankel DMD, and the knob was
+then dropped, for a reason true of every recipe at 4 of 5 (it flips
+under 5 of 5 whatever its seeds) but after seeing it flip: the move the
+check forbids. The extra seeds replace both, fixed before any search used
+them: a recipe at the line gets the evidence a flip would call for. While
+a recipe needs them there is no decision, since its median would move
+with them.
+
+The median over the seeds (0.337 for noise 0.03's five) is what a retrain
+can expect; the median of five is known to about 0.003, so recipes whose
+medians differ by less than ~0.008 are close. The served seed is the best
+passing one on validation: the choice between passing seeds rests mostly
+on start noise, costs nothing, and the test evaluation lists every seed
+beside it. Its own score is the best of the passing seeds', below a
+typical draw, which is why an iterative incumbent's skill limit is the
+recipe's median plus twice the seeds' sd (0.347 for noise 0.03's five),
+not the served seed's score plus a margin. The start bootstrap
+(`compare_multistart.py`) compares networks, epochs or seeds, never
+recipes.
+
+Re-decided at the recipe level (`check_sensitivity.py --finalist
+noise003=<five runs> --finalist hankel_dmd=<run>`), there is no decision
+yet: noise 0.03 is at 4 of 5 under the base rule and every neighbour (no
+seed's verdict changes: the four passing seeds stay at 0.90 or above,
+seed 4 at 0.21 or below), so it needs seeds 5-9 before it could replace
+Hankel DMD. These are reference runs, not a search's finalists: the
+result promotes nothing either way.
 
 ### Relation to the literature
 

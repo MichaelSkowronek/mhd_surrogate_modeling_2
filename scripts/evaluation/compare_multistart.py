@@ -3,13 +3,16 @@ starts.
 
 A run's final scoring logs every start's CRPS curve as the artifact
 `multistart/<dataset>.json` (src/mhd_surrogate/training/scoring.py). For
-finalists whose skills are closer than their intervals, this resamples the
-same starts for every run (src/mhd_surrogate/evaluation/bootstrap.py) and
-prints how often each ranks first by the selection rule's skill, the lower
-CRPS averaged over the starts and the leads, with the interval of their
-difference. Each run's reported skill horizon is printed too, with its
-interval. The horizon's threshold and the bootstrap come from
-configs/evaluation/default.yaml, as the scoring's did.
+networks whose skills are closer than their intervals (epochs of a run,
+seeds of a recipe), this resamples the same starts for every run
+(src/mhd_surrogate/evaluation/bootstrap.py) and prints how often each ranks
+first by the selection rule's skill, the lower CRPS averaged over the
+starts and the leads, with the interval of their difference. It compares
+networks, never recipes: two seeds of one recipe differ by many times what
+the bootstrap resolves, so finalist recipes are compared by their seeds
+(src/mhd_surrogate/evaluation/sensitivity.py). Each run's reported skill
+horizon is printed too, with its interval. The horizon's threshold and the
+bootstrap come from configs/evaluation/default.yaml, as the scoring's did.
 
 Usage:
     uv run scripts/evaluation/compare_multistart.py RUN_ID RUN_ID [RUN_ID ...]

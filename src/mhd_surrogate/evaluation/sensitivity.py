@@ -7,11 +7,11 @@ The rule's numbers -- the usable fraction's threshold, the stability limit,
 the drift band's offset limit -- were each set by a judgement on the data at
 hand. A decision that holds when any of them moves a little rests on the
 models; one that changes rests on where a line was drawn, and at the rule's
-resolution the finalists are inseparable. The skill has no such number: the
-rule ranks by the CRPS averaged over the multi-start skill's starts and
-leads (every lead every start reaches), from the final scoring's per-start
-curves (`multistart/val.json`), the same under every variant. Re-deciding
-takes no forecast, only logged scores:
+resolution the finalists are inseparable. The skill has no such number: the rule ranks
+by the CRPS averaged over the multi-start skill's starts and leads (every
+lead every start reaches), from the final scoring's per-start curves
+(`multistart/val.json`), the same under every variant. Re-deciding takes
+no forecast, only logged scores:
 
 - every rollout of the final scoring's pooled rollouts (`rollouts/val.json`)
   re-judged usable under another stability limit or band (`rejudged`),
@@ -32,26 +32,53 @@ It is conditional on the checkpoints the base rule kept: early stopping
 kept one network per run and dropped the rest, so a variant re-ranks the
 finalists but can't re-choose their epochs.
 
-The decision (`decide`) ranks the finalists by `metrics.selection_score` on
-what the rule reads after the final scoring: the usable fraction of the
-pooled rollouts, the one the gate checks, against the threshold, then
-those rollouts' median stable steps, then the final scoring's multi-start
+A finalist is a recipe (since 2026-12-09): an iterative model's runs, seeds
+0-4 and, if the seed rule calls for them, 5-9, or the one fit of a
+closed-form model (a `Finalist` of `Checkpoint`s). Seeds of one recipe
+differ by as much as the recipes a search compares (flow matching noise
+0.03's seeds 0-4: a mean CRPS of 0.329-0.343, and 12 to 62 of 62 rollouts
+usable, the most skilful seed the one that blows up), so one checkpoint per
+finalist would judge a draw, not the recipe.
+
+Each checkpoint is judged (`judge`) by `metrics.selection_score` on what
+the rule reads after the final scoring: the usable fraction of the pooled
+rollouts, the one the gate checks, against the threshold, then those
+rollouts' median stable steps, then the final scoring's multi-start
 skill, its mean CRPS (8 members per start) -- or, short of full
-stability, their median peak ratio. Iterative or closed-form, a
-finalist's pooled rollouts are its network's own, from every start, so
-neither its training window nor early stopping's guard on an epoch's own
-rollouts enters. Among the finalists that pass the gate, all reaching the
-threshold with a median of all the steps, the mean CRPS decides. The
-winner is the best-ranked finalist that passes the gate
+stability, their median peak ratio -- and against the gate
 (`gate.gate_failures`: the pooled usable fraction at least the threshold,
-the pooled rollouts' relative physics medians within the limits); the
-incumbent is a finalist like the others and passes its own
+the pooled rollouts' relative physics medians within the limits).
+Iterative or closed-form, a checkpoint's pooled rollouts are its
+network's own, from every start, so neither its training window nor
+early stopping's guard on an epoch's own rollouts enters.
+
+The decision (`decide`) is between the recipes. Whether a recipe is
+promotable follows the seed rule (`SeedRule`, fixed before any search
+used it): all of seeds 0-4 pass the gate, or 4 of them do and, with seeds
+5-9 trained too, at least 8 of the 10; 3 of 5 or fewer is not. Five seeds
+can't tell a recipe that passes 95% of the time from one that passes 60%
+(4 of 5 leaves anything from 0.34 to 0.99 in a 90% interval); the extra
+seeds decide only the recipes at the line, and promote one passing 60% of
+the time half as often as 4 of 5 alone (17% against 34%) while keeping
+one passing 95% at 97%. The share is no sensitivity knob: the rule
+itself gets the evidence a neighbour would call for. While a recipe needs
+its extra seeds there is no decision (`Decision.pending`): its median
+would move with them. The promotable recipes rank by the median of their
+checkpoints' mean CRPS, lower first; the pending ones below them, the
+others last by the share that pass, then the median of their
+checkpoints' selection scores. The winner is the best-ranked promotable
+recipe, and it serves its best-ranked checkpoint that passes the gate
+(`RecipeJudgement.served`): choosing between a recipe's seeds on
+validation is validation's to do, and the test evaluation lists every
+seed. The incumbent is a finalist like the others and passes its own
 limits by construction.
 
-The base rule decides. A different winner under a neighbouring setting
-says the finalists are inseparable at the rule's resolution, which calls
-for more evidence (cross-validation over the realizations), not for the
-setting that gives the preferred answer.
+The base rule decides. A different winning recipe under a neighbouring
+setting (or none, a recipe pending there) says the finalists are
+inseparable at the rule's resolution, which calls for more evidence
+(cross-validation over the realizations; a recipe's extra seeds), not for
+the setting that gives the preferred answer. Another seed of the winner
+served is reported apart (`SensitivityReport.served_changes`).
 """
 
 from __future__ import annotations
@@ -72,9 +99,13 @@ KNOBS = ("usable_threshold", "max_ratio", "max_offset")
 # The gate's absolute check: the pooled rollouts' usable fraction, against
 # the usable threshold.
 FRACTION = "usable_rollout_fraction"
-# How far two finalists' stability references may lie apart and still be
+# A recipe's verdict under the seed rule (`SeedRule.verdict`).
+PROMOTABLE = "promotable"
+PENDING = "needs its extra seeds"
+NOT_PROMOTABLE = "not promotable"
+# How far two checkpoints' stability references may lie apart and still be
 # the same truth's under the same definition: each is reduced in float32 on
-# the device its finalist was scored on (the CPU's and the GPU's validation
+# the device its checkpoint was scored on (the CPU's and the GPU's validation
 # references agree to 1e-8, 2026-12-08).
 REFERENCE_RTOL = 1e-6
 
@@ -90,7 +121,7 @@ class RuleSettings:
     max_offset: float
 
     def __post_init__(self) -> None:
-        # Above a half, a finalist reaching it has its median stable steps
+        # Above a half, a checkpoint reaching it has its median stable steps
         # known under any stability limit (the module docstring).
         if not 0.5 < self.usable_threshold <= 1.0:
             raise ValueError(f"usable_threshold must be in (0.5, 1], got {self.usable_threshold}")
@@ -100,12 +131,64 @@ class RuleSettings:
 
 
 @dataclass(frozen=True)
-class Finalist:
-    """What the decision reads of one finalist, all of it logged: `curves`,
-    the final scoring's multi-start CRPS per start (row) and lead; `pooled`,
-    its pooled rollouts' scores (`pooled.PooledRollouts.rollouts`);
-    `steps`, the rollouts' length; and `reference`, the stability reference
-    their peak ratios are over (`PooledRollouts.stability_reference`)."""
+class SeedRule:
+    """When an iterative recipe is promotable (`evaluation.finalist_seeds`):
+    all of its `first` seeds (0 to first - 1) pass the gate; or, with at
+    least `extend_at` of them passing but not all, its `extra` seeds more
+    are trained and at least `min_total` of all of them pass. A
+    closed-form model's one fit passes or doesn't."""
+
+    first: int
+    extend_at: int
+    extra: int
+    min_total: int
+
+    def __post_init__(self) -> None:
+        if not 0 < self.extend_at < self.first:
+            raise ValueError(
+                f"extend_at must be in (0, first = {self.first}), got {self.extend_at}"
+            )
+        if self.extra < 1:
+            raise ValueError(f"extra must be >= 1, got {self.extra}")
+        if not self.extend_at < self.min_total <= self.first + self.extra:
+            raise ValueError(
+                f"min_total must be in (extend_at, first + extra] = ({self.extend_at}, "
+                f"{self.first + self.extra}], got {self.min_total}"
+            )
+
+    def verdict(self, passes: Sequence[bool]) -> str:
+        """`PROMOTABLE`, `PENDING` or `NOT_PROMOTABLE` for a recipe whose
+        checkpoints pass the gate as `passes`, in seed order: one (a
+        closed-form fit), its first seeds, or those and its extra ones. The
+        first seeds decide unless they sit at the line, so extra seeds
+        count only then (under a variant of the rule a recipe trained with
+        them may not)."""
+        n = len(passes)
+        if n == 1:
+            return PROMOTABLE if passes[0] else NOT_PROMOTABLE
+        if n not in (self.first, self.first + self.extra):
+            raise ValueError(
+                f"a recipe has 1 checkpoint (a closed-form fit), {self.first} or "
+                f"{self.first + self.extra} (its seeds), got {n}"
+            )
+        first = sum(map(bool, passes[: self.first]))
+        if first == self.first:
+            return PROMOTABLE
+        if first < self.extend_at:
+            return NOT_PROMOTABLE
+        if n == self.first:
+            return PENDING
+        return PROMOTABLE if sum(map(bool, passes)) >= self.min_total else NOT_PROMOTABLE
+
+
+@dataclass(frozen=True)
+class Checkpoint:
+    """What the decision reads of one trained network (or closed-form fit),
+    all of it logged: `curves`, the final scoring's multi-start CRPS per
+    start (row) and lead; `pooled`, its pooled rollouts' scores
+    (`pooled.PooledRollouts.rollouts`); `steps`, the rollouts' length; and
+    `reference`, the stability reference their peak ratios are over
+    (`PooledRollouts.stability_reference`)."""
 
     name: str
     curves: np.ndarray
@@ -115,8 +198,18 @@ class Finalist:
 
 
 @dataclass(frozen=True)
+class Finalist:
+    """A finalist recipe: its `checkpoints`, one per seed of an iterative
+    model in seed order (seeds 0-4, or 0-9 with its extra seeds) or the
+    one fit of a closed-form model."""
+
+    name: str
+    checkpoints: Sequence[Checkpoint]
+
+
+@dataclass(frozen=True)
 class Judgement:
-    """One finalist under one setting: its pooled rollouts' usable fraction
+    """One checkpoint under one setting: its pooled rollouts' usable fraction
     and median stable steps (a lower bound unless `stable_steps_known`, see
     `rejudged`), its skill (`crps`, the multi-start CRPS averaged over the
     starts and the leads), its `selection_score` (on that bound) and why it
@@ -135,14 +228,44 @@ class Judgement:
 
 
 @dataclass(frozen=True)
+class RecipeJudgement:
+    """One finalist under one setting: its `checkpoints`' judgements (by
+    name, in seed order), how many of them pass the gate (`passing`), its
+    `verdict` under the seed rule, its skill (`crps`, the median of their
+    mean CRPS) and the checkpoint it would serve (`served`, its best-ranked
+    one that passes the gate; None if none does)."""
+
+    checkpoints: dict[str, Judgement]
+    passing: int
+    verdict: str
+    crps: float
+    served: str | None
+
+    @property
+    def promotable(self) -> bool:
+        return self.verdict == PROMOTABLE
+
+    @property
+    def pending(self) -> bool:
+        return self.verdict == PENDING
+
+
+@dataclass(frozen=True)
 class Decision:
     """The finalists under one setting: each one's `judgements`, their
-    `order` (best first) and the `winner`, the best that passes the gate
-    (None if none does)."""
+    `order` (best first), the ones that need their extra seeds before
+    there is a decision (`pending`) and the `winner`, the best promotable
+    one (None if none is, or while any is pending)."""
 
-    judgements: dict[str, Judgement]
+    judgements: dict[str, RecipeJudgement]
     order: list[str]
+    pending: list[str]
     winner: str | None
+
+    @property
+    def served(self) -> str | None:
+        """The checkpoint the winner serves (None without a winner)."""
+        return None if self.winner is None else self.judgements[self.winner].served
 
 
 @dataclass(frozen=True)
@@ -157,18 +280,34 @@ class SensitivityReport:
         return self.decisions[0][1]
 
     def flips(self) -> list[str]:
-        """The variants under which another finalist wins (or none does)."""
+        """The variants under which another finalist wins (or none does,
+        or a recipe needs its extra seeds)."""
         return [label for label, d in self.decisions[1:] if d.winner != self.base.winner]
 
+    def served_changes(self) -> list[str]:
+        """The variants under which the same finalist wins but serves
+        another checkpoint."""
+        return [
+            label
+            for label, d in self.decisions[1:]
+            if d.winner == self.base.winner and d.served != self.base.served
+        ]
+
     def verdict_changes(self) -> dict[str, list[str]]:
-        """Per variant, the finalists whose gate verdict differs from the
+        """Per variant, the checkpoints whose gate verdict differs from the
         base rule's (variants with none left out)."""
+        base = {
+            name: judgement
+            for recipe in self.base.judgements.values()
+            for name, judgement in recipe.checkpoints.items()
+        }
         changes = {}
         for label, decision in self.decisions[1:]:
             changed = [
                 name
-                for name, judgement in decision.judgements.items()
-                if judgement.passes != self.base.judgements[name].passes
+                for recipe in decision.judgements.values()
+                for name, judgement in recipe.checkpoints.items()
+                if judgement.passes != base[name].passes
             ]
             if changed:
                 changes[label] = changed
@@ -247,29 +386,29 @@ def peak_ratio(rollout: Mapping[str, float]) -> float:
 
 
 def judge(
-    finalist: Finalist,
+    checkpoint: Checkpoint,
     settings: RuleSettings,
     check: UsableCheck,
     max_scores: Mapping[str, float],
     n_forecasts: int,
 ) -> Judgement:
-    """`finalist` under `settings` (see the module docstring): `check`,
+    """`checkpoint` under `settings` (see the module docstring): `check`,
     the one its rollouts were scored under, with the setting's stability
     and offset limits, the gate's relative limits `max_scores` (on the
     pooled rollouts' medians), and the fraction's tier weighted for up to
-    `n_forecasts` rollouts (the most any finalist is ranked on, so that
-    every finalist is weighted alike)."""
+    `n_forecasts` rollouts (the most any checkpoint is ranked on, so that
+    every one is weighted alike)."""
     scored_ratio = check.max_ratio
     check = replace(check, max_ratio=settings.max_ratio, max_offset=settings.max_offset)
-    pooled = rejudged(finalist.pooled, check, finalist.steps, scored_ratio)
+    pooled = rejudged(checkpoint.pooled, check, checkpoint.steps, scored_ratio)
     fraction = float(np.mean([r["usable"] for r in pooled]))
-    crps = float(np.asarray(finalist.curves, dtype=np.float64).mean(axis=0).mean())
+    crps = float(np.asarray(checkpoint.curves, dtype=np.float64).mean(axis=0).mean())
     stable_steps = member_median([r["stable_steps"] for r in pooled])
     known = stable_steps == member_median([r["stable_steps_high"] for r in pooled])
     score = selection_score(
         crps,
         stable_steps,
-        finalist.steps,
+        checkpoint.steps,
         member_median([peak_ratio(r) for r in pooled]),
         fraction,
         settings.usable_threshold,
@@ -285,29 +424,75 @@ def judge(
 def decide(
     finalists: Sequence[Finalist],
     settings: RuleSettings,
+    seeds: SeedRule,
     check: UsableCheck,
     max_scores: Mapping[str, float],
 ) -> Decision:
-    """The decision between `finalists` under `settings`: each one
-    `judge`d, ranked by its score (on a tie, the one listed first), and the
-    best that passes the gate the winner. The order among finalists that
-    fail the gate can rest on a bound of their stable steps (see the module
-    docstring); the winner's never does."""
+    """The decision between `finalists` under `settings` and the seed rule
+    `seeds` (see the module docstring): every checkpoint `judge`d, each
+    recipe `recipe_judgement`, the recipes ranked (`recipe_rank`; on a
+    tie, the one listed first) and the best promotable one the winner,
+    unless a recipe is pending. The order among checkpoints that fail the
+    gate can rest on a bound of their stable steps; the served one's never
+    does."""
     names = [f.name for f in finalists]
     if not finalists or len(set(names)) != len(names):
         raise ValueError(f"the finalists need distinct names, got {names}")
-    if len({f.steps for f in finalists}) != 1:
-        raise ValueError("the finalists' rollouts differ in length: their scores don't compare")
-    if not same_reference([f.reference for f in finalists]):
+    checkpoints = [c for f in finalists for c in f.checkpoints]
+    if any(not f.checkpoints for f in finalists):
+        raise ValueError("every finalist needs a checkpoint")
+    if len({c.name for c in checkpoints}) != len(checkpoints):
+        raise ValueError("the checkpoints need distinct names")
+    if len({c.steps for c in checkpoints}) != 1:
+        raise ValueError("the checkpoints' rollouts differ in length: their scores don't compare")
+    if not same_reference([c.reference for c in checkpoints]):
         raise ValueError(
-            "the finalists' rollouts were judged against different stability references: "
+            "the checkpoints' rollouts were judged against different stability references: "
             "their peak ratios don't compare"
         )
-    n_forecasts = max(len(f.pooled) for f in finalists)
-    judgements = {f.name: judge(f, settings, check, max_scores, n_forecasts) for f in finalists}
-    order = sorted(names, key=lambda name: -judgements[name].score)
-    winner = next((name for name in order if judgements[name].passes), None)
-    return Decision(judgements, order, winner)
+    n_forecasts = max(len(c.pooled) for c in checkpoints)
+    judgements = {
+        f.name: recipe_judgement(
+            {c.name: judge(c, settings, check, max_scores, n_forecasts) for c in f.checkpoints},
+            seeds,
+        )
+        for f in finalists
+    }
+    order = sorted(names, key=lambda name: recipe_rank(judgements[name]))
+    pending = [name for name in order if judgements[name].pending]
+    winner = None
+    if not pending:
+        winner = next((name for name in order if judgements[name].promotable), None)
+    return Decision(judgements, order, pending, winner)
+
+
+def recipe_judgement(judgements: Mapping[str, Judgement], seeds: SeedRule) -> RecipeJudgement:
+    """A recipe from its checkpoints' `judgements` (in seed order): its
+    verdict under `seeds`, its skill the median of their mean CRPS (a NaN,
+    a forecast that blew up, counting as the worst), serving its
+    best-scoring checkpoint that passes (on a tie, the one listed first)."""
+    passing = [name for name, j in judgements.items() if j.passes]
+    served = max(passing, key=lambda name: judgements[name].score, default=None)
+    return RecipeJudgement(
+        checkpoints=dict(judgements),
+        passing=len(passing),
+        verdict=seeds.verdict([j.passes for j in judgements.values()]),
+        crps=member_median([j.crps for j in judgements.values()]),
+        served=served,
+    )
+
+
+def recipe_rank(recipe: RecipeJudgement) -> tuple:
+    """A recipe's sort key, best first: promotable ones by their median
+    mean CRPS (lower first, a NaN last), then pending ones the same way;
+    then the rest by the share of their checkpoints that pass the gate,
+    then by the median of their selection scores (the rule as one
+    number)."""
+    if recipe.promotable or recipe.pending:
+        crps = recipe.crps if not math.isnan(recipe.crps) else math.inf
+        return (0 if recipe.promotable else 1, crps)
+    score = member_median([-j.score for j in recipe.checkpoints.values()])
+    return (2, -recipe.passing / len(recipe.checkpoints), score)
 
 
 def same_reference(references: Sequence[Mapping[str, float]]) -> bool:
@@ -325,14 +510,15 @@ def sensitivity(
     finalists: Sequence[Finalist],
     base: RuleSettings,
     neighbours: Mapping[str, Sequence[float]],
+    seeds: SeedRule,
     check: UsableCheck,
     max_scores: Mapping[str, float],
 ) -> SensitivityReport:
     """The decision between `finalists` under the base rule and each of its
-    one-knob `variants`."""
+    one-knob `variants`, the seed rule `seeds` the same in all."""
     return SensitivityReport(
         [
-            (label, decide(finalists, settings, check, max_scores))
+            (label, decide(finalists, settings, seeds, check, max_scores))
             for label, settings in variants(base, neighbours)
         ]
     )
