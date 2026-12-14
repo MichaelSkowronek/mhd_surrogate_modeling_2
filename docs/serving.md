@@ -212,7 +212,7 @@ limit is the horizon the gate validated), and compares it, block by block
 as it streams, with the model's forecast of those steps in one call, seed
 0 (`parity.offline_forecast`): the forecast its streamed ones must equal,
 the served one and the gate's first pooled rollout, from the same context
-with seed 0 ([Pooled rollouts](evaluation.md)). Until 2026-12-08 it compared the 837
+with seed 0 ([Pooled rollouts](evaluation.md#pooled-rollouts)). Until 2026-12-08 it compared the 837
 steps the validation truth covers, so the last 2163 steps a request may
 ask for went unchecked.
 

@@ -47,214 +47,135 @@ conventions below; it shifts which tools are worth reaching for at all.
 
 ## Data analysis
 
-- The train/val/test split is at the dataset level:
-  `configs/data/re16k.yaml` designates 7 datasets for training (used in
-  full), 1 for validation (used in full) and 1 (`re16k_t400_5`) as the
-  final held-out test set. `re16k_t400_5` must never be read by any script,
-  for any purpose, including this project's own analysis suite -- it's
-  excluded from `configs/analysis/split.yaml`'s `datasets` list for exactly
-  this reason; don't add it back.
+The selection rule is stated once, in `docs/evaluation.md`'s "The
+selection rule"; the reasons and measurements behind each part follow it
+there. What code and decisions must respect:
+
+- The split is at the dataset level (`configs/data/re16k.yaml`): 7
+  datasets for training and 1 for validation, each used in full, and 1
+  (`re16k_t400_5`) as the final held-out test set. `re16k_t400_5` must
+  never be read by any script, for any purpose, including this project's
+  own analysis suite -- it's excluded from `configs/analysis/split.yaml`'s
+  `datasets` list for exactly this reason; don't add it back.
 - Every decision is made on the validation dataset: hyperparameters, early
   stopping, and comparisons between models (architecture, window length,
-  ...), since choosing between models is tuning too. The test dataset is
-  read once, at the end, by one evaluation of the frozen finalists
-  (baselines included) as validated, trained on the training datasets
-  only: a closed-form one as fit, an iterative one as the runs of its
-  recipe the seed rule called for (seeds 0-4, and 5-9 for a recipe at 4
-  of 5, below; fixed in advance, each early-stopped on validation: one run
-  is one draw, and a stable epoch is often a lucky one), the served
-  checkpoint among them. It reports for an iterative finalist the
-  share of its seeds whose pooled rollouts pass the gate's usable check
-  on test and each score's median over them, every seed's test scores
-  listed beside its validation ones and none picked. Nothing is changed
-  or chosen after seeing test scores. There is no train + val refit
-  (dropped 2026-12-04): the served model must be the one the gate judged
-  on validation, a refit couldn't be checked before test (an iterative
-  one couldn't early-stop), and the seeds' spread on validation is what
-  the skill limit and a challenger's margin need.
-- Candidates are ranked on validation, first by whether the usable
-  fraction of their 3000-step rollouts reaches 0.8 (usable: stable over
-  all 3000 steps, `evaluation/usable.py`, and over their first 837 in the
-  climatological drift band below) -- every candidate that reaches it
-  above every one that doesn't, these by their fraction -- then by those
-  rollouts' median stable steps, then a stable candidate by its skill,
-  the CRPS of its multi-start forecasts averaged over their starts and
-  leads (lower first; for a deterministic model its absolute error), an
-  unstable one by its peak ratio (how far its energy or enstrophy
-  strayed, lower first) instead of skill. During training each
-  validation rolls out 8 times, every 80 frames from frame 80
-  (`evaluation.rollouts.monitor_starts`),
-  with new seeds at every validation (`protocol.rollout_seed`: rollout
-  failures follow the seed), and is judged with the rollouts of the
-  validations nearest its epoch pooled (`evaluation/selection.py`'s
-  `RunSelection`): early stopping and the search keep a run's best
-  validation, the best of many draws, so judged by its own rollouts alone
-  a recipe usable half the time would reach the threshold somewhere in
-  most runs, and a network usable only at an isolated epoch is a draw a
-  retrain won't repeat; neither its fraction nor its stability rests on
-  its own rollouts alone. Its skill is its own, its members' seeds being
-  the same at every validation, and only validations sharing a window (at
-  a run's ends) are told apart by their own rollouts -- except that an
-  epoch whose own rollouts' usable fraction falls short of the threshold
-  doesn't count as reaching it (`metrics.usable_fraction_bonus`): they
-  are the only direct look at its network, and the best skill among the
-  epochs at the threshold is where a less stable one would win. The climatological drift band judges a rollout's bulk flow
-  against the real flow's range rather than the validation truth, which
-  covers only the frames a rollout from the context's end does: each
-  channel's domain-mean velocity within 1 unit of the training records'
-  level and its std over time at most 2 units, the units those records'
-  837-frame windows' (`data/climatology.py`, a DVC output from the
-  training datasets only; real windows stray at most 0.38). Usable means
-  bounded with the bulk flow in band, not on the real flow's attractor:
-  each rollout's energy and enstrophy against the records' level (first
-  window, and the later windows' largest error, which assumes the level
-  holds past the records' 1248 frames) are reported, not ranked or gated
-  (2026-12-09): the real windows stay within 0.7% and 2.3% of it, every
-  model is far off (the linear models decay toward the mean flow, flow
-  matching's rollouts spread +-10-20%), so a band from the real flow
-  leaves no model usable and a looser one would be set by the models. A
-  relative guardrail on them is for the switch to a flow-matching
-  incumbent. The skill is
-  measured from many starts (`evaluation.multistart`,
-  `protocol.skill_starts`): a forecast from every 20 frames from the
-  context's end, as many as are followed by 237 frames of truth (31 on the
-  validation dataset), each scored against the truth at the same frames;
-  the skill is their CRPS averaged over the starts and the 237 leads
-  (`multistart_crps_mean`). The skill horizon, the leads the CRPS
-  averaged per lead over the starts stays at or below 0.32 (capped at
-  237), is reported, the headline number, not ranked (since 2026-12-09):
-  on flow matching's flat curves 0.01 of CRPS moves it by tens of leads,
-  it separated the kept checkpoints 3-5 times less clearly than the mean,
-  and it misses every lead after it. 20, not 40: every start adds its
-  own members' draws, halving the per-epoch skill's noise, and the stride
-  is no whole period of the flow's coherent oscillation (24.8-36.3
-  frames on the readable datasets), so the starts' phases spread on any
-  dataset, including the test dataset, whose period can't be looked at.
-  One trajectory's skill swings on its own events (frame 80 is the hardest
-  start for every flow-matching model), so the forecast from the
-  context's end only reports its skill, under the old names
-  (`crps_skill_horizon`; during training from the multi-start skill's
-  first start, over its 237 leads); the absolute and relative guardrails
-  are judged on rollouts from every start (below).
-  The rule, not a list of frames, defines the starts, so the test dataset
-  gets its own without being read before the final evaluation. A
-  generative model is judged as an ensemble (8 members when scored, 4 at
-  each validation during training, from every start, each start's members
-  with seeds of their own and a validation's never the scored ones,
-  `protocol.start_seeds`: a seed shared by the starts replays one noise
-  sequence from each, and members early stopping chose an epoch on would
-  flatter it if scored again): skill on the ensemble's CRPS, and its
-  usable fraction pools the rollouts of the validations around its epoch.
-  Mean RMSE over all leads is not a selection metric: it rewards forecasts
-  that smooth toward the mean, a member's RMSE ranking realistic samples
-  below them. The mean CRPS doesn't for an ensemble, being proper; for a
-  deterministic model, its absolute error, it does once the phase is lost
-  (flow matching noise 0.03's ensemble mean as one forecast: 0.49, one
-  member 0.67, the ensemble 0.33), so among deterministic candidates it
-  rewards damping, which the physics guardrails bound. The CRPS skill
-  score against the probabilistic climatology (`multistart_crpss_*`,
-  `evaluation/reference.py`: every 10th frame of the training datasets as
-  members, the same at every lead; its CRPS against the validation frames
-  is the `reference_crps` DVC stage's output) is reported, so the skill
-  reads in the literature's terms (0.32 is a skill score of 0.33; the
-  mean's, one minus the mean CRPS over the reference's, orders like it),
-  not ranked or gated; so is the one against the context climatology
-  (`multistart_context_crpss_*`: each start's own context frames as
-  members, the `context_reference_crps` stage's output), what a
-  forecast's dynamics add to knowing its context. The test evaluation
-  scores against both computed then on the test dataset: the same
-  training members against the test truth, and each test start's own
-  context. The physics scores are
-  guardrails, not objectives, judged on the final scoring's pooled rollouts
+  ...), since choosing between models is tuning too.
+- The test dataset is read once, at the end, by one evaluation of the
+  frozen finalists (baselines included), trained on the training datasets
+  only and fixed in advance: a closed-form one as fit, an iterative one as
+  the runs of its recipe the seed rule called for (seeds 0-4, and 5-9 for
+  a recipe at 4 of 5), each early-stopped on validation, the served
+  checkpoint among them. For an iterative finalist it reports the share of
+  its seeds whose pooled rollouts pass the gate's usable check on test and
+  each score's median over them, every seed's test scores beside its
+  validation ones, none picked. Nothing is changed or chosen after seeing
+  test scores. There is no train + val refit (dropped 2026-12-04): the
+  served model must be the one the gate judged on validation.
+- The test evaluation applies the validation protocol unchanged: its
+  starts by the rule (the rule, not a list of frames, defines them, so the
+  test dataset gets its own without being read before), the same pooled
+  rollouts, stability judged against
+  the test truth's own scored frames, the climatology and the scoring
+  units (the training std) from the DVC pipeline's training datasets, and
+  the CRPS skill scores against references computed then on the test
+  dataset (the same training members against the test truth, each test
+  start's own context). The test dataset's length isn't documented and
+  must not be read to plan it.
+- The rule in short: candidates rank first by the usable fraction of
+  their 3000-step rollouts against 0.8 (usable: stable over all 3000
+  steps, `evaluation/usable.py`, and over their first 837 in the
+  climatological drift band, `data/climatology.py`, a DVC output from the
+  training datasets only), then by those rollouts' median stable steps,
+  then a stable candidate by its multi-start mean CRPS
+  (`multistart_crps_mean`, lower first; `evaluation.multistart`,
+  `protocol.skill_starts`), an unstable one by its peak ratio.
+  `evaluation.metrics.selection_score` is the rule as one number.
+- During training each validation rolls out 8 times with new seeds
+  (`evaluation.rollouts`, `protocol.rollout_seed`) and is judged with the
+  rollouts of the validations nearest its epoch pooled
+  (`evaluation/selection.py`'s `RunSelection`), since a run's best
+  validation is the best of many draws; an epoch whose own rollouts fall
+  short of the threshold doesn't count as reaching it
+  (`metrics.usable_fraction_bonus`).
+- A generative model is judged as an ensemble: 8 members per start when
+  scored, 4 at each validation, each start's members with seeds of their
+  own and a validation's never the scored ones (`protocol.start_seeds`): a
+  seed shared by the starts replays one noise sequence from each, and
+  members early stopping chose an epoch on would flatter it if scored
+  again.
+- The final scoring and the gate judge a model's pooled rollouts
   (`evaluation/pooled.py`): every multi-start start rolled out for 3000
-  steps on the validation dataset, by its first two scoring seeds for a
-  generative model (62 rollouts) and once for a deterministic one (31),
-  each scored over its first 837 steps against the validation truth's
-  statistics over its scored frames, the same reference for every start
-  (after ~100 steps a forecast is in its own climate). One trajectory's
-  scores swing with its own events and draws (Hankel DMD's energy error
-  spans 0.206-0.264 over the starts, its forecast from the context's end
-  the worst), and many contexts with seeds of their own measure how often
-  a served forecast is broken. A candidate replaces the incumbent only if
-  at least 80% of its pooled rollouts are usable (absolute: a rollout that
-  blows up or drifts is a broken forecast, served to whoever asks for
-  that context and seed, whichever check it fails; an iterative model's
-  training window, an estimate of the same from its neighbors' rollouts,
-  isn't gated) and the median over its pooled rollouts of the energy and
-  enstrophy errors is no more than 0.03 worse and of the
-  spectrum distances no more than 0.05 worse than the incumbent's (about
-  the spread a different realization scores). The domain-mean velocity's
-  band against the validation truth (`u_x_mean_offset`, ...) is reported
-  for the forecast from the context's end, not gated: it is the one
-  like-for-like comparison with the truth, and gating on it would judge a
-  model on one start. The gate has no skill limit while the canonical
-  model is closed-form (a retrain reproduces it); when an iterative model
-  becomes canonical its multi-start mean CRPS gets one: its recipe's
-  median over the five finalist seeds on validation plus twice their
-  standard deviation (a retrain is a new draw of the recipe; the served
-  seed's own score, the best of the passing ones, would fail a typical
-  one).
+  steps on the validation dataset (62 rollouts for a generative model, 31
+  for a deterministic one), not the forecast from the context's end, whose
+  scores keep their old names (`crps_skill_horizon`, ...) and are
+  reported.
+- Reported, neither ranked nor gated: the skill horizon, the CRPS skill
+  scores against the probabilistic and the context climatology
+  (`evaluation/reference.py`; the `reference_crps` and
+  `context_reference_crps` DVC stages), the spread-skill ratio, the
+  rollouts' energy and enstrophy against the real flow's level, their time
+  spectra, and the domain-mean band against the validation truth (a
+  relative guardrail on energy and enstrophy is for the switch to a
+  flow-matching incumbent). The mean RMSE is not a selection metric: it
+  rewards forecasts smoothed toward the mean. The mean CRPS doesn't for an
+  ensemble, but a deterministic model's is its absolute error, which does
+  once the phase is lost; the physics guardrails bound it. Making a
+  reported score ranked or gated is a change to the rule.
+- The gate (`evaluation/gate.py`, on `metrics.json` alone): a candidate
+  replaces the incumbent only if at least 80% of its pooled rollouts are
+  usable (absolute; a rollout that blows up or drifts is a broken
+  forecast, whichever check it fails; the training window isn't gated)
+  and the median over them of the
+  energy and enstrophy errors is no more than 0.03 worse and of the
+  spectrum distances no more than 0.05 worse than the incumbent's. The
+  gate has no skill limit while the canonical model is closed-form; once
+  an iterative model is canonical its multi-start mean CRPS gets one: its
+  recipe's median over its finalist seeds on validation plus twice their
+  standard deviation (the served seed's own score, the best of the
+  passing ones, would fail a typical retrain).
 - When a model becomes canonical, freeze its validation scores plus those
   margins (and the absolute fraction) as the DVC `gate` stage's limits
   (`configs/evaluation/default.yaml`, `gate.max_scores` and
-  `gate.min_scores`, checked on `metrics.json` alone). They change only
-  with the next switch or when what a score measures changes (as with the
-  pooled rollouts, 2026-11-27: re-frozen from the same model's scores
-  under the new definition), never to match a retrain: a retrain that
-  fails the gate is a bad draw to investigate (or answer with several
-  seeds selected on validation), not a reason to loosen the limits or to
-  retry until it passes. The same pull request promotes and pins the
-  model (see "Serving and deployment").
-- A finalist is a recipe, not a checkpoint (since 2026-12-09): an
-  iterative model's seed runs, a closed-form model's one fit. Seeds of
-  one recipe differ as much as the recipes a search compares (flow
-  matching noise 0.03's seeds 0-4: a mean CRPS of 0.329-0.343, 12 to 62
-  of 62 rollouts usable, the most skilful seed the one that blows up), so
-  one checkpoint per finalist would judge a draw, not the recipe, and the
-  start bootstrap (`evaluation/bootstrap.py`, `compare_multistart.py`)
-  compares networks, never recipes. Each seed is judged as the rule
-  judges a candidate, on the fraction the gate checks, its pooled
-  rollouts' (the network's own, from every start: no training window and
-  no guard on an epoch's own rollouts), and against the gate. The seed
-  rule (`evaluation.finalist_seeds`, `evaluation/sensitivity.py`'s
-  `SeedRule`): a recipe is promotable if all of seeds 0-4 pass; at 4 of 5
-  seeds 5-9 are trained and it needs 8 of 10; at 3 of 5 or fewer it
-  isn't. Five seeds can't tell a recipe passing 95% of the time from one
-  passing 60%; the extra seeds decide the ones at the line, and until
-  they're in there is no decision. The promotable recipes rank by their
-  seeds' median mean CRPS, and the winner serves its best seed that
-  passes (choosing between seeds is validation's to do; the test
-  evaluation lists every seed).
+  `gate.min_scores`). They change only with the next switch or when what a
+  score measures changes (re-frozen from the same model's scores under the
+  new definition), never to match a retrain: a retrain that fails the gate
+  is a bad draw to investigate (or answer with several seeds selected on
+  validation), not a reason to loosen the limits or to retry until it
+  passes. The same pull request promotes and pins the model (see "Serving
+  and deployment").
+- A finalist is a recipe, not a checkpoint: an iterative model's seed
+  runs, a closed-form model's one fit. Each seed is judged on its pooled
+  rollouts (its network's own; no training window, no guard on an epoch's
+  own rollouts) and against the gate. The seed rule
+  (`evaluation.finalist_seeds`, `evaluation/sensitivity.py`'s `SeedRule`):
+  a recipe is promotable if all of seeds 0-4 pass; at 4 of 5 seeds 5-9
+  are trained and it needs 8 of 10; at 3 of 5 or fewer it isn't. Until a
+  recipe's extra seeds are in there is no decision. The promotable recipes
+  rank by their seeds' median mean CRPS, and the winner serves its best
+  seed that passes. The start bootstrap (`evaluation/bootstrap.py`,
+  `compare_multistart.py`) compares networks, never recipes.
 - Before a search's winner is promoted, the decision between its
-  finalists is re-made with each of the rule's numbers (usable
-  threshold, stability limit, band offset; the skill, a mean over every
-  lead, has none; the seed rule gets its own extra seeds at the line)
-  moved to its neighbours in
+  finalists is re-made with each of the rule's numbers (usable threshold,
+  stability limit, band offset) moved to its neighbours in
   `configs/evaluation/default.yaml`'s `sensitivity`, one at a time
-  (`scripts/evaluation/check_sensitivity.py`, from logged scores only).
-  The base rule decides. If another finalist wins under any neighbour,
-  the finalists are inseparable at the rule's resolution. That calls for
-  more evidence (cross-validation over the realizations; a recipe that
-  a neighbour puts at 4 of 5, its extra seeds), never for the setting
-  that gives the preferred winner, and the neighbours aren't moved after
-  a result; another seed of the winner served is reported.
-  Each validation logs its rollouts' band scores (`selection_scores`), so
-  a run's windows can be re-judged under another band.
-- The test evaluation applies the validation protocol unchanged: its
-  starts by the rule, the same pooled rollouts, stability judged against
-  the test truth's own scored frames, and the climatology and the scoring
-  units (the training std) from the DVC pipeline's training datasets:
-  they are references the scores are read against. The test dataset's
-  length isn't documented and must not be read to plan it.
+  (`scripts/evaluation/check_sensitivity.py`, from logged scores only;
+  each validation logs its rollouts' band scores, `selection_scores`, so a
+  run's windows can be re-judged). The base rule decides. If another
+  finalist wins under any neighbour, the finalists are inseparable at the
+  rule's resolution: that calls for more evidence (cross-validation over
+  the realizations; a recipe that a neighbour puts at 4 of 5, its extra
+  seeds), never for the setting that gives the preferred winner, and the
+  neighbours aren't moved after a result. Another seed of the winner
+  served under a neighbour is reported.
 - `scripts/analysis/*.py` scripts read `configs/analysis/split.yaml` (via
   `--config`) and analyze each configured dataset's full recorded length
   (`arr.shape[0]`): datasets are held out whole, so no region within a
   dataset needs bounding. When adding a new check script, follow the same
   pattern: `zarr_store`/`datasets` from the config, `filter_datasets` for
   `--dataset`.
-- See `docs/evaluation.md`'s "Train / val / test split" section for the
-  full rationale, and `docs/eda.md`'s "Earlier: a per-dataset time split"
-  for the trailing split it replaced and why.
+- See `docs/evaluation.md` for the full rationale, and `docs/eda.md`'s
+  "Earlier: a per-dataset time split" for the trailing split the
+  dataset-level one replaced and why.
 
 ## Data versioning
 
