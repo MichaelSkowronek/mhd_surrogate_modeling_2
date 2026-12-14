@@ -3,26 +3,32 @@ settings of the rule's numbers, one at a time
 (`mhd_surrogate.evaluation.sensitivity`; the neighbours are the evaluation
 config's `sensitivity`).
 
-Each finalist is named by the MLflow run that scored it in full -- an
-`evaluate_checkpoint.py` run, or a training run with `evaluation.final=true`
--- whose artifacts hold its multi-start curves (`multistart/val.json`) and
-pooled rollouts (`rollouts/val.json`). Iterative or closed-form, a finalist
-is judged on those alone: the pooled rollouts are its own network's.
-Logged scores only: no model is loaded and no data is read, the
-climatology aside (the band's channels and its other limit).
+A finalist is a recipe: an iterative model's seed runs (seeds 0-4, or
+0-9 once the seed rule, `evaluation.finalist_seeds`, called for its extra
+seeds), or a closed-form model's one fit. Each run is named by the MLflow
+run that scored it in full -- an `evaluate_checkpoint.py` run, or a
+training run with `evaluation.final=true` -- whose artifacts hold its
+multi-start curves (`multistart/val.json`) and pooled rollouts
+(`rollouts/val.json`), and is judged on those alone: the pooled rollouts
+are its own network's. A recipe's runs must be seeds 0 to n - 1 (their
+logged `seed` param), in any order. Logged scores only: no model is loaded
+and no data is read, the climatology aside (the band's channels and its
+other limit). While a recipe at the line lacks its extra seeds there is no
+decision: the report names the seeds to train.
 
 Every run must have been scored under the config's stability and band
 limits (its logged params), its rollouts judged against the same stability
-reference as every other finalist's (recorded with them since 2026-12-08,
-when the reference became the truth's largest 100-step mean; a run scored
+reference as every other run's (recorded with them since 2026-12-08, when
+the reference became the truth's largest 100-step mean; a run scored
 before has none and is refused: re-score its checkpoint), and before the
-variants the base rule must reproduce what the scoring logged (every
-finalist's pooled usable fraction and mean CRPS), or the inputs aren't the
+variants the base rule must reproduce what the scoring logged (every run's
+pooled usable fraction and mean CRPS), or the inputs aren't the
 decision's.
 
 Usage:
     uv run scripts/evaluation/check_sensitivity.py \\
-        --finalist hankel_dmd=<run id> --finalist flow_1=<run id> ...
+        --finalist hankel_dmd=<run id> \\
+        --finalist flow=<run id>,<run id>,<run id>,<run id>,<run id> ...
 """
 
 from __future__ import annotations
@@ -39,8 +45,10 @@ import mhd_surrogate.utils.hydra_resolvers  # noqa: F401  (before the config res
 import mlflow
 from mhd_surrogate.evaluation.sensitivity import (
     FRACTION,
+    Checkpoint,
     Finalist,
     RuleSettings,
+    SeedRule,
     SensitivityReport,
     sensitivity,
 )
@@ -57,8 +65,9 @@ def parse_args() -> argparse.Namespace:
         "--finalist",
         action="append",
         required=True,
-        metavar="NAME=RUN_ID",
-        help="a finalist and the MLflow run that scored it in full (repeat for each)",
+        metavar="NAME=RUN_ID[,RUN_ID...]",
+        help="a finalist and the MLflow runs that scored its seeds in full, one for a "
+        "closed-form model (repeat for each finalist)",
     )
     parser.add_argument("--tracking-uri", default="sqlite:///mlruns.db")
     parser.add_argument(
@@ -94,11 +103,11 @@ def check_limits(name: str, run, base: RuleSettings) -> None:
             )
 
 
-def load_finalist(
+def load_checkpoint(
     client: MlflowClient, name: str, run_id: str, base: RuleSettings, tracking_uri: str
-) -> tuple[Finalist, dict[str, float]]:
-    """The finalist scored by `run_id`, and what that scoring logged that
-    the base rule must reproduce."""
+) -> tuple[Checkpoint, dict[str, float]]:
+    """The checkpoint scored by `run_id` (named `name`), and what that
+    scoring logged that the base rule must reproduce."""
     run = client.get_run(run_id)
     check_limits(name, run, base)
     multistart = artifact(run_id, "multistart/val.json", tracking_uri)
@@ -110,20 +119,57 @@ def load_finalist(
             "100-step mean (2026-12-08): re-score the checkpoint"
         )
     logged = {key: run.data.metrics[f"val.{key}"] for key in (FRACTION, CRPS)}
-    finalist = Finalist(
+    checkpoint = Checkpoint(
         name=name,
         curves=np.asarray(multistart["crps"], dtype=np.float64),
         pooled=pooled["rollouts"],
         steps=int(pooled["steps"]),
         reference=pooled["stability_reference"],
     )
-    return finalist, logged
+    return checkpoint, logged
+
+
+def load_finalist(
+    client: MlflowClient, spec: str, base: RuleSettings, tracking_uri: str
+) -> tuple[Finalist, dict[str, dict[str, float]]]:
+    """The finalist `spec` names (NAME=RUN_ID[,RUN_ID...]), its runs in seed
+    order, each checkpoint named `<name>/seed <seed>` (`<name>` for a
+    closed-form model's one run), and what their scorings logged."""
+    name, sep, ids = spec.partition("=")
+    run_ids = [run_id for run_id in ids.split(",") if run_id]
+    if not sep or not name or not run_ids:
+        raise ValueError(f"--finalist {spec!r} is not NAME=RUN_ID[,RUN_ID...]")
+    names = [name]
+    if len(run_ids) > 1:
+        by_seed = {}
+        for run_id in run_ids:
+            seed = client.get_run(run_id).data.params.get("seed")
+            if seed is None or not seed.isdigit() or int(seed) in by_seed:
+                raise ValueError(f"{name}: run {run_id} has no seed of its own ({seed!r})")
+            by_seed[int(seed)] = run_id
+        if sorted(by_seed) != list(range(len(run_ids))):
+            raise ValueError(
+                f"{name}: its runs are seeds {sorted(by_seed)}, not 0-{len(run_ids) - 1}"
+            )
+        run_ids = [by_seed[seed] for seed in range(len(run_ids))]
+        names = [f"{name}/seed {seed}" for seed in range(len(run_ids))]
+    checkpoints, logged = [], {}
+    for checkpoint_name, run_id in zip(names, run_ids, strict=True):
+        checkpoint, logged[checkpoint_name] = load_checkpoint(
+            client, checkpoint_name, run_id, base, tracking_uri
+        )
+        checkpoints.append(checkpoint)
+    return Finalist(name, checkpoints), logged
 
 
 def check_reproduced(report: SensitivityReport, logged: dict[str, dict[str, float]]) -> None:
-    """Raise unless the base rule reproduces every finalist's logged
-    pooled usable fraction and mean CRPS."""
-    base = report.base.judgements
+    """Raise unless the base rule reproduces every run's logged pooled
+    usable fraction and mean CRPS."""
+    base = {
+        name: judgement
+        for recipe in report.base.judgements.values()
+        for name, judgement in recipe.checkpoints.items()
+    }
     mismatches = []
     for name, scores in logged.items():
         judged = {FRACTION: base[name].usable_fraction, CRPS: base[name].crps}
@@ -134,24 +180,51 @@ def check_reproduced(report: SensitivityReport, logged: dict[str, dict[str, floa
         raise ValueError("the base rule doesn't reproduce the scoring: " + "; ".join(mismatches))
 
 
-def print_report(report: SensitivityReport) -> None:
+def print_report(report: SensitivityReport, seeds: SeedRule) -> None:
+    extra = f"seeds {seeds.first}-{seeds.first + seeds.extra - 1}"
     for label, decision in report.decisions:
-        print(f"\n{label}: winner {decision.winner or 'none (no finalist passes the gate)'}")
-        print(f"  {'finalist':<20} {'fraction':>8} {'stable':>7} {'CRPS':>7}  gate")
+        if decision.pending:
+            winner = f"none yet: train {extra} of {', '.join(decision.pending)}"
+        elif decision.winner:
+            winner = f"{decision.winner}, serving {decision.served}"
+        else:
+            winner = "none (no finalist promotable)"
+        print(f"\n{label}: winner {winner}")
+        print(f"  {'finalist / checkpoint':<26} {'fraction':>8} {'stable':>7} {'CRPS':>7}  gate")
         for name in decision.order:
-            j = decision.judgements[name]
-            gate = "passes" if j.passes else "fails: " + "; ".join(j.failures)
-            stable = f"{j.stable_steps:g}" if j.stable_steps_known else f">={j.stable_steps:g}"
-            print(f"  {name:<20} {j.usable_fraction:>8.3f} {stable:>7} {j.crps:>7.4f}  {gate}")
+            recipe = decision.judgements[name]
+            print(
+                f"  {name:<26} {'':>8} {'':>7} {recipe.crps:>7.4f}  {recipe.passing} of "
+                f"{len(recipe.checkpoints)} pass: {recipe.verdict}"
+            )
+            if len(recipe.checkpoints) == 1 and name in recipe.checkpoints:
+                rows = [("  (its one fit)", recipe.checkpoints[name])]
+            else:
+                rows = [(f"  {c}", j) for c, j in recipe.checkpoints.items()]
+            for label_, j in rows:
+                gate = "passes" if j.passes else "fails: " + "; ".join(j.failures)
+                stable = f"{j.stable_steps:g}" if j.stable_steps_known else f">={j.stable_steps:g}"
+                print(
+                    f"  {label_:<26} {j.usable_fraction:>8.3f} {stable:>7} {j.crps:>7.4f}  {gate}"
+                )
     flips = report.flips()
     print()
+    if report.base.pending:
+        print(
+            f"no decision yet: train {extra} of {', '.join(report.base.pending)} "
+            "(the seed rule), then re-run"
+        )
     if flips:
         print(
             f"the decision flips under {', '.join(flips)}: the finalists are inseparable at "
-            "the rule's resolution (cross-validation over the realizations)"
+            "the rule's resolution (cross-validation over the realizations; a recipe's extra "
+            "seeds)"
         )
-    else:
+    elif not report.base.pending:
         print(f"the decision holds under all {len(report.decisions) - 1} neighbouring settings")
+    served = report.served_changes()
+    if served:
+        print(f"the winner serves another seed under {', '.join(served)}")
     for label, names in report.verdict_changes().items():
         print(f"gate verdicts change under {label}: {', '.join(names)}")
 
@@ -167,6 +240,7 @@ def main() -> None:
         evaluation.stability.max_ratio,
         evaluation.drift_band.max_offset,
     )
+    seeds = SeedRule(**evaluation.finalist_seeds)
     if dict(evaluation.gate.min_scores) != {FRACTION: base.usable_threshold}:
         raise ValueError(
             f"the gate's min_scores {dict(evaluation.gate.min_scores)} aren't the usable "
@@ -177,16 +251,15 @@ def main() -> None:
 
     finalists, logged = [], {}
     for spec in args.finalist:
-        name, sep, run_id = spec.partition("=")
-        if not sep or not name or not run_id:
-            raise ValueError(f"--finalist {spec!r} is not NAME=RUN_ID")
-        finalist, logged[name] = load_finalist(client, name, run_id, base, args.tracking_uri)
+        finalist, scores = load_finalist(client, spec, base, args.tracking_uri)
         finalists.append(finalist)
+        logged.update(scores)
     neighbours = {knob: list(values) for knob, values in evaluation.sensitivity.items()}
     report = sensitivity(
         finalists,
         base,
         neighbours,
+        seeds,
         check,
         dict(evaluation.gate.max_scores),
     )
@@ -194,14 +267,16 @@ def main() -> None:
     print(
         f"base rule: usable threshold {base.usable_threshold:g}, stability limit "
         f"{base.max_ratio:g}, band offset {base.max_offset:g}; neighbours one at a time: "
-        f"{neighbours}"
+        f"{neighbours}; seed rule: all {seeds.first} seeds pass, or {seeds.extend_at} and "
+        f"{seeds.min_total} of {seeds.first + seeds.extra} with the extra ones"
     )
     print(
-        "fraction and stable: the pooled rollouts' usable fraction and median stable steps "
-        "('>=': only bounded under another stability limit, which orders failing finalists "
-        "only); CRPS: the multi-start skill's mean, lower first"
+        "fraction and stable: a checkpoint's pooled rollouts' usable fraction and median "
+        "stable steps ('>=': only bounded under another stability limit, which orders failing "
+        "checkpoints only); CRPS: the multi-start skill's mean, lower first, a finalist's the "
+        "median over its checkpoints"
     )
-    print_report(report)
+    print_report(report, seeds)
 
 
 if __name__ == "__main__":

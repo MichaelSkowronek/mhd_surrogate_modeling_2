@@ -11,8 +11,13 @@ from mhd_surrogate.evaluation.metrics import selection_score
 from mhd_surrogate.evaluation.sensitivity import (
     FRACTION,
     KNOBS,
+    NOT_PROMOTABLE,
+    PENDING,
+    PROMOTABLE,
+    Checkpoint,
     Finalist,
     RuleSettings,
+    SeedRule,
     decide,
     judge,
     peak_ratio,
@@ -40,6 +45,8 @@ CLIMATOLOGY = Climatology(
 )
 CHECK = UsableCheck(CLIMATOLOGY, steps=20, block_steps=5, max_ratio=2.0, slow_from=0)
 BASE = RuleSettings(usable_threshold=0.8, max_ratio=2.0, max_offset=1.0)
+# All of seeds 0-4, or 4 of them and 8 of seeds 0-9.
+SEEDS = SeedRule(first=5, extend_at=4, extra=5, min_total=8)
 MAX_SCORES = {"rollout_energy_rel_error": 0.3}
 NEIGHBOURS = {
     "usable_threshold": [0.7, 0.9],
@@ -77,8 +84,24 @@ def rising(first=0.105, step=0.01, leads=41, starts=2):
 REFERENCE = {"energy": 0.9439, "enstrophy": 29.52}
 
 
+def checkpoint(name, pooled, curves=None, reference=REFERENCE):
+    return Checkpoint(name, rising() if curves is None else curves, pooled, 20, reference)
+
+
 def closed(name, pooled, curves=None, reference=REFERENCE):
-    return Finalist(name, rising() if curves is None else curves, pooled, 20, reference)
+    """A closed-form finalist: one checkpoint, named as it is."""
+    return Finalist(name, [checkpoint(name, pooled, curves, reference)])
+
+
+def seeds(name, *checkpoints):
+    """A finalist recipe of `checkpoints` (pooled, curves) pairs, its seeds
+    named `<name>/<k>`."""
+    return Finalist(name, [checkpoint(f"{name}/{k}", *c) for k, c in enumerate(checkpoints)])
+
+
+def judged(decision, name):
+    """A closed-form finalist's one checkpoint's judgement."""
+    return decision.judgements[name].checkpoints[name]
 
 
 def test_the_variants_move_one_knob_at_a_time_in_the_rules_order():
@@ -105,6 +128,9 @@ def test_a_variant_must_move_a_known_knob_off_the_base():
         variants(BASE, {"skill_threshold": [0.30]})
     with pytest.raises(ValueError, match="base rule's own"):
         variants(BASE, {"max_ratio": [2.0]})
+    # The seed rule gets its own evidence at the line: no variant moves it.
+    with pytest.raises(ValueError, match="unknown knobs"):
+        variants(BASE, {"min_passing": [0.6, 1.0]})
 
 
 def test_a_rollout_is_rejudged_from_its_stable_steps_and_band_scores():
@@ -150,14 +176,14 @@ def test_a_finalist_reaching_the_threshold_has_its_median_stable_steps_known():
     two_hot = closed("two", [rollout()] * 2 + [rollout(peaks=(1.8, 1.0))] * 2)
     tight = replace(BASE, max_ratio=1.5)
 
-    one = judge(one_hot, tight, CHECK, MAX_SCORES, n_forecasts=4)
-    two = judge(two_hot, tight, CHECK, MAX_SCORES, n_forecasts=4)
+    one = judge(one_hot.checkpoints[0], tight, CHECK, MAX_SCORES, n_forecasts=4)
+    two = judge(two_hot.checkpoints[0], tight, CHECK, MAX_SCORES, n_forecasts=4)
 
     assert one.usable_fraction == 0.75 and one.stable_steps == 20 and one.stable_steps_known
     assert two.usable_fraction == 0.5 and two.stable_steps == 10 and not two.stable_steps_known
     # Ranked on the bound, below a stable one.
     assert two.score == pytest.approx(selection_score(0.305, 10, 20, 1.4, 0.5, 0.8, n_forecasts=4))
-    assert judge(one_hot, BASE, CHECK, MAX_SCORES, n_forecasts=4).usable_fraction == 1.0
+    assert judge(one_hot.checkpoints[0], BASE, CHECK, MAX_SCORES, 4).usable_fraction == 1.0
 
 
 def test_the_rule_settings_must_make_sense():
@@ -176,7 +202,7 @@ def test_a_rollouts_peak_ratio_is_the_larger_of_its_two_or_the_logged_one():
 def test_a_finalist_is_judged_on_its_pooled_rollouts():
     pooled = [rollout()] * 3 + [rollout(offset=1.1)]
 
-    judgement = judge(closed("dmd", pooled), BASE, CHECK, MAX_SCORES, n_forecasts=4)
+    judgement = judge(checkpoint("dmd", pooled), BASE, CHECK, MAX_SCORES, n_forecasts=4)
 
     assert judgement.usable_fraction == 0.75
     assert judgement.crps == pytest.approx(0.305)
@@ -191,7 +217,7 @@ def test_a_finalist_is_judged_on_its_pooled_rollouts():
 def test_a_finalist_reaching_the_threshold_needs_no_rollout_of_a_given_start():
     # No guard on its first rollouts (early stopping's on an epoch's own):
     # its pooled rollouts are all its network's own.
-    first_failed = closed("flow", [rollout(stable=5)] * 2 + [rollout()] * 8)
+    first_failed = checkpoint("flow", [rollout(stable=5)] * 2 + [rollout()] * 8)
 
     judgement = judge(first_failed, BASE, CHECK, MAX_SCORES, n_forecasts=10)
 
@@ -208,10 +234,10 @@ def test_finalists_with_more_or_fewer_pooled_rollouts_are_weighted_alike():
     deterministic = closed("dmd", [rollout()] * 3 + [rollout(offset=1.1)], rising(0.055))
     generative = closed("flow", [rollout()] * 7 + [rollout(offset=1.1)])
 
-    decision = decide([deterministic, generative], BASE, CHECK, MAX_SCORES)
+    decision = decide([deterministic, generative], BASE, SEEDS, CHECK, MAX_SCORES)
 
     assert decision.order == ["flow", "dmd"] and decision.winner == "flow"
-    assert decision.judgements["dmd"].score == pytest.approx(
+    assert judged(decision, "dmd").score == pytest.approx(
         selection_score(0.255, 20, 20, 1.0, 0.75, 0.8, n_forecasts=8)
     )
 
@@ -219,7 +245,7 @@ def test_finalists_with_more_or_fewer_pooled_rollouts_are_weighted_alike():
 def test_the_gate_reads_the_pooled_rollouts_relative_medians():
     worse = [rollout(energy_error=0.4)] * 2 + [rollout()]
 
-    judgement = judge(closed("worse", worse), BASE, CHECK, MAX_SCORES, n_forecasts=3)
+    judgement = judge(checkpoint("worse", worse), BASE, CHECK, MAX_SCORES, n_forecasts=3)
 
     assert judgement.usable_fraction == 1.0
     assert judgement.failures == ["rollout_energy_rel_error 0.4 over its limit 0.3"]
@@ -230,10 +256,10 @@ def test_the_winner_is_the_best_ranked_finalist_that_passes_the_gate():
     steady = closed("steady", [rollout()] * 4)
     weaker = closed("weaker", [rollout()] * 4, rising(0.205))
 
-    decision = decide([weaker, skilled_but_drifting, steady], BASE, CHECK, MAX_SCORES)
+    decision = decide([weaker, skilled_but_drifting, steady], BASE, SEEDS, CHECK, MAX_SCORES)
 
     assert decision.order == ["steady", "weaker", "drifting"]
-    assert decision.winner == "steady"
+    assert decision.winner == "steady" and decision.served == "steady"
     assert decision.judgements["weaker"].crps == pytest.approx(0.405)
 
 
@@ -241,20 +267,24 @@ def test_without_a_passing_finalist_there_is_no_winner_and_ties_keep_the_listed_
     a = closed("a", [rollout(offset=1.1)] * 4)
     b = closed("b", [rollout(offset=1.1)] * 4)
 
-    decision = decide([b, a], BASE, CHECK, MAX_SCORES)
+    decision = decide([b, a], BASE, SEEDS, CHECK, MAX_SCORES)
 
-    assert decision.order == ["b", "a"] and decision.winner is None
+    assert decision.order == ["b", "a"] and decision.winner is None and decision.served is None
 
 
 def test_finalists_need_distinct_names_and_rollouts_of_one_length():
     a = closed("a", [rollout()])
     with pytest.raises(ValueError, match="distinct names"):
-        decide([a, a], BASE, CHECK, MAX_SCORES)
+        decide([a, a], BASE, SEEDS, CHECK, MAX_SCORES)
     with pytest.raises(ValueError, match="distinct names"):
-        decide([], BASE, CHECK, MAX_SCORES)
-    longer = Finalist("b", rising(), [rollout()], 30, REFERENCE)
+        decide([], BASE, SEEDS, CHECK, MAX_SCORES)
+    longer = Finalist("b", [Checkpoint("b", rising(), [rollout()], 30, REFERENCE)])
     with pytest.raises(ValueError, match="length"):
-        decide([a, longer], BASE, CHECK, MAX_SCORES)
+        decide([a, longer], BASE, SEEDS, CHECK, MAX_SCORES)
+    with pytest.raises(ValueError, match="needs a checkpoint"):
+        decide([a, Finalist("b", [])], BASE, SEEDS, CHECK, MAX_SCORES)
+    with pytest.raises(ValueError, match="checkpoints need distinct names"):
+        decide([a, Finalist("b", [checkpoint("a", [rollout()])])], BASE, SEEDS, CHECK, MAX_SCORES)
 
 
 def test_finalists_judged_against_different_stability_references_dont_compare():
@@ -264,7 +294,7 @@ def test_finalists_judged_against_different_stability_references_dont_compare():
     old = closed("b", [rollout()], reference={"energy": 0.9496, "enstrophy": 31.03})
 
     with pytest.raises(ValueError, match="stability references"):
-        decide([a, old], BASE, CHECK, MAX_SCORES)
+        decide([a, old], BASE, SEEDS, CHECK, MAX_SCORES)
 
 
 def test_the_same_reference_reduced_on_another_device_is_the_same():
@@ -282,10 +312,10 @@ def test_a_flip_names_the_setting_that_changes_the_winner():
     drifting = closed("drifting", [rollout(offset=1.1)] * 3 + [rollout()], rising(0.055))
     steady = closed("steady", [rollout()] * 4)
 
-    report = sensitivity([steady, drifting], BASE, NEIGHBOURS, CHECK, MAX_SCORES)
+    report = sensitivity([steady, drifting], BASE, NEIGHBOURS, SEEDS, CHECK, MAX_SCORES)
 
     assert report.base.winner == "steady"
-    assert report.flips() == ["max_offset 1.25"]
+    assert report.flips() == ["max_offset 1.25"] and report.served_changes() == []
     assert report.verdict_changes() == {"max_offset 1.25": ["drifting"]}
     assert dict(report.decisions)["max_offset 1.25"].winner == "drifting"
 
@@ -296,19 +326,19 @@ def test_a_tighter_stability_limit_can_drop_a_hotter_finalist():
     hot = closed("hot", [rollout(peaks=(1.8, 1.2))] * 4, rising(0.055))
     steady = closed("steady", [rollout()] * 4)
 
-    report = sensitivity([steady, hot], BASE, NEIGHBOURS, CHECK, MAX_SCORES)
+    report = sensitivity([steady, hot], BASE, NEIGHBOURS, SEEDS, CHECK, MAX_SCORES)
 
     assert report.base.winner == "hot"
     assert report.flips() == ["max_ratio 1.5"]
     assert report.verdict_changes() == {"max_ratio 1.5": ["hot"]}
-    assert dict(report.decisions)["max_ratio 1.5"].judgements["hot"].usable_fraction == 0.0
+    assert judged(dict(report.decisions)["max_ratio 1.5"], "hot").usable_fraction == 0.0
 
 
 def test_a_decision_on_a_clear_margin_holds_under_every_neighbour():
     steady = closed("steady", [rollout()] * 4)
     weaker = closed("weaker", [rollout()] * 4, rising(0.205))
 
-    report = sensitivity([weaker, steady], BASE, NEIGHBOURS, CHECK, MAX_SCORES)
+    report = sensitivity([weaker, steady], BASE, NEIGHBOURS, SEEDS, CHECK, MAX_SCORES)
 
     assert [d.winner for _, d in report.decisions] == ["steady"] * 7
     assert report.flips() == [] and report.verdict_changes() == {}
@@ -322,9 +352,182 @@ def test_the_mean_crps_counts_every_lead_and_no_variant_moves_it():
     early = closed("early", [rollout()] * 4, rising(0.05, 0.025))
     late = closed("late", [rollout()] * 4, rising(0.33, 0.0))
 
-    report = sensitivity([early, late], BASE, NEIGHBOURS, CHECK, {})
+    report = sensitivity([early, late], BASE, NEIGHBOURS, SEEDS, CHECK, {})
 
     assert [d.winner for _, d in report.decisions] == ["late"] * 7
     for _, decision in report.decisions:
-        assert decision.judgements["early"].crps == pytest.approx(0.55)
-        assert decision.judgements["late"].crps == pytest.approx(0.33)
+        assert judged(decision, "early").crps == pytest.approx(0.55)
+        assert judged(decision, "late").crps == pytest.approx(0.33)
+
+
+GOOD = ([rollout()] * 4, rising(0.105))
+DRIFTING = ([rollout(offset=1.1)] * 4, rising(0.055))
+
+
+@pytest.mark.parametrize(
+    ("passes", "verdict"),
+    [
+        ([True] * 5, PROMOTABLE),
+        ([True, True, False, True, True], PENDING),
+        ([True, False, True, False, True], NOT_PROMOTABLE),
+        # At the line, then 8 of 10, or 7.
+        ([True] * 4 + [False] + [True] * 4 + [False], PROMOTABLE),
+        ([True] * 4 + [False] + [True] * 3 + [False] * 2, NOT_PROMOTABLE),
+        # Extra seeds count only at the line (a variant can move the first
+        # five off it).
+        ([True] * 5 + [False] * 5, PROMOTABLE),
+        ([True] * 3 + [False] * 2 + [True] * 5, NOT_PROMOTABLE),
+        # A closed-form fit.
+        ([True], PROMOTABLE),
+        ([False], NOT_PROMOTABLE),
+    ],
+)
+def test_the_seed_rule_promotes_all_first_seeds_or_enough_of_them_all(passes, verdict):
+    assert SEEDS.verdict(passes) == verdict
+
+
+def test_the_seed_rule_needs_a_recipe_of_one_fit_or_its_seeds():
+    for n in (0, 2, 6, 11):
+        with pytest.raises(ValueError, match="checkpoint"):
+            SEEDS.verdict([True] * n)
+
+
+def test_the_seed_rule_must_make_sense():
+    with pytest.raises(ValueError, match="extend_at"):
+        SeedRule(first=5, extend_at=5, extra=5, min_total=8)
+    with pytest.raises(ValueError, match="extend_at"):
+        SeedRule(first=5, extend_at=0, extra=5, min_total=8)
+    with pytest.raises(ValueError, match="extra"):
+        SeedRule(first=5, extend_at=4, extra=0, min_total=8)
+    with pytest.raises(ValueError, match="min_total"):
+        SeedRule(first=5, extend_at=4, extra=5, min_total=11)
+    with pytest.raises(ValueError, match="min_total"):
+        SeedRule(first=5, extend_at=4, extra=5, min_total=4)
+
+
+def test_a_recipe_at_the_line_leaves_the_decision_pending_until_its_extra_seeds():
+    """Four of five pass: no winner, not even the passing incumbent, until
+    seeds 5-9 are in; with 8 of 10 passing the recipe wins on the median of
+    all ten."""
+    incumbent = closed("dmd", [rollout()] * 4, rising(0.355))
+    first = [GOOD, GOOD, DRIFTING, GOOD, GOOD]
+
+    pending = decide([incumbent, seeds("flow", *first)], BASE, SEEDS, CHECK, MAX_SCORES)
+    extra = [GOOD, ([rollout()] * 4, rising(0.205))] * 2 + [DRIFTING]
+    decided = decide([incumbent, seeds("flow", *first, *extra)], BASE, SEEDS, CHECK, MAX_SCORES)
+
+    flow = pending.judgements["flow"]
+    assert flow.verdict == PENDING and flow.passing == 4
+    assert pending.pending == ["flow"] and pending.winner is None and pending.served is None
+    assert pending.order == ["dmd", "flow"]
+    recipe = decided.judgements["flow"]
+    assert recipe.verdict == PROMOTABLE and recipe.passing == 8
+    # Two of ten at 0.255 (DRIFTING), six at 0.305, two at 0.405.
+    assert recipe.crps == pytest.approx(0.305)
+    assert decided.pending == [] and decided.winner == "flow"
+
+
+def test_promotable_recipes_rank_by_their_seeds_median_crps_not_their_best_seed():
+    """`lucky` has the most skilful seed (0.205) but a median of 0.405;
+    `steady`'s seeds sit at 0.305: `steady` wins."""
+    lucky = seeds(
+        "lucky",
+        *[([rollout()] * 4, rising(first)) for first in (0.005, 0.205, 0.205, 0.255, 0.305)],
+    )
+    steady = seeds("steady", *[GOOD] * 5)
+
+    decision = decide([lucky, steady], BASE, SEEDS, CHECK, MAX_SCORES)
+
+    assert decision.judgements["lucky"].crps == pytest.approx(0.405)
+    assert decision.judgements["steady"].crps == pytest.approx(0.305)
+    assert decision.order == ["steady", "lucky"] and decision.winner == "steady"
+
+
+def test_the_winner_serves_its_best_seed_that_passes_the_gate():
+    """Seed 0 is the most skilful but drifts; with 9 of 10 passing the
+    winner serves seed 7, the best of the rest."""
+    recipe = seeds(
+        "flow",
+        ([rollout(offset=1.1)] * 4, rising(0.005)),
+        *[([rollout()] * 4, rising(first)) for first in (0.205, 0.155, 0.255, 0.155)],
+        *[([rollout()] * 4, rising(first)) for first in (0.305, 0.155, 0.105, 0.205, 0.255)],
+    )
+
+    decision = decide([recipe], BASE, SEEDS, CHECK, MAX_SCORES)
+
+    assert decision.judgements["flow"].passing == 9
+    assert decision.winner == "flow" and decision.served == "flow/7"
+
+
+def test_recipes_short_of_promotable_rank_by_their_passing_share():
+    """Neither recipe is promotable: the one with more passing seeds ranks
+    first, whatever its skill."""
+    good = ([rollout()] * 4, rising(0.205))
+    bad = ([rollout(offset=1.1)] * 4, rising(0.005))
+    two_pass = seeds("two", good, good, bad, bad, bad)
+    one_pass = seeds("one", ([rollout()] * 4, rising(0.005)), bad, bad, bad, bad)
+
+    decision = decide([one_pass, two_pass], BASE, SEEDS, CHECK, MAX_SCORES)
+
+    assert decision.order == ["two", "one"] and decision.winner is None
+    assert decision.pending == [] and decision.judgements["two"].served == "two/0"
+
+
+def test_a_closed_form_finalist_competes_with_recipes_as_its_one_fit():
+    incumbent = closed("dmd", [rollout()] * 4, rising(0.355))
+    recipe = seeds("flow", *[GOOD] * 5)
+
+    decision = decide([incumbent, recipe], BASE, SEEDS, CHECK, MAX_SCORES)
+
+    assert decision.judgements["dmd"].passing == 1
+    assert decision.order == ["flow", "dmd"] and decision.served == "flow/0"
+
+
+def test_pending_recipes_rank_below_promotable_ones_by_their_median():
+    incumbent = closed("dmd", [rollout()] * 4, rising(0.355))
+    worse = seeds("worse", *[([rollout()] * 4, rising(0.205))] * 4, DRIFTING)
+    better = seeds("better", *[GOOD] * 4, DRIFTING)
+
+    decision = decide([worse, incumbent, better], BASE, SEEDS, CHECK, MAX_SCORES)
+
+    assert decision.order == ["dmd", "better", "worse"]
+    assert decision.pending == ["better", "worse"] and decision.winner is None
+
+
+def test_a_variant_putting_a_recipe_at_the_line_flips_the_decision():
+    """Seed 0 runs 1.8 times the truth's peak: at a stability limit of 1.5
+    it fails, the recipe needs its extra seeds there, and there's no
+    winner."""
+    recipe = seeds("flow", ([rollout(peaks=(1.8, 1.0))] * 4, rising(0.005)), *[GOOD] * 4)
+    incumbent = closed("dmd", [rollout()] * 4, rising(0.355))
+
+    report = sensitivity([incumbent, recipe], BASE, NEIGHBOURS, SEEDS, CHECK, MAX_SCORES)
+
+    assert report.base.winner == "flow"
+    assert report.flips() == ["max_ratio 1.5"]
+    assert dict(report.decisions)["max_ratio 1.5"].pending == ["flow"]
+
+
+def test_a_variant_can_change_the_seed_served_without_flipping_the_winner():
+    """Seed 0, the more skilful, runs 1.8 times the truth's peak: at a
+    stability limit of 1.5 it fails, and the recipe, 9 of 10 with its extra
+    seeds, serves seed 1."""
+    hot = ([rollout(peaks=(1.8, 1.0))] * 4, rising(0.005))
+    recipe = seeds("flow", hot, *[GOOD] * 9)
+    incumbent = closed("dmd", [rollout()] * 4, rising(0.355))
+
+    report = sensitivity([incumbent, recipe], BASE, NEIGHBOURS, SEEDS, CHECK, MAX_SCORES)
+
+    assert report.base.served == "flow/0"
+    assert report.flips() == [] and report.served_changes() == ["max_ratio 1.5"]
+    assert report.verdict_changes() == {"max_ratio 1.5": ["flow/0"]}
+
+
+def test_a_promotable_recipe_whose_skill_blew_up_ranks_last_among_them():
+    blown = closed("blown", [rollout()] * 4, np.full((2, 41), np.nan))
+    steady = closed("steady", [rollout()] * 4, rising(0.305))
+
+    decision = decide([blown, steady], BASE, SEEDS, CHECK, MAX_SCORES)
+
+    assert math.isnan(decision.judgements["blown"].crps)
+    assert decision.order == ["steady", "blown"]

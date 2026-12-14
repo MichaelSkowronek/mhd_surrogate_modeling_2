@@ -54,10 +54,11 @@ conventions below; it shifts which tools are worth reaching for at all.
   ...), since choosing between models is tuning too. The test dataset is
   read once, at the end, by one evaluation of the frozen finalists
   (baselines included) as validated, trained on the training datasets
-  only: a closed-form one as fit, an iterative one as five runs of its
-  recipe (seeds 0-4, fixed in advance, each early-stopped on validation:
-  one run is one draw, and a stable epoch is often a lucky one), the
-  served checkpoint among them. It reports for an iterative finalist the
+  only: a closed-form one as fit, an iterative one as the runs of its
+  recipe the seed rule called for (seeds 0-4, and 5-9 for a recipe at 4
+  of 5, below; fixed in advance, each early-stopped on validation: one run
+  is one draw, and a stable epoch is often a lucky one), the served
+  checkpoint among them. It reports for an iterative finalist the
   share of its seeds whose pooled rollouts pass the gate's usable check
   on test and each score's median over them, every seed's test scores
   listed beside its validation ones and none picked. Nothing is changed
@@ -183,8 +184,11 @@ conventions below; it shifts which tools are worth reaching for at all.
   like-for-like comparison with the truth, and gating on it would judge a
   model on one start. The gate has no skill limit while the canonical
   model is closed-form (a retrain reproduces it); when an iterative model
-  becomes canonical its multi-start mean CRPS gets one, its score plus
-  the spread of its five finalist seeds' on validation.
+  becomes canonical its multi-start mean CRPS gets one: its recipe's
+  median over the five finalist seeds on validation plus twice their
+  standard deviation (a retrain is a new draw of the recipe; the served
+  seed's own score, the best of the passing ones, would fail a typical
+  one).
 - When a model becomes canonical, freeze its validation scores plus those
   margins (and the absolute fraction) as the DVC `gate` stage's limits
   (`configs/evaluation/default.yaml`, `gate.max_scores` and
@@ -196,24 +200,41 @@ conventions below; it shifts which tools are worth reaching for at all.
   seeds selected on validation), not a reason to loosen the limits or to
   retry until it passes. The same pull request promotes and pins the
   model (see "Serving and deployment").
+- A finalist is a recipe, not a checkpoint (since 2026-12-09): an
+  iterative model's seed runs, a closed-form model's one fit. Seeds of
+  one recipe differ as much as the recipes a search compares (flow
+  matching noise 0.03's seeds 0-4: a mean CRPS of 0.329-0.343, 12 to 62
+  of 62 rollouts usable, the most skilful seed the one that blows up), so
+  one checkpoint per finalist would judge a draw, not the recipe, and the
+  start bootstrap (`evaluation/bootstrap.py`, `compare_multistart.py`)
+  compares networks, never recipes. Each seed is judged as the rule
+  judges a candidate, on the fraction the gate checks, its pooled
+  rollouts' (the network's own, from every start: no training window and
+  no guard on an epoch's own rollouts), and against the gate. The seed
+  rule (`evaluation.finalist_seeds`, `evaluation/sensitivity.py`'s
+  `SeedRule`): a recipe is promotable if all of seeds 0-4 pass; at 4 of 5
+  seeds 5-9 are trained and it needs 8 of 10; at 3 of 5 or fewer it
+  isn't. Five seeds can't tell a recipe passing 95% of the time from one
+  passing 60%; the extra seeds decide the ones at the line, and until
+  they're in there is no decision. The promotable recipes rank by their
+  seeds' median mean CRPS, and the winner serves its best seed that
+  passes (choosing between seeds is validation's to do; the test
+  evaluation lists every seed).
 - Before a search's winner is promoted, the decision between its
   finalists is re-made with each of the rule's numbers (usable
   threshold, stability limit, band offset; the skill, a mean over every
-  lead, has none) moved to its
-  neighbours in `configs/evaluation/default.yaml`'s `sensitivity`, one at
-  a time (`scripts/evaluation/check_sensitivity.py`, from logged scores
-  only).
-  The finalists are ranked as the rule ranks candidates, on the
-  fraction the gate checks, their pooled rollouts' (the network's own,
-  from every start: no training window and no guard on an epoch's own
-  rollouts), and the winner is the best that passes the gate. The base rule decides. If
-  another finalist wins under any neighbour, the finalists are
-  inseparable at the rule's resolution. That calls for more evidence
-  (cross-validation over the realizations), never for the setting that
-  gives the preferred winner, and the neighbours aren't moved after a
-  result. Each validation logs its rollouts' band scores
-  (`selection_scores`), so a run's windows can be re-judged under
-  another band.
+  lead, has none; the seed rule gets its own extra seeds at the line)
+  moved to its neighbours in
+  `configs/evaluation/default.yaml`'s `sensitivity`, one at a time
+  (`scripts/evaluation/check_sensitivity.py`, from logged scores only).
+  The base rule decides. If another finalist wins under any neighbour,
+  the finalists are inseparable at the rule's resolution. That calls for
+  more evidence (cross-validation over the realizations; a recipe that
+  a neighbour puts at 4 of 5, its extra seeds), never for the setting
+  that gives the preferred winner, and the neighbours aren't moved after
+  a result; another seed of the winner served is reported.
+  Each validation logs its rollouts' band scores (`selection_scores`), so
+  a run's windows can be re-judged under another band.
 - The test evaluation applies the validation protocol unchanged: its
   starts by the rule, the same pooled rollouts, stability judged against
   the test truth's own scored frames, and the climatology and the scoring

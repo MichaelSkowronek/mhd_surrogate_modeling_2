@@ -343,8 +343,8 @@ stages:
       size: 1480
     - path: src/mhd_surrogate/evaluation
       hash: md5
-      md5: b69236db9b08ed8426a5950cdfa66f1f.dir
-      size: 189824
+      md5: 6332a0e5113e81d50f1d33bf6e3f4d5c.dir
+      size: 198310
       nfiles: 17
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5

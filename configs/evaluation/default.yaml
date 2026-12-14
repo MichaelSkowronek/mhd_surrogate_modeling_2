@@ -211,6 +211,29 @@
 #   neighbors'. The same threshold judges the final scoring's pooled
 #   rollouts (`gate` below) and the finalists (`sensitivity`).
 #
+# finalist_seeds: when a finalist recipe is promotable (since 2026-12-09;
+#   src/mhd_surrogate/evaluation/sensitivity.py's SeedRule). An iterative
+#   model is trained with seeds 0..first-1 (0-4) and promotable if all of
+#   them pass the gate's checks on validation; if at least `extend_at` (4)
+#   pass but not all, seeds first..first+extra-1 (5-9) are trained too, and
+#   it is promotable if at least `min_total` (8) of all of them pass; with
+#   fewer, it isn't. A closed-form model's one fit passes or doesn't.
+#   Seeds of one recipe differ as much as the recipes a search compares
+#   (flow matching noise 0.03's seeds 0-4: a mean CRPS of 0.329-0.343, 12
+#   to 62 of 62 rollouts usable, the most skilful seed the one that blows
+#   up), so the decision is between recipes: the promotable ones rank by
+#   their seeds' median mean CRPS, and the winner serves its best seed
+#   that passes. Five seeds can't tell a recipe passing 95% of the time
+#   from one passing 60% (4 of 5 leaves 0.34-0.99 in a 90% interval): a
+#   recipe passing 60% would be promoted 34% of the time by 4 of 5 alone,
+#   17% by this rule, which keeps one passing 95% at 97% (5 of 5 alone:
+#   8% and 77%) and trains 6-7 seeds on average. Fixed before any search
+#   used it, and no `sensitivity` knob: a recipe at the line gets the
+#   evidence a neighbour would call for (the passing share as a knob,
+#   tried first with neighbours 3 and 5 of 5, flips every recipe at 4 of 5
+#   whatever its seeds; it was dropped after it flipped noise 0.03's
+#   decision, see the README). Not read by training or the scoring.
+#
 # ensemble_size: members a stochastic (generative) model forecasts when it
 #   is scored: from the context's end seeds 0..n-1, and from each
 #   `multistart` start seeds of its own, member m of the k-th start (the
@@ -303,9 +326,11 @@
 #   worst start for the energy and enstrophy errors: over 31 starts they
 #   span 0.206-0.264). The gate has no skill limit yet: a closed-form fit's
 #   retrain is the same model. Once an iterative model is canonical, its
-#   multi-start mean CRPS gets one, its score plus the spread of its five
-#   finalist seeds' on validation (seeds 42 and 43 of flow matching
-#   differed by 4.5%, 0.332 and 0.347).
+#   multi-start mean CRPS gets one: its recipe's median over the five
+#   finalist seeds on validation plus twice their standard deviation (flow
+#   matching noise 0.03, 2026-12-09: 0.3366 + 2 x 0.0050 = 0.347). A
+#   retrain is a new draw of the recipe, so the limit is the recipe's, not
+#   the served seed's own score, the best of the passing seeds.
 #
 # reference: the probabilistic climatology, the reference forecast of the
 #   CRPS skill scores (`multistart_crpss_*`; reported, not selected on;
@@ -388,6 +413,11 @@ drift_band:
   max_offset: 1.0
   max_std_ratio: 2.0
 usable_threshold: 0.8
+finalist_seeds:
+  first: 5
+  extend_at: 4
+  extra: 5
+  min_total: 8
 ensemble_size: 8
 monitor_members: 4
 member_batch: 1
