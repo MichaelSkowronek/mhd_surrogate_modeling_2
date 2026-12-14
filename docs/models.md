@@ -1,6 +1,35 @@
 # Models
 
-The baselines, DMD, Hankel DMD, the U-Net, the codecs and the latent models, with their sweeps and searches.
+The baselines, DMD, Hankel DMD, the U-Net, the codecs and the latent models,
+with their sweeps and searches.
+
+## Where the models stand
+
+| model | role | where |
+|---|---|---|
+| persistence, mean field | the baselines every model has to beat | [Baselines](#baselines) |
+| DMD, rank 750 | the first model with dynamics, replaced by Hankel DMD | [DMD](#dmd) |
+| Hankel DMD, 4 delays, rank 1000 | **canonical**: the DVC pipeline's model, the one served | [Hankel DMD](#hankel-dmd) |
+| U-Net, input noise 0.1 | the neural baseline; fails the gate, its bulk flow leaving the drift band in all 31 pooled rollouts | [U-Net](#u-net) |
+| POD codec | the latent space of the latent models; its rank is chosen by the models trained on it | [Codecs](#codecs-latent-spaces) |
+| latent_linear, window 4 | passes the gate and outranks Hankel DMD (mean CRPS 0.450 against 0.467) | [Latent models](#latent-models) |
+| latent flow matching | the first generative model, far ahead on skill (mean CRPS 0.33-0.35); 4 of the noise-0.03 recipe's 5 seeds pass the gate, so it needs seeds 5-9 before it could replace Hankel DMD; its hyperparameter search is next | [Latent flow matching](#latent-flow-matching) |
+
+Hankel DMD stays canonical until the switch is decided after the
+flow-matching search.
+
+Their current scores, by the current rule, are in [Reference
+checkpoints](evaluation.md#reference-checkpoints).
+
+The sections below are a record, each result judged by the rule of its
+date ([decision log](evaluation.md#decision-log)): the skill horizon
+counted leads under an RMSE of 0.5 until 2026-10-27, the skill came from
+the one forecast from frame 80 until 2026-11-25, stability from that
+837-step forecast until 2026-11-27 and the guardrails until 2026-12-01,
+and stable candidates ranked by the skill horizon until 2026-12-09. A
+sweep's "Selected" line follows its date's rule; DMD's rank and Hankel
+DMD's delays and rank, chosen that way, haven't been re-ranked under the
+current one.
 
 ## Baselines
 
@@ -33,23 +62,24 @@ The two baselines bracket what a real model has to do:
   device (the GPU with the `gpu` extra): 13 s, almost all of it zarr reads.
 
 `train.py` logs, per run: the checkpoint as a logged MLflow model (see
-[Experiment tracking (MLflow)](training.md#experiment-tracking-mlflow)), `fit_seconds`, `n_parameters`, every scalar
-score as a `val.*` metric (and `train.<dataset>.*`, below), and the RMSE
-curve as the `val.rmse` history with step = lead time (one batched request
-rather than 837); on validation also the pooled rollouts' scores
-(`val.rollouts`, `val.usable_rollout_fraction`, the `val.rollout_*`
-medians; since 2026-11-27), their CRPS to the end of the data as the
-`val.rollout_crps` history (with `val.rollout_crps_starts`) and every
-rollout's own scores as the artifact `rollouts/val.json`. Scores that are undefined for a model (the oscillation period of a
-forecast with no oscillation) are left out and named in the log. Each scored
-dataset also gets two timings: `<prefix>.eval_seconds`, the whole evaluation
-(reading the targets, forecasting, scoring), and
-`<prefix>.forecast_seconds_per_frame`, the model's `predict` call alone
-divided by the number of forecast frames -- the surrogate's cost per step,
-comparable across datasets of different lengths and against the solver's.
-The timings are MLflow metrics only, not part of the scores written to the
-DVC stage's `metrics.json`: wall-clock times differ from run to run, and that
-file must reproduce exactly.
+[Experiment tracking (MLflow)](training.md#experiment-tracking-mlflow)),
+`fit_seconds`, `n_parameters`, every scalar score as a `val.*` metric (and
+`train.<dataset>.*`, below), and the RMSE curve as the `val.rmse` history
+with step = lead time (one batched request rather than 837); on validation
+also the pooled rollouts' scores (`val.rollouts`,
+`val.usable_rollout_fraction`, the `val.rollout_*` medians; since
+2026-11-27), their CRPS to the end of the data as the `val.rollout_crps`
+history (with `val.rollout_crps_starts`) and every rollout's own scores as
+the artifact `rollouts/val.json`. Scores that are undefined for a model (the
+oscillation period of a forecast with no oscillation) are left out and named
+in the log. Each scored dataset also gets two timings:
+`<prefix>.eval_seconds`, the whole evaluation (reading the targets,
+forecasting, scoring), and `<prefix>.forecast_seconds_per_frame`, the
+model's `predict` call alone divided by the number of forecast frames -- the
+surrogate's cost per step, comparable across datasets of different lengths
+and against the solver's. The timings are MLflow metrics only, not part of
+the scores written to the DVC stage's `metrics.json`: wall-clock times
+differ from run to run, and that file must reproduce exactly.
 
 Validation results (`re16k_t400_6`, 837 scored steps; RMSE in units of the
 training std):
@@ -82,11 +112,13 @@ training datasets listed in `evaluation.train_datasets` (`re16k_t400_0` by
 default; ~35-50 s each), logged as `train.<dataset>.*`. It answers what
 validation alone can't: whether a model can fit its own training data at all
 (if not, it's a bug or too little capacity, and tuning is pointless) and how
-large the train/validation gap is (memorizing trajectories instead of learning
-dynamics). It is a diagnostic, not a basis for decisions (see [Train / val / test split](evaluation.md#train--val--test-split)). The flow is chaotic, so even on its own
-training trajectories a rollout decorrelates after a few dozen steps: the gap
-shows at short lead times and in the physics scores, not in late-lead RMSE.
-For the baselines it is a plumbing check, and comes out as expected:
+large the train/validation gap is (memorizing trajectories instead of
+learning dynamics). It is a diagnostic, not a basis for decisions (see
+[Train / val / test split](evaluation.md#train--val--test-split)). The flow
+is chaotic, so even on its own training trajectories a rollout decorrelates
+after a few dozen steps: the gap shows at short lead times and in the
+physics scores, not in late-lead RMSE. For the baselines it is a plumbing
+check, and comes out as expected:
 
 | | persistence, train / val | mean field, train / val |
 |---|---|---|
@@ -99,14 +131,14 @@ The mean field, which averages over this dataset among the 7, is only
 marginally better on it, and persistence, which has nothing to fit, scores
 the same on both: neither has anything to memorize, so neither has a gap.
 
-Neither baseline had any skill at the RMSE threshold of 0.5 (persistence
-was already at 0.51 one step ahead); on the CRPS, at 0.32, persistence has
-one step (0.28) and the mean field none. Persistence beats the mean field only at lead 1 and
-keeps realistic snapshot statistics but no dynamics; the mean field has the
-lower pointwise error from lead ~2 on but no small scales, almost no
-divergence and no oscillation. A useful surrogate has to beat persistence
-early and the mean field late while scoring near the "different realization"
-column on the diagnostics.
+Neither baseline had any skill at the RMSE threshold of 0.5 (persistence was
+already at 0.51 one step ahead); on the CRPS, at 0.32, persistence has one
+step (0.28) and the mean field none. Persistence beats the mean field only
+at lead 1 and keeps realistic snapshot statistics but no dynamics; the mean
+field has the lower pointwise error from lead ~2 on but no small scales,
+almost no divergence and no oscillation. A useful surrogate has to beat
+persistence early and the mean field late while scoring near the "different
+realization" column on the diagnostics.
 
 ## DMD
 
@@ -145,28 +177,20 @@ forecaster it can carry that forward, but not the turbulence.
   the Gram matrix; it logs `fit.rank`, `fit.explained_variance` (0.90 at rank
   100), `fit.unstable_modes` and `fit.n_pairs`.
 
-Validation results at rank 100, the first fit (RMSE in units of the training
-std; the default is now rank 750, selected by the sweep below):
-
-| | persistence | mean field | **DMD** | DMD on train |
-|---|---|---|---|---|
-| RMSE at lead 1 / 10 / 40 | 0.51 / 1.40 / 1.23 | 0.91 / 0.90 / 0.89 | **0.37 / 0.65 / 0.80** | 0.29 / 0.52 / 0.69 |
-| RMSE, mean over all leads | 1.24 | 0.96 | **0.83** | 0.82 |
-| skill horizon (<= 0.5) | 0 | 0 | **4** | 9 |
-| energy / enstrophy error | 2% / 11% | 29% / 76% | 26% / 73% | 26% / 72% |
-| spatial spectrum distance (x) | 0.08 | 3.9 | 2.9 | 3.0 |
-| `u_y` period error / peak power ratio | undefined / 0 | undefined / 0 | **0.20 / 0.22** | 0.04 / 0.45 |
-
-DMD is the first model with skill and beats both baselines in pointwise error
-at every lead, and the first whose forecast oscillates: its `u_y` period is
-off by 0.20, at the edge of what a different realization of the flow scores
-(0.15-0.19), but at 22% of the true power the oscillation is strongly damped.
-Being linear and rank-truncated, it predicts a smoothed version of the
-large-scale vortex street and none of the small scales (spectrum distance 2.9,
-energy 26% low) -- the forecast video shows exactly that. The training-set
-check shows a real gap at short leads and in the oscillation (period error
-0.04 on train vs 0.20 on validation): the fitted modes describe the training
-realizations' oscillation better than an unseen one's.
+At rank 100, its first fit (the default is now rank 750, selected by the
+sweep below), DMD is the first model with skill (an RMSE horizon of 4,
+where both baselines have none) and beats both baselines in pointwise
+error at every lead (RMSE 0.37 / 0.65 / 0.80 at leads 1 / 10 / 40), and
+the first whose forecast oscillates: its `u_y` period is off by 0.20, at
+the edge of what a different realization of the flow scores (0.15-0.19),
+but at 22% of the true power the oscillation is strongly damped. Being
+linear and rank-truncated, it predicts a smoothed version of the
+large-scale vortex street and none of the small scales (spectrum distance
+2.9, energy 26% low, enstrophy 73%) -- the forecast video shows exactly
+that. The training-set check shows a real gap at short leads and in the
+oscillation (RMSE horizon 9 on the training dataset, period error 0.04
+against 0.20): the fitted modes describe the training realizations'
+oscillation better than an unseen one's.
 
 ### Rank sweep
 
@@ -207,11 +231,12 @@ What the sweep shows:
   while validation stays at 0.26, and rank 1000 loses a skill step. The extra
   modes fit the training realizations, not the dynamics.
 - **The mean RMSE over all leads barely moves (0.80-0.85), and the lowest
-  rank scores best.** After a few dozen steps every forecast has decorrelated,
-  and a smoother, lower-rank forecast sits closer to the mean, which is what
-  pointwise error rewards there. Selecting by mean RMSE would pick the model
-  with the least structure -- the reason the evaluation has a short-horizon
-  and a long-horizon half.
+  rank scores best.** After a few dozen steps every forecast has
+  decorrelated, and a smoother, lower-rank forecast sits closer to the mean,
+  which is what pointwise error rewards there. Selecting by mean RMSE would
+  pick the model with the least structure -- the reason mean RMSE isn't a
+  selection metric ([The CRPS, averaged over the
+  leads](evaluation.md#the-crps-averaged-over-the-leads)).
 - **The oscillation scores don't separate the ranks.** The period error
   (0.16-0.20) is within what a different realization scores (0.15-0.19), and
   the peak power ratio (0.17-0.35) moves without a trend: on a single
@@ -219,13 +244,14 @@ What the sweep shows:
 - Energy error (~26%) doesn't depend on rank: the missing energy is in the
   turbulence no linear model carries forward, not in the truncated modes.
 
-**Selected: rank 750**, by the ranking rule in [The selection rule](evaluation.md#the-selection-rule):
-500 and 750 tie on skill horizon (5), 750 wins the tie-break on RMSE at lead
-10 (0.62 vs 0.64), and its physics scores stay within the guardrails of the
-previous default, rank 100 (energy +0.002, enstrophy -0.001, spectra better).
-The margin over 500 is small enough to be realization noise; the rule, not
-the margin, decides. The cost is size: the rank-750 checkpoint and logged
-model are ~880 MB (rank 500: ~590 MB, rank 100: ~117 MB).
+**Selected: rank 750**, by the ranking rule of the time (the skill horizon,
+then the RMSE at lead 10): 500 and 750 tie on skill horizon (5), 750 wins
+the tie-break on RMSE at lead 10 (0.62 vs 0.64), and its physics scores stay
+within the guardrails of the previous default, rank 100 (energy +0.002,
+enstrophy -0.001, spectra better). The margin over 500 is small enough to be
+realization noise; the rule, not the margin, decides. The cost is size: the
+rank-750 checkpoint and logged model are ~880 MB (rank 500: ~590 MB, rank
+100: ~117 MB).
 
 ## Hankel DMD
 
@@ -354,18 +380,20 @@ What the sweep shows:
   needed only at 80 delays and the two lowest ranks (1-2 modes); every other
   fit was stable as fitted.
 
-**Selected: 4 delays, rank 1000**, by the ranking rule in [The selection rule](evaluation.md#the-selection-rule): three runs tie on skill horizon (7) -- 2 delays at rank 1000
-and 1500, 4 delays at rank 1000 -- and 4 delays wins the tie-break on RMSE at
-lead 10 (0.571 vs 0.574 and 0.612). Its physics scores are all within the
-guardrails of the incumbent, plain DMD rank 750 (energy -0.002, enstrophy
--0.004, spectra slightly better). As with the rank sweep, the margin over 2
-delays is realization noise; the rule, not the margin, decides. It replaces
-plain DMD as the canonical model (the DVC `train` stage); the checkpoint is
-~890 MB, the rank-750 spatial basis plus a 12 MB delay basis. That makes it
-the largest model here by parameter count: 224M, 98% of them the spatial
-basis (292k entries x 750 modes), against the default U-Net's 7.8M. A
-linear model of a 292k-entry state pays for its modes in full resolution;
-the network shares its 3x3 kernels across the grid.
+**Selected: 4 delays, rank 1000**, by the ranking rule of the time (the
+skill horizon, then the RMSE at lead 10): three runs tie on skill horizon
+(7) -- 2 delays at rank 1000 and 1500, 4 delays at rank 1000 -- and 4 delays
+wins the tie-break on RMSE at lead 10 (0.571 vs 0.574 and 0.612). Its
+physics scores are all within the guardrails of the incumbent, plain DMD
+rank 750 (energy -0.002, enstrophy -0.004, spectra slightly better). As with
+the rank sweep, the margin over 2 delays is realization noise; the rule, not
+the margin, decides. It replaces plain DMD as the canonical model (the DVC
+`train` stage); the checkpoint is ~890 MB, the rank-750 spatial basis plus a
+12 MB delay basis. That makes it the largest model here by parameter count:
+224M, 98% of them the spatial basis (292k entries x 750 modes), against the
+default U-Net's 7.8M. A linear model of a 292k-entry state pays for its
+modes in full resolution; the network shares its 3x3 kernels across the
+grid.
 
 ## U-Net
 
@@ -418,10 +446,11 @@ of the domain.
   `window` true frames. `rollout_steps=1` is one-step teacher forcing.
   Longer rollouts show the model its own compounding errors, which is what
   matters over a long forecast. Each step is rematerialized
-  (`jax.checkpoint`), so memory grows by one step's activations at most,
-  but time grows linearly (1.3 s/step for 4 steps at batch 8, vs 0.32 s for one).
+  (`jax.checkpoint`), so memory grows by one step's activations at most, but
+  time grows linearly (1.3 s/step for 4 steps at batch 8, vs 0.32 s for
+  one).
 - *Input noise* (`input_noise_std`, normalized units, 0.1 by default; see
-  "Input noise" below for why that value):
+  [Input noise](#input-noise-2026-10-07) for why that value):
   Gaussian noise on each training window's true input frames, the targets
   left clean, so the network learns to pull a perturbed state back toward
   the flow instead of carrying the perturbation on. A rollout feeds on its
@@ -438,41 +467,26 @@ of the domain.
   what's validated, early-stopped on, checkpointed and returned; the
   optimizer keeps training the raw weights. The raw weights move with every
   noisy batch, and for an autoregressive model that's enough to flip a long
-  rollout between stable and unstable from one epoch to the next (see
-  "Input noise"); the average moves smoothly. It's part of the resumable
-  training state.
+  rollout between stable and unstable from one epoch to the next (see [Input
+  noise](#input-noise-2026-10-07)); the average moves smoothly. It's part of
+  the resumable training state.
 - *Epochs* are `samples_per_epoch` windows (2048 of ~7k by default) drawn
   without replacement. An epoch is the unit of validation and
   checkpointing, so it's kept short enough that early stopping (and the
   hyperparameter search's pruning) can follow the curve.
-- *Early stopping on validation:* every `eval_every` epochs the model
-  forecasts 237 leads from each of the multi-start skill's 31 starts and
-  rolls out 3000 steps from 8 of them (every 80 frames from frame 80), and
-  is scored with
-  `evaluation.selection_scores`: the mean CRPS `c` over the starts and
-  leads (see [Skill from many starts](evaluation.md#skill-from-many-starts)), the rollouts' stable steps, peak
-  ratios and usable flags (see [Usable rollouts](evaluation.md#usable-rollouts-and-the-climatological-drift-band)), folded into one
-  `selection_score`, `T + (n + 1) * stable_steps + n / (1 + c)` for
-  `n`-step rollouts, which orders like the rule exactly (one more stable
-  step outweighs any CRPS; until 2026-12-09 `skill - c / (1 + c)` for the
-  horizon and its tie-break CRPS); an unstable median
-  scores `T + (n + 1) * stable_steps + n / (1 + log10 peak_ratio)`
-  instead, so one more stable step still outweighs any peak. `T`, the
-  usable fraction's tier, is `(n + 1)^2 * m^2` for `m` rollouts whose
-  fraction reaches the threshold (0.8) and the fraction times that for
-  ones short of it, enough to outrank everything after it. A validation
-  scored alone uses its own 8 rollouts; `evaluation.selection.RunSelection`
-  ranks it with its nearest validations' rollouts pooled (the fraction,
-  the median stable steps and peak ratio) and its own skill, reaching the
-  threshold only if its own 8 do too. A validation's score is
-  provisional until its 2 later neighbors are in, so its network is kept
-  until then (with the best one already final); a stable epoch can still
-  lose its lead to an unstable one after it. Training stops once the best
-  validation so far is `patience` validations old, and the best one's
-  network is the result. These are the same scores models are compared by,
-  so early stopping is another decision made on validation. The physics
-  guardrails are left out because they're too slow to run every epoch; the
-  final model is scored in full like every model.
+- *Early stopping on validation:* every `eval_every` epochs the model is
+  scored as [the selection rule](evaluation.md#the-selection-rule) scores a
+  validation during training (the multi-start skill, and 8 rollouts of 3000
+  steps judged with its neighbours'), as one number
+  (`evaluation.metrics.selection_score`, whose docstring derives it). A
+  validation's score is provisional until its 2 later neighbours are in, so
+  its network is kept until then (with the best one already final); a
+  stable epoch can still lose its lead to an unstable one after it.
+  Training stops once the best validation so far is `patience` validations
+  old, and the best one's network is the result. These are the same scores
+  models are compared by, so early stopping is another decision made on
+  validation. The physics guardrails are left out because they're too slow
+  to run every epoch; the final model is scored in full like every model.
 - *Divergence:* a non-finite loss, or one above `max_loss`, raises
   `DivergenceError`, so the run is tagged `diverged`.
 - *Speed:* `compute_dtype: bfloat16` runs the network in bf16 (parameters,
@@ -487,21 +501,20 @@ of the domain.
 the step: `loss`, `grad_norm`, `lr` and `samples_per_second` every
 `log_every` steps, and `epoch_loss`, `epoch_seconds` and
 `val_monitor.{multistart_crps_mean,multistart_crps_skill_horizon,multistart_crps_lead_<n>,crps_skill_horizon,crps_lead_<n>,rollout_stable_steps,rollout_peak_ratio,rollouts,usable_rollouts,in_band_rollouts,selection_score,members}`
-every epoch (the leads `evaluation.report_leads`, 1, 10, 40 and 100; 10
-alone until 2026-12-09) with the rollouts' logged medians (`rollout_<channel>_clim_offset`,
-`rollout_windows_in_band`, `rollout_u_x_slow_std_ratio`, ...; the
-`multistart_*` ones since 2026-11-24, the `rollout_*` ones since
-2026-11-27, which replaced `stable_steps`, `forecast_steps` and
-`stable_members`), with the run's best validation so far (`best_epoch`,
-`best_selection_score`, `best_usable_fraction`, `best_stable_fraction`
-before 2026-11-27). After
-training, the model is checkpointed, logged and scored like every model
-(`val.*`, `train.<dataset>.*`, `fit.*`, where `fit.best_epoch`,
-`fit.usable_fraction` and `fit.stopped_early` come from training; from
-2026-11-27 to 2026-12-04 the scoring copied `fit.usable_fraction` into
-`val.usable_fraction`, which the gate read), and
-`n_parameters` is the network's weights (runs before #68 logged it as
-`fit.parameters`).
+every epoch (the leads `evaluation.report_leads`, 1, 10, 40 and 100) with
+the rollouts' logged medians (`rollout_<channel>_clim_offset`,
+`rollout_windows_in_band`, `rollout_u_x_slow_std_ratio`, ...), with the
+run's best validation so far (`best_epoch`, `best_selection_score`,
+`best_usable_fraction`). After training, the model is checkpointed, logged
+and scored like every model (`val.*`, `train.<dataset>.*`, `fit.*`, where
+`fit.best_epoch`, `fit.usable_fraction` and `fit.stopped_early` come from
+training), and `n_parameters` is the network's weights. Older runs log other
+names: the `multistart_*` scores start on 2026-11-24 and the `rollout_*`
+ones on 2026-11-27, which replaced `stable_steps`, `forecast_steps`,
+`stable_members` and `best_stable_fraction`; the report leads were lead 10
+alone until 2026-12-09; from 2026-11-27 to 2026-12-04 the scoring copied
+`fit.usable_fraction` into `val.usable_fraction`, which the gate read; and
+runs before #68 logged `n_parameters` as `fit.parameters`.
 
 **Resuming.** Training state is saved after every epoch into the run's
 output directory, `training_state/`. It holds the network, the optimizer
@@ -519,28 +532,29 @@ by `kill -9`-ing a run after epoch 1 and resuming it.
 ~20 s; the persistent compilation cache removes the compile on later runs.
 A cold compile can log CUDA out-of-memory warnings: XLA's convolution
 autotuner tries algorithms with large workspaces, and they're harmless.
-Validation (an 837-step forecast) takes ~8 s. Host RAM: ~6 GB while
-training (the float16 frames), ~8 GB during a validation (the validation
-dataset and the forecast, ~1 GB each; the forecast is post-processed on the
-GPU and copied once, and its error is computed a chunk of lead times at a
-time), ~10 GB peak overall.
+A validation's multi-start skill takes 37.5 s
+([What it costs](evaluation.md#what-it-costs)). Host RAM, measured when a
+validation was one 837-step forecast: ~6 GB while training (the float16
+frames), ~8 GB during a validation, ~10 GB peak overall.
 
-**Status.** Trained (precision check below), searched once (see "First
-search") and stabilized with input noise (see "Input noise"). Before the
-noise: on the short horizon it beat Hankel DMD by a wide margin (skill
-horizon 15 vs 7), but its long rollouts were unstable and it failed the
-physics guardrails. With noise 0.1 it was stable over 3000-step rollouts
-(3 seeds of 3, then 4 of 5) and passed the guardrails of the time with
-skill horizon 10-12 on 3 draws of 5, so Hankel DMD stayed canonical (see
-"Robustness across seeds"). Judged from every start, as candidates are
-since 2026-11-27, it fails the gate: its bulk flow loses ~7%, so none of
-its 31 pooled rollouts stays in the climatological drift band
-(multi-start skill horizon 17; see [Usable rollouts](evaluation.md#usable-rollouts-and-the-climatological-drift-band)). The
-defaults in `configs/model/unet.yaml` are the hand-picked starting point
-plus input noise 0.1 and the full 30-epoch schedule for every run (patience
-30, so early stopping never ends a run: stable steps flip between epochs,
-and an early stop keeps an early lucky epoch and misses the annealed ones;
-the best epoch is still the one kept). The
+**Status.** Trained (precision check below), searched once (see [First
+search](#first-search-2026-10-06)) and stabilized with input noise (see
+[Input noise](#input-noise-2026-10-07)). Before the noise: on the short
+horizon it beat Hankel DMD by a wide margin (skill horizon 15 vs 7), but
+its long rollouts were unstable and it failed the physics guardrails. With
+noise 0.1 it was stable over 3000-step rollouts (3 seeds of 3, then 4 of
+5) and passed the guardrails of the time with skill horizon 10-12 on 3
+draws of 5, so Hankel DMD stayed canonical (see [Robustness across
+seeds](#robustness-across-seeds-2026-10-08)). Judged from every start, as
+candidates are since 2026-11-27, it fails the gate: its bulk flow loses
+~7%, so none of its 31 pooled rollouts stays in the climatological drift
+band (mean CRPS 0.912, skill horizon 17; see [Usable
+rollouts](evaluation.md#usable-rollouts-and-the-climatological-drift-band)).
+The defaults in `configs/model/unet.yaml` are the hand-picked starting
+point plus input noise 0.1 and the full 30-epoch schedule for every run
+(patience 30, so early stopping never ends a run: stable steps flip between
+epochs, and an early stop keeps an early lucky epoch and misses the
+annealed ones; the best epoch is still the one kept). The
 U-Net isn't a DVC stage: only the canonical model is, and the U-Net becomes
 canonical only if it beats Hankel DMD on validation. `training/trainer.py` and
 `training/tuning.py` aren't dependencies of the current `train` stage, so
@@ -615,9 +629,7 @@ Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
   why the run body moved there.)
 - **One metric, the selection rule.** A trial reports its validation scores
   to Tune after every validation, with its best validation so far as early
-  stopping ranks it (usable fraction, then stable steps, then the mean
-  CRPS; until 2026-12-09 the skill horizon with CRPS at lead 10 as
-  tie-break), and the search maximizes that,
+  stopping ranks it (by the selection rule), and the search maximizes that,
   `best_selection_score`. The search optimizes what models are
   chosen by, on validation only. A trial's best, not its latest score: a
   trial keeps its best epoch, and the score flips between epochs (stable
@@ -637,9 +649,10 @@ Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
   validations (`grace_period` x `reduction_factor`^k; with the default 30
   epochs, 4 and 12) and stops those below the top third of what reached the
   rung. Most of the budget goes to promising configurations; a bad learning
-  rate is dropped after 4 epochs, not 30. Both are needed: ASHA alone samples blindly, Optuna alone trains
-  every trial to the end. (Not HyperOpt: Optuna is its maintained TPE
-  successor and integrates with Tune the same way.)
+  rate is dropped after 4 epochs, not 30. Both are needed: ASHA alone
+  samples blindly, Optuna alone trains every trial to the end. (Not
+  HyperOpt: Optuna is its maintained TPE successor and integrates with Tune
+  the same way.)
 - **The defaults are the first trial.** With `search.evaluate_defaults`
   (on by default), Optuna's first proposal is the config's own values of
   the searched keys (`training/tuning.py:default_point`, passed as
@@ -738,7 +751,9 @@ Against Hankel DMD under the selection rule:
 **Long rollouts are unstable**, for every U-Net trained so far. Rolled out
 from the validation context past the dataset's length (the model's own
 `predict` in 100-step blocks, domain-mean energy per block against the true
-validation range, 0.91-0.95; see [Long rollouts](evaluation.md#long-rollouts) under [Forecast scores](evaluation.md#forecast-scores)):
+validation range, 0.91-0.95; see [Long
+rollouts](evaluation.md#long-rollouts) under [Forecast
+scores](evaluation.md#forecast-scores)):
 
 | steps | 0-100 | 100-200 | 200-300 | 500-600 | 900-1000 | 1400-1500 |
 |---|---|---|---|---|---|---|
@@ -761,20 +776,22 @@ What the search shows:
 - **The selection score alone picks unstable models.** The search, early
   stopping and the ranking all optimize the short horizon (skill horizon,
   RMSE at lead 10), which a model can win while blowing up later; the
-  guardrails catch it only after training. The physics are checked once,
-  at the end, because they're too slow for every epoch. *Since fixed:* the
+  guardrails catch it only after training. The physics are checked once, at
+  the end, because they're too slow for every epoch. *Since fixed:* the
   selection rule now ranks by stable steps first, a check cheap enough for
-  every validation (see [The selection rule](evaluation.md#the-selection-rule)). Re-scored under it,
-  the best trial is stable for 100 of the 837 validation steps (energy peak
-  995x the truth's, enstrophy 4408x) and Hankel DMD for all 837 (peaks
-  0.81x and 0.38x), so Hankel DMD now ranks first by the rule itself, not
-  only by the guardrails.
+  every validation (see [The selection
+  rule](evaluation.md#the-selection-rule)). Re-scored under it, the best
+  trial is stable for 100 of the 837 validation steps (energy peak 995x the
+  truth's, enstrophy 4408x) and Hankel DMD for all 837 (peaks 0.81x and
+  0.38x), so Hankel DMD now ranks first by the rule itself, not only by the
+  guardrails.
 - **The validation score is noisy** (±2 between consecutive epochs of the
   same run), so early stopping and ASHA's rung comparisons decide partly on
   noise. Trial 5 was pruned at a rung where its score happened to dip.
   *Since fixed:* Tune compares trials by their best score so far, so a dip
   at the rung no longer prunes a trial whose earlier epoch was good (see
-  "One metric, the selection rule" above).
+  "One metric, the selection rule" in [Hyperparameter
+  search](#hyperparameter-search-ray-tune-optuna--asha)).
 - **Small and slow-learning won:** the best trial is the narrower network
   (width 16) with the lowest learning rate, so capacity isn't the
   bottleneck at this budget.
@@ -792,7 +809,7 @@ sweep rules): trials 1 and 2's logged models and `model/` directories (runs
 tagged `checkpoint_pruned`), and every losing trial's `training_state/`.
 The best trial's checkpoint is kept.
 
-#### Input noise (2026-10-07)
+### Input noise (2026-10-07)
 
 ```bash
 uv run --extra gpu scripts/training/train.py -m model=unet \
@@ -803,7 +820,7 @@ uv run --extra gpu scripts/evaluation/check_rollout_stability.py \
 
 With the selection rule now ranking by stable steps first, the U-Net was
 retried with the cheapest standard fix for autoregressive drift: Gaussian
-noise on the training inputs (`model.input_noise_std`, see "U-Net"). The
+noise on the training inputs (`model.input_noise_std`, see [U-Net](#u-net)). The
 defaults otherwise (width 32, depth 4, window 4, one-step loss, lr 1e-3),
 seed 42, 30 epochs, patience 8; sweep `12-15-40`. Validation, at each run's
 selected epoch, plus a 3000-step rollout of its checkpoint
@@ -833,30 +850,33 @@ Too much noise (0.3) damps the flow; too little (0.03) leaves it only
 marginally stable.
 
 **Stability on one validation forecast can be luck.** Stable steps flip
-between consecutive epochs of the same run (noise 0.1: 0, 837, 0, 200,
-837, 100, 0, ...), and noise 0.03's selected epoch, stable over the
-validation forecast, diverges from step 300 in the block-wise rollout,
-whose only difference is float rounding where the blocks join, and in the
-training dataset's forecast. A marginally stable model passes or fails the
-check depending on which trajectory it happens to take. Two consequences:
-early stopping on a flipping score keeps an early lucky epoch and stops
-before the learning rate has decayed (noise 0.1 stopped at epoch 13 of
-30), and a candidate should also pass the long rollout before it replaces
-the incumbent.
+between consecutive epochs of the same run (noise 0.1: 0, 837, 0, 200, 837,
+100, 0, ...), and noise 0.03's selected epoch, stable over the validation
+forecast, diverges from step 300 in the block-wise rollout, whose only
+difference is float rounding where the blocks join, and in the training
+dataset's forecast. A marginally stable model passes or fails the check
+depending on which trajectory it happens to take. Two consequences: early
+stopping on a flipping score keeps an early lucky epoch and stops before the
+learning rate has decayed (noise 0.1 stopped at epoch 13 of 30), and a
+candidate should also pass the long rollout before it replaces the
+incumbent. (Both are part of the rule now: every validation rolls out 3000
+steps and is judged with its neighbours' rollouts, see [An epoch is judged
+with its neighbours](evaluation.md#an-epoch-is-judged-with-its-neighbours).)
 
 **The domain-mean `u_y` drifts.** The truth's domain-mean cross-stream
 velocity stays at 0 +- 0.006, oscillating with the EDA's ~25-step period.
 The forecasts of these four models drift away from it (time means of
 0.06-0.64 over the validation forecast; noise 0.1's is 0.10, a quarter of
-`u_y`'s per-pixel std of 0.42 and ~20x the amplitude of the truth's
-coherent oscillation). The temporal scores show it as `u_y_period_error`
-6.806, which every U-Net ever trained has: the slow drift puts the Welch
-peak in the lowest-frequency bin, which `interpolated_peak` returns
-unrefined (period 200, the segment length; 200 / 25.6 - 1 = 6.806). It is a
-spurious net cross-stream flow, not an oscillation, and neither the
-stability check nor the guardrails see it. (The fully trained models below
-drift far less; see there. Since then the period error is `nan` for a drift
-and `u_y_mean_offset` / `u_y_mean_std_ratio` measure it, see [Forecast scores](evaluation.md#forecast-scores).)
+`u_y`'s per-pixel std of 0.42 and ~20x the amplitude of the truth's coherent
+oscillation). The temporal scores show it as `u_y_period_error` 6.806, which
+every U-Net ever trained has: the slow drift puts the Welch peak in the
+lowest-frequency bin, which `interpolated_peak` returns unrefined (period
+200, the segment length; 200 / 25.6 - 1 = 6.806). It is a spurious net
+cross-stream flow, not an oscillation, and neither the stability check nor
+the guardrails see it. (The fully trained models below drift far less; see
+there. Since then the period error is `nan` for a drift and
+`u_y_mean_offset` / `u_y_mean_std_ratio` measure it, see [Forecast
+scores](evaluation.md#forecast-scores).)
 
 **Seeds and the full schedule** (sweep `13-40-27`). Two questions the
 first sweep left open: is noise 0.1's stability luck of one seed, and is it
@@ -895,16 +915,16 @@ and the lowest frequencies dominate its spectrum instead of the truth's
 25.6-step oscillation -- hence the same 6.806 period error.
 
 **Against Hankel DMD.** By the selection rule the top checkpoint is noise
-0.03, seed 0 (skill horizon 13), then noise 0.1, seed 0 (12, RMSE at lead
-10 0.416): both stable over the validation forecast, both through every
+0.03, seed 0 (skill horizon 13), then noise 0.1, seed 0 (12, RMSE at lead 10
+0.416): both stable over the validation forecast, both through every
 guardrail by a wide margin (energy and enstrophy error 0.23 / 0.36 and 0.16
-/ 0.31 against Hankel DMD's 0.26 / 0.73; spectrum distances 0.7-0.8
-against 2.1-2.6), both stable over 3000 steps. Every noise-0.1 checkpoint,
-and both noise-0.03 ones stable over the validation forecast (seed 42's
-included, though it diverges in the long rollout), would replace Hankel DMD
-under the rule as written. **The canonical model is unchanged** -- that switch is a separate
-decision, and three things argue for making it deliberately rather than by
-the letter of the rule:
+/ 0.31 against Hankel DMD's 0.26 / 0.73; spectrum distances 0.7-0.8 against
+2.1-2.6), both stable over 3000 steps. Every noise-0.1 checkpoint, and both
+noise-0.03 ones stable over the validation forecast (seed 42's included,
+though it diverges in the long rollout), would replace Hankel DMD under the
+rule as written. **The canonical model is unchanged** -- that switch is a
+separate decision, and three things argue for making it deliberately rather
+than by the letter of the rule:
 
 - Noise 0.03's checkpoint is the top one by luck of its seed (its recipe
   holds 1 time in 3); noise 0.1, seed 0 is the robust recipe's best.
@@ -930,7 +950,7 @@ rules); the kept ones were noise 0.1 at seeds 42, 0 and 1 and noise 0.03 at
 seed 0 (the stable candidates). Since the robustness sweep below, only noise
 0.1, seed 0 is kept.
 
-#### Robustness across seeds (2026-10-08)
+### Robustness across seeds (2026-10-08)
 
 "3 of 3" was a small sample, and the next draw broke it: a retrain of noise
 0.1, seed 0 with deterministic GPU kernels (the way the DVC stage would
@@ -981,30 +1001,35 @@ runs of the previous sweep included:
   steps, their averages don't. An average of weights that move in and out
   of stability passes the 837-step check and fails the long one.
 
-Neither fix makes the recipe more robust; both make it worse, and noise
-0.1 stays the default. And the domain-mean `u_y` drift, measured since
-#61, is far outside the truth's band for every U-Net (offset 0.3-85 truth
-stds, std ratio 2.2-8; a different realization scores <= 0.15 and
-0.98-1.02, Hankel DMD 0.07 and 0.41): a spurious net cross-stream flow,
-now a guardrail (see [The selection rule](evaluation.md#the-selection-rule)) that no U-Net passes.
+Neither fix makes the recipe more robust; both make it worse, and noise 0.1
+stays the default. And the domain-mean `u_y` drift, measured since #61, is
+far outside the truth's band for every U-Net (offset 0.3-85 truth stds, std
+ratio 2.2-8; a different realization scores <= 0.15 and 0.98-1.02, Hankel
+DMD 0.07 and 0.41): a spurious net cross-stream flow. It became a guardrail
+against the truth's band, which no U-Net passes, and is now judged against
+the training records' range (the climatological drift band, [Usable
+rollouts](evaluation.md#usable-rollouts-and-the-climatological-drift-band)).
 (The domain-mean `u_x`, measured later on the surviving baseline, drifts as
-far: its bulk flow ends up 17 truth stds low, so the guardrail covers both
-channels since.)
+far: its bulk flow ends up 17 truth stds low, so the band covers both
+channels.)
 
 **Decision: Hankel DMD stays canonical**, and the U-Net stays the neural
-baseline (noise 0.1, seed 0, run `2cbc89f9`; every other checkpoint of
-these sweeps was pruned). A recipe that passes on 3 of 5 draws isn't
-reproducible as a single training run; if a U-Net were to become
-canonical, robustness would have to come from the procedure -- train
-several seeds and select on validation, guardrails included (at 3 in 5 per
-draw, three seeds give at least one passing draw ~94% of the time) --
-which would make the DVC `train` stage a multi-seed one. With the drift
-failing for every U-Net, that's not worth building for this architecture;
-the next candidates are generative (flow matching), where seeds and
-ensembles are part of the model anyway. The DVC pipeline's `gate` stage
-(see [Training and evaluation stages](data.md#training-and-evaluation-stages)) is what this episode added to the
-pipeline: a retrain that comes out like the deterministic one now fails
-`dvc repro` instead of becoming the canonical model.
+baseline (noise 0.1, seed 0, run `2cbc89f9`; every other checkpoint of these
+sweeps was pruned). A recipe that passes on 3 of 5 draws isn't reproducible
+as a single training run; if a U-Net were to become canonical, robustness
+would have to come from the procedure -- train several seeds and select on
+validation, guardrails included (at 3 in 5 per draw, three seeds give at
+least one passing draw ~94% of the time) -- which would make the DVC `train`
+stage a multi-seed one. (The seed rule now judges every iterative recipe by
+its seeds: [Recipes, not
+checkpoints](evaluation.md#recipes-not-checkpoints).) With the drift failing
+for every U-Net, that's not worth building for this architecture; the next
+candidates are generative (flow matching), where seeds and ensembles are
+part of the model anyway. The DVC pipeline's `gate` stage (see [Training and
+evaluation stages](data.md#training-and-evaluation-stages)) is what this
+episode added to the pipeline: a retrain that comes out like the
+deterministic one now fails `dvc repro` instead of becoming the canonical
+model.
 
 ## Codecs (latent spaces)
 
@@ -1056,10 +1081,11 @@ that space and back is a **codec** (`src/mhd_surrogate/models/codec.py`): an
   are), and a codec checkpoint has `codec.json` instead of `model.json`, so it
   can't be loaded as a model by mistake.
 - **A finalist keeps its codec.** With no train + val refit (dropped
-  2026-12-04, [No refit on train + val](evaluation.md#no-refit-on-train--val)), a latent finalist is
-  scored on test with the codec it was trained and validated with, fit on
-  the training datasets only. Its five seeds share that codec, so their
-  spread is the latent model's, the codec held fixed.
+  2026-12-04, [No refit on train +
+  val](evaluation.md#no-refit-on-train--val)), a latent finalist is scored
+  on test with the codec it was trained and validated with, fit on the
+  training datasets only. Its seeds share that codec, so their spread is the
+  latent model's, the codec held fixed.
 
 **POD codec** (`models/pod_codec.py`, name `pod`): a frame's latent is its
 coefficients in the leading `rank` POD modes of the training frames -- of all
@@ -1074,7 +1100,7 @@ variance, the small scales, which no latent model on it can forecast. It is
 the first codec because it needs no GPU training and exercises the latent
 plumbing, and it makes a "POD + neural dynamics" baseline possible.
 
-#### POD rank sweep (2026-10-21)
+### POD rank sweep (2026-10-21)
 
 ```bash
 uv run --extra gpu scripts/training/train_codec.py -m codec.rank=100,250,750,1500
@@ -1092,13 +1118,13 @@ experiment, sweep `08-53-54`):
 | 1500 | 99.2% | 0.108 / 0.081 | 0.004 / 0.129 | 0.56 / 0.55 | 0.96 / 0.001 | 439M | 67 s |
 
 - **The codec isn't the bottleneck.** Even rank 100 loses less in its
-  reconstruction than the canonical Hankel DMD's forecast does: its
-  spectrum distance (1.73) and enstrophy error (0.34) are well under Hankel
-  DMD's validation scores (2.62, 0.73), and the coherent `u_y` oscillation survives every
-  rank (period error <= 0.003, 90-96% of its peak power). What a linear
-  forecast loses, it loses in the dynamics, not in the basis -- so a
-  nonlinear latent model on a few hundred POD modes has room to do better
-  than DMD before the codec limits it.
+  reconstruction than the canonical Hankel DMD's forecast does: its spectrum
+  distance (1.73) and enstrophy error (0.34) are well under Hankel DMD's
+  validation scores (2.62, 0.73), and the coherent `u_y` oscillation
+  survives every rank (period error <= 0.003, 90-96% of its peak power).
+  What a linear forecast loses, it loses in the dynamics, not in the basis
+  -- so a nonlinear latent model on a few hundred POD modes has room to do
+  better than DMD before the codec limits it.
 - **Small scales are what the trailing modes hold.** Enstrophy (a
   gradient quantity) is lost much faster than energy (0.34 vs 0.03 at rank
   100), and the reconstruction's divergence is lower than the truth's at
@@ -1114,7 +1140,7 @@ experiment, sweep `08-53-54`):
   codecs stay logged for that comparison; at ~1.2 MB per mode each run
   stores 0.1-1.8 GB twice (logged model and Hydra output), ~6 GB in all.
 
-### Latent models
+## Latent models
 
 ```bash
 uv run --extra gpu scripts/training/train.py model=latent_linear model.codec=models:/<codec model id>
@@ -1126,7 +1152,7 @@ encodes its context with a codec, forecasts the next latents and decodes
 them: raw frames in and out, so it is trained by `train.py`, scored, gated,
 streamed and served like any model, and a new one supplies only its latent
 dynamics (`fit_latents`, `forecast_latents`; a generative one
-`sample_latents`, see "Latent flow matching").
+`sample_latents`, see [Latent flow matching](#latent-flow-matching)).
 
 - **The codec by reference.** The config names the codec,
   `codec: models:/<model id>` of a `train_codec.py` run (or a codec
@@ -1157,10 +1183,10 @@ path end to end, not as a contender; on the real data (a smoke run on the
 POD codec at rank 750) it trains in ~30 s, and its checkpoint, codec
 included, streams a stable 3000-step rollout. Judged from many starts it
 turned out a contender after all: with a 4-frame window it outranks
-Hankel DMD (multi-start skill horizon 11 against 9, all 31 pooled
-rollouts usable) and passes the gate.
+Hankel DMD (all 31 pooled rollouts usable, mean CRPS 0.450 against 0.467,
+skill horizon 11 against 9) and passes the gate.
 
-#### Latent flow matching
+### Latent flow matching
 
 ```bash
 uv run --extra gpu scripts/training/train.py model=latent_flow model.codec=models:/<codec model id>
@@ -1169,8 +1195,8 @@ uv run --extra gpu scripts/training/train.py model=latent_flow model.codec=model
 
 **`latent_flow`** (`models/latent_flow.py`) is the first generative model,
 and deliberately a cheap one: the project's probabilistic baseline, there to
-put the ensemble machinery (the CRPS skill horizon, member medians, the
-gate's seeded rollouts, seeded serving) to work on a real sampler before
+put the ensemble machinery (the CRPS, member medians, the gate's seeded
+rollouts, seeded serving) to work on a real sampler before
 anything expensive is built on it. It samples the next step of a codec's
 latents by flow matching (`models/flow.py`; Lipman et al. 2023, "Flow
 Matching for Generative Modeling"; Liu et al. 2023, "Flow Straight and
@@ -1258,16 +1284,16 @@ seed is one forecast, an ensemble the seeds 0, 1, ...
   all 7 at rank 750; early stopping on the validation selection score of
   `evaluation.monitor_members` members; resumable.
 - **Input noise** (`input_noise_std`, off by default): the U-Net's recipe
-  (see "Input noise") in latent units, since flow matching trains on true
-  contexts only, while a forecast conditions on its own samples. Gaussian
-  noise perturbs the context latents, and the target is the change from
-  the perturbed newest latent to the true next one. So the network learns
-  to undo a perturbation, as the U-Net's update does: it is added to the
-  perturbed newest frame and scored against the true next one. Scored
-  against the true change instead, the network would learn to ignore the
-  perturbation, and the forecast would carry it on all the same. The noise
-  is in each mode's step RMS, and the U-Net's 0.1 says little about its
-  value. Measured on the rank-750 codec's training latents:
+  (see [Input noise](#input-noise-2026-10-07)) in latent units, since flow
+  matching trains on true contexts only, while a forecast conditions on its
+  own samples. Gaussian noise perturbs the context latents, and the target
+  is the change from the perturbed newest latent to the true next one. So
+  the network learns to undo a perturbation, as the U-Net's update does: it
+  is added to the perturbed newest frame and scored against the true next
+  one. Scored against the true change instead, the network would learn to
+  ignore the perturbation, and the forecast would carry it on all the same.
+  The noise is in each mode's step RMS, and the U-Net's 0.1 says little
+  about its value. Measured on the rank-750 codec's training latents:
   - Per normalized pixel, all but 0.25% of the U-Net's noise lands in the
     small scales the codec drops. In the codec's modes it is 0.5-3% of a
     typical step (0.1% of a leading mode's std).
