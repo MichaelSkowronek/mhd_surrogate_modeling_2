@@ -17,7 +17,7 @@
 #   docker compose run --rm test                   # pytest in the container
 #   docker compose --profile serve up -d           # the forecast service on :8000
 #   docker compose run --rm app-gpu                # same, on the NVIDIA GPU (needs the
-#                                                  # NVIDIA Container Toolkit, see README)
+#                                                  # NVIDIA Container Toolkit, see docs/infrastructure.md)
 #
 # Credentials below are local-development defaults, overridable via .env
 # (see .env.example).

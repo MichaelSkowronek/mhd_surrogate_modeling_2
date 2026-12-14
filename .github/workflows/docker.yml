@@ -61,7 +61,7 @@ jobs:
 
       - run: docker compose config -q
 
-      # The serving image (README, "Image publishing"): tagged with the hash
+      # The serving image (docs/serving.md, "Image publishing"): tagged with the hash
       # of its inputs (scripts/serving/image_tag.py) and pushed here, on the
       # pull request, so the image a merge deploys exists before the merge
       # and is the one built from exactly that code. A tag is never
@@ -132,7 +132,7 @@ jobs:
       - if: always()
         run: docker compose down
 
-  # The serving image deployed the way the cluster runs it (README,
+  # The serving image deployed the way the cluster runs it (docs/serving.md,
   # "Kubernetes"): deploy/k8s/overlays/ci (the kind overlay with a smoke
   # model) on a throwaway kind cluster, with the image build-and-test pushed
   # -- the pinned one, which the tests check is this commit's -- and a

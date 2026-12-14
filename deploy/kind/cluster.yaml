@@ -1,6 +1,6 @@
 # The local Kubernetes cluster: kind, one node. Create it with
 # deploy/kind/create-cluster.sh, which first makes the Docker network it runs
-# on (README, "Kubernetes").
+# on (docs/serving.md, "Kubernetes").
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: mhd
