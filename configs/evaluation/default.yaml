@@ -72,8 +72,9 @@
 #   median std over time). `block_steps` and `slow_from` set the
 #   slow-variability ratio, which is only logged. A rollout's energy and
 #   enstrophy against the climatology's level are reported, with no limit
-#   ("Usable rollouts and the climatological drift band", "Energy and
-#   enstrophy against the real flow").
+#   on a rollout; a challenger's median over its later windows is limited
+#   by `challenger` ("Usable rollouts and the climatological drift band",
+#   "Energy and enstrophy against the real flow").
 #
 # usable_threshold: the rule's first key (metrics.py's selection_score). A
 #   validation whose window's pooled rollouts are usable at least this often
@@ -145,6 +146,18 @@
 #   limit while the canonical model is closed-form. An iterative one's is
 #   its recipe's median multi-start mean CRPS over its finalist seeds plus
 #   twice their standard deviation.
+#
+# challenger: the challenger condition (evaluation/sensitivity.py), which a
+#   finalist's checkpoint other than the incumbent's must meet besides the
+#   gate, in the decision between finalists: every `max_scores` median over
+#   its pooled rollouts at or below its limit. They are the energy and the
+#   enstrophy error in a rollout's later windows against the real flow's
+#   level (usable.py's `<quantity>_later_clim_error`), frozen 2026-12-16,
+#   before the search, from flow matching noise 0.03's seeds that pass the
+#   gate (seeds 0-3): the median of their pooled medians (0.0879, 0.2038)
+#   plus 0.03. The incumbent is exempt (Hankel DMD: 0.298, 0.776), so they
+#   aren't the gate's limits. Not a `sensitivity` knob ("The challenger
+#   condition"). Not read by training or the scoring.
 #
 # reference: the probabilistic climatology, the reference of the CRPS skill
 #   scores (`multistart_crpss_*`, reported; evaluation/reference.py). Its
@@ -226,6 +239,10 @@ gate:
     rollout_spectrum_y_lsd: 2.197
   min_scores:
     usable_rollout_fraction: 0.8
+challenger:
+  max_scores:
+    rollout_energy_later_clim_error: 0.118
+    rollout_enstrophy_later_clim_error: 0.234
 sensitivity:
   usable_threshold: [0.7, 0.9]
   max_ratio: [1.5, 3.0]

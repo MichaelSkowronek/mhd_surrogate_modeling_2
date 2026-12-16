@@ -784,3 +784,108 @@ def test_passing_seeds_tied_in_every_respect_serve_the_one_listed_first():
     decision = decide([recipe], BASE, SEEDS, CHECK, MAX_SCORES)
 
     assert decision.served == "flow/1"
+
+
+# The challenger condition: limits on the pooled rollouts' later-window
+# energy and enstrophy errors against the real flow's level.
+CHALLENGER = {"rollout_energy_later_clim_error": 0.12, "rollout_enstrophy_later_clim_error": 0.23}
+
+
+def later(energy=0.09, enstrophy=0.2, **kwargs):
+    """A pooled rollout (`rollout(**kwargs)`) with its later windows'
+    energy and enstrophy errors against the real flow's level."""
+    return {
+        **rollout(**kwargs),
+        "energy_later_clim_error": energy,
+        "enstrophy_later_clim_error": enstrophy,
+    }
+
+
+def test_a_challenger_must_keep_the_real_level_in_its_later_windows_the_incumbent_neednt():
+    """The challenger is more skilful and passes the gate, but its rollouts
+    run 20% hot in their later windows: all five seeds fail the condition,
+    under every variant. The incumbent, decaying to 0.3 and 0.78 of the
+    level off, is exempt; the same model as a challenger would fail too."""
+    hot = seeds("flow", *five(0.100, (later(energy=0.2),) * 4))
+    decaying = [later(energy=0.3, enstrophy=0.78)] * 4
+    incumbent = Finalist("dmd", closed("dmd", decaying, rising(0.355)).checkpoints, True)
+
+    report = sensitivity([hot, incumbent], BASE, NEIGHBOURS, SEEDS, CHECK, MAX_SCORES, CHALLENGER)
+    without = decide([hot, incumbent], BASE, SEEDS, CHECK, MAX_SCORES)
+    as_challenger = decide(
+        [replace(incumbent, incumbent=False)], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER
+    )
+
+    assert all(d.winner == "dmd" for _, d in report.decisions)
+    flow = report.base.judgements["flow"]
+    assert flow.passing == 0 and flow.verdict == NOT_PROMOTABLE
+    assert flow.checkpoints["flow/0"].failures == [
+        "challenger condition: rollout_energy_later_clim_error 0.2 over its limit 0.12"
+    ]
+    assert judged(report.base, "dmd").passes
+    assert without.winner == "flow"
+    assert judged(as_challenger, "dmd").failures == [
+        "challenger condition: rollout_energy_later_clim_error 0.3 over its limit 0.12",
+        "challenger condition: rollout_enstrophy_later_clim_error 0.78 over its limit 0.23",
+    ]
+
+
+def test_the_challenger_condition_reads_the_median_rollout_not_the_worst():
+    """One rollout in five far off the level in a later window (a NaN
+    counting as the worst): the median is still within the limits; three
+    in five aren't."""
+    tail = [later(energy=0.69), later(energy=math.nan)] + [later()] * 3
+    hot = [later(energy=0.69)] * 3 + [later()] * 2
+
+    one = judge(checkpoint("tail", tail), BASE, CHECK, MAX_SCORES, 5, CHALLENGER)
+    other = judge(checkpoint("hot", hot), BASE, CHECK, MAX_SCORES, 5, CHALLENGER)
+
+    assert one.passes
+    assert other.failures == [
+        "challenger condition: rollout_energy_later_clim_error 0.69 over its limit 0.12"
+    ]
+
+
+def test_a_seed_failing_the_challenger_condition_counts_against_its_recipe_and_isnt_served():
+    """Seed 0 is the most skilful and runs hot later: 4 of 5 pass, so the
+    recipe waits for seeds 5-9; with them it wins, served by another seed."""
+    incumbent = Finalist("dmd", closed("dmd", [later()] * 4, rising(0.355)).checkpoints, True)
+    first = [([later(energy=0.2)] * 4, rising(0.090))] + five(0.105, (later(),) * 4)[:4]
+
+    pending = decide([incumbent, seeds("flow", *first)], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER)
+    decided = decide(
+        [incumbent, seeds("flow", *first, *five(0.105, (later(),) * 4))],
+        BASE,
+        SEEDS,
+        CHECK,
+        MAX_SCORES,
+        CHALLENGER,
+    )
+
+    assert pending.judgements["flow"].verdict == PENDING and pending.winner is None
+    assert decided.winner == "flow" and decided.served == "flow/1"
+    assert decided.judgements["flow"].crps == pytest.approx(0.305)
+
+
+def test_a_challenger_scored_before_its_later_windows_were_logged_is_refused():
+    """A run scored before 2026-12-09 logs no later-window errors: as a
+    challenger it needs re-scoring; as the incumbent it is judged as
+    before."""
+    old = closed("old", [rollout()] * 4)
+
+    with pytest.raises(ValueError, match="old: 4 of its 4 pooled rollouts don't log "):
+        decide([old], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER)
+    decision = decide([replace(old, incumbent=True)], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER)
+    assert decision.winner == "old"
+
+
+def test_a_score_is_limited_by_the_gate_or_the_challenger_condition_not_both():
+    with pytest.raises(ValueError, match="one score, one limit"):
+        decide(
+            [closed("a", [later()] * 4)],
+            BASE,
+            SEEDS,
+            CHECK,
+            MAX_SCORES,
+            {**CHALLENGER, "rollout_energy_rel_error": 0.2},
+        )
