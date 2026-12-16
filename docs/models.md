@@ -12,7 +12,7 @@ with their sweeps and searches.
 | Hankel DMD, 4 delays, rank 1000 | **canonical**: the DVC pipeline's model, the one served | [Hankel DMD](#hankel-dmd) |
 | U-Net, input noise 0.1 | the neural baseline; fails the gate, its bulk flow leaving the drift band in all 31 pooled rollouts | [U-Net](#u-net) |
 | POD codec | the latent space of the latent models; its rank is chosen by the models trained on it | [Codecs](#codecs-latent-spaces) |
-| latent_linear, window 4 | passes the gate and outranks Hankel DMD (mean CRPS 0.450 against 0.467) | [Latent models](#latent-models) |
+| latent_linear, window 4 | passes the gate and outranks Hankel DMD (mean CRPS 0.450 against 0.467), but can't replace it: it fails the [challenger condition](evaluation.md#the-challenger-condition), decaying like Hankel DMD and worse than the context climatology (-0.065) | [Latent models](#latent-models) |
 | latent flow matching | the first generative model, far ahead on skill (mean CRPS 0.33-0.35); 4 of the noise-0.03 recipe's 5 seeds pass the gate, so it needs seeds 5-9 before it could replace Hankel DMD; its hyperparameter search is next | [Latent flow matching](#latent-flow-matching) |
 
 Hankel DMD stays canonical until the switch is decided after the
@@ -102,8 +102,9 @@ score, not a model (see [Against a probabilistic climatology](evaluation.md#agai
 persistence scores a skill score of ~0.37 at lead 1 and the mean field
 ~-0.43 at every lead: a point forecast pays for having no spread.
 ‡ the context's 80 frames as an ensemble, its fair CRPS at the same
-frames: the reference of the context skill score, not a model (see
-[Against the context](evaluation.md#against-the-context)). From this start it is no better than the
+frames: the reference of the context skill score, which a challenger has
+to beat ([The challenger condition](evaluation.md#the-challenger-condition)),
+not a model (see [Against the context](evaluation.md#against-the-context)). From this start it is no better than the
 climatology over the first 10 leads, and a skill score of ~0.09 better
 past lead 40.
 

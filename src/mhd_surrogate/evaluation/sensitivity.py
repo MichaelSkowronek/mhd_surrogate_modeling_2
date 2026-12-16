@@ -63,18 +63,26 @@ network's own, from every start, so neither its training window nor
 early stopping's guard on an epoch's own rollouts enters.
 
 A challenger's checkpoint, any finalist's but the incumbent's, also
-meets the challenger condition or fails (`challenger_max_scores`,
-`evaluation.challenger`; since 2026-12-16): the median over its pooled
-rollouts of the energy and the enstrophy error in their later windows
-against the real flow's level (`usable.rollout_scores`'
-`<quantity>_later_clim_error`) within limits frozen before the search
-from a reference recipe's seeds, so that the search's winner doesn't set
-its own bar. The incumbent is exempt: Hankel DMD's rollouts decay to a
-fraction of the real level, as every closed-form model's do, which is
-also why the condition isn't one of the gate's limits while it is
-canonical. A checkpoint that fails the condition fails as one that fails
-the gate does: it counts against its recipe under the seed rule and is
-never served.
+meets the challenger condition or fails (`evaluation.challenger`; since
+2026-12-16):
+
+- the median over its pooled rollouts of the energy and the enstrophy
+  error in their later windows against the real flow's level
+  (`usable.rollout_scores`' `<quantity>_later_clim_error`) within limits
+  frozen before the search from a reference recipe's seeds, so that the
+  search's winner doesn't set its own bar (`challenger_max_scores`);
+- its multi-start skill score against the context climatology
+  (`multistart_context_crpss_mean`, as its final scoring logged it,
+  `Checkpoint.scores`) at least a limit above the score's noise for a
+  forecast that only replays its context, whose expectation is 0
+  (`challenger_min_scores`): its dynamics add something to the context.
+
+The incumbent is exempt: Hankel DMD's rollouts decay to a fraction of the
+real level, as every closed-form model's do, and its damped forecast
+scores below the context climatology's, which is also why the condition
+isn't one of the gate's limits while it is canonical. A checkpoint that
+fails the condition fails as one that fails the gate does: it counts
+against its recipe under the seed rule and is never served.
 
 The decision (`decide`) is between the recipes. Whether a recipe is
 promotable follows the seed rule (`SeedRule`, fixed before any search
@@ -113,8 +121,10 @@ margin of the best of them, the ones whose strict fraction lies less than
 the gap below the highest of theirs, and of those the most skilful
 (`RecipeJudgement.served`): choosing between a recipe's seeds on
 validation is validation's to do, and the test evaluation lists every
-seed. The incumbent is a finalist like the others and passes its own
-limits by construction.
+seed. The incumbent is a finalist like the others, in every decision (it
+is the skill a challenger has to beat while the gate has no skill limit,
+so `check_sensitivity.py` requires it), and passes its own limits by
+construction.
 
 The base rule decides. A different winning recipe under a neighbouring
 setting (or none, a recipe pending there) says the finalists are
@@ -255,15 +265,18 @@ class Checkpoint:
     """What the decision reads of one trained network (or closed-form fit),
     all of it logged: `curves`, the final scoring's multi-start CRPS per
     start (row) and lead; `pooled`, its pooled rollouts' scores
-    (`pooled.PooledRollouts.rollouts`); `steps`, the rollouts' length; and
+    (`pooled.PooledRollouts.rollouts`); `steps`, the rollouts' length;
     `reference`, the stability reference their peak ratios are over
-    (`PooledRollouts.stability_reference`)."""
+    (`PooledRollouts.stability_reference`); and `scores`, the final
+    scoring's validation scores by name (without `val.`), of which the
+    challenger condition reads the ones that aren't pooled medians."""
 
     name: str
     curves: np.ndarray
     pooled: list[dict[str, float]]
     steps: int
     reference: Mapping[str, float]
+    scores: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -491,6 +504,7 @@ def judge(
     max_scores: Mapping[str, float],
     n_forecasts: int,
     challenger_max_scores: Mapping[str, float] | None = None,
+    challenger_min_scores: Mapping[str, float] | None = None,
 ) -> Judgement:
     """`checkpoint` under `settings` (see the module docstring): `check`,
     the one its rollouts were scored under, with the setting's stability
@@ -500,7 +514,8 @@ def judge(
     every one is weighted alike). Its strict fraction is the share of its
     rollouts in the setting's band whose peak ratio is within
     `settings.strict_max_ratio`. A challenger's checkpoint also fails if a
-    pooled median exceeds its `challenger_max_scores` limit (the challenger
+    score (`condition_score`) exceeds its `challenger_max_scores` limit or
+    falls short of its `challenger_min_scores` one (the challenger
     condition; none for the incumbent's), each such failure marked as the
     condition's."""
     scored_ratio = check.max_ratio
@@ -526,10 +541,28 @@ def judge(
     for key in max_scores:
         gated[key] = pooled_median(checkpoint.name, pooled, key)
     failures = gate_failures(gated, max_scores, {FRACTION: settings.usable_threshold})
-    challenger = dict(challenger_max_scores or {})
-    medians = {key: pooled_median(checkpoint.name, pooled, key) for key in challenger}
-    failures += [f"challenger condition: {f}" for f in gate_failures(medians, challenger)]
+    upper, lower = dict(challenger_max_scores or {}), dict(challenger_min_scores or {})
+    conditioned = {key: condition_score(checkpoint, pooled, key) for key in {**lower, **upper}}
+    failures += [f"challenger condition: {f}" for f in gate_failures(conditioned, upper, lower)]
     return Judgement(fraction, stable_steps, known, strict, crps, score, failures)
+
+
+def condition_score(
+    checkpoint: Checkpoint, pooled: Sequence[Mapping[str, float]], key: str
+) -> float:
+    """The score `key` of `checkpoint` that the challenger condition
+    limits: a pooled one (`rollout_<score>`) the median over its `pooled`
+    rollouts (`pooled_median`), any other the one its final scoring logged
+    (`Checkpoint.scores`), refused if it logged none: scored before the
+    score existed, the checkpoint needs re-scoring."""
+    if key.startswith("rollout_"):
+        return pooled_median(checkpoint.name, pooled, key)
+    if key not in checkpoint.scores:
+        raise ValueError(
+            f"{checkpoint.name}: its scoring logged no {key} (scored before it was): re-score "
+            "the checkpoint"
+        )
+    return float(checkpoint.scores[key])
 
 
 def pooled_median(name: str, rollouts: Sequence[Mapping[str, float]], key: str) -> float:
@@ -555,11 +588,13 @@ def decide(
     check: UsableCheck,
     max_scores: Mapping[str, float],
     challenger_max_scores: Mapping[str, float] | None = None,
+    challenger_min_scores: Mapping[str, float] | None = None,
 ) -> Decision:
     """The decision between `finalists` under `settings` and the seed rule
     `seeds` (see the module docstring): every checkpoint `judge`d, a
     challenger's (every finalist's but the incumbent's) under the
-    challenger condition `challenger_max_scores` too, each recipe
+    challenger condition `challenger_max_scores` and
+    `challenger_min_scores` too, each recipe
     `recipe_judgement`, the promotable recipes within the CRPS margin of
     the best first (`tied_recipes`), the rest after them (`recipe_rank`; on
     a tie, the one listed first), and the first promotable one the winner,
@@ -571,8 +606,8 @@ def decide(
         raise ValueError(f"the finalists need distinct names, got {names}")
     if sum(f.incumbent for f in finalists) > 1:
         raise ValueError("at most one finalist is the incumbent")
-    challenger = dict(challenger_max_scores or {})
-    shared = sorted(set(challenger) & set(max_scores))
+    upper, lower = dict(challenger_max_scores or {}), dict(challenger_min_scores or {})
+    shared = sorted((set(upper) | set(lower)) & (set(max_scores) | {FRACTION}))
     if shared:
         raise ValueError(
             f"{shared} are limits of both the gate and the challenger condition: one score, "
@@ -600,7 +635,8 @@ def decide(
                     check,
                     max_scores,
                     n_forecasts,
-                    None if f.incumbent else challenger,
+                    None if f.incumbent else upper,
+                    None if f.incumbent else lower,
                 )
                 for c in f.checkpoints
             },
@@ -739,16 +775,26 @@ def sensitivity(
     check: UsableCheck,
     max_scores: Mapping[str, float],
     challenger_max_scores: Mapping[str, float] | None = None,
+    challenger_min_scores: Mapping[str, float] | None = None,
 ) -> SensitivityReport:
     """The decision between `finalists` under the base rule and each of its
     one-knob `variants`, the seed rule `seeds`, the gate's `max_scores` and
-    the challenger condition `challenger_max_scores` the same in all (no
-    variant moves a pooled median or its limit)."""
+    the challenger condition `challenger_max_scores` and
+    `challenger_min_scores` the same in all (no variant moves a score the
+    gate's relative limits or the condition read, nor their limits)."""
     return SensitivityReport(
         [
             (
                 label,
-                decide(finalists, settings, seeds, check, max_scores, challenger_max_scores),
+                decide(
+                    finalists,
+                    settings,
+                    seeds,
+                    check,
+                    max_scores,
+                    challenger_max_scores,
+                    challenger_min_scores,
+                ),
             )
             for label, settings in variants(base, neighbours)
         ]

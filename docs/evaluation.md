@@ -443,7 +443,9 @@ frames gives every start's ensemble at every frame: the
 `context_reference_crps` DVC stage, from the validation dataset alone, its
 starts the multi-start rule's. The scores against it are
 `multistart_context_crpss_*` and, per lead, `val.multistart_context_crpss`
-and `val.rollout_context_crpss`, reported like the climatology's.
+and `val.rollout_context_crpss`, reported like the climatology's; the
+mean is also one of the challenger condition's scores ([The challenger
+condition](#the-challenger-condition)).
 
 Over the multi-start frames it averages 0.422 against the climatology's
 0.479, a skill score of +0.12 (+0.08 to +0.14 per start), about the same at
@@ -475,6 +477,16 @@ row is the DVC `evaluate` stage's (`metrics.json`); the others are
 computed as the scoring computes them from the per-start curves their
 evaluate runs of 2026-12-01 logged (Hankel DMD's run gives its stage's
 numbers to every digit).
+
+Hankel DMD, the canonical model, is worse than the context climatology
+over the 237 leads, at every one of the 31 starts (-0.135 to -0.074 over
+them, 5-95%): its skill over the context ends at lead 44, and its damped
+point forecast pays for that after. It is served as the baseline a
+learned model has to replace, not as a forecast that clears the bar a
+challenger has to: a challenger's seeds must score at least 0.02 against
+the context climatology, which a forecast replaying its context reaches
+only by chance ([The challenger
+condition](#the-challenger-condition)).
 
 ## The selection rule
 
@@ -568,18 +580,27 @@ or when what a score measures changes (then re-frozen from the same
 model's scores), never to match a retrain.
 
 **The challenger condition** (`evaluation.challenger`). A challenger, any
-finalist but the incumbent, passes only if, besides the gate, the median
-over its pooled rollouts of the energy and of the enstrophy error in their
-later windows against the real flow's level is at most 0.118 and 0.234
-(`rollout_energy_later_clim_error`, `rollout_enstrophy_later_clim_error`:
-each rollout's largest |mean / level - 1| over the 837-step windows after
-its first). The limits were frozen before the search, from flow matching
-noise 0.03's seeds that pass the gate: the median of their medians plus
-0.03. They change only when what a score measures changes, never to pass
-a challenger. The incumbent is exempt, and they aren't the gate's limits:
-Hankel DMD's rollouts decay to 0.70 of the energy level and 0.22 of the
-enstrophy's (0.298 and 0.776), as every closed-form model's do, so it
-would fail them, and no closed-form challenger can replace it.
+finalist but the incumbent, passes only if, besides the gate:
+
+- the median over its pooled rollouts of the energy and of the enstrophy
+  error in their later windows against the real flow's level is at most
+  0.118 and 0.234 (`rollout_energy_later_clim_error`,
+  `rollout_enstrophy_later_clim_error`: each rollout's largest |mean /
+  level - 1| over the 837-step windows after its first), from flow
+  matching noise 0.03's seeds that pass the gate: the median of their
+  medians plus 0.03;
+- its multi-start skill score against the context climatology
+  (`multistart_context_crpss_mean`) is at least 0.02, three standard
+  deviations of the score of a forecast that only replays its context
+  frames, 0 in expectation: its dynamics add something to the context.
+
+The limits were frozen before the search and change only when what a
+score measures changes, never to pass a challenger. The incumbent is
+exempt, and they aren't the gate's limits: Hankel DMD's rollouts decay to
+0.70 of the energy level and 0.22 of the enstrophy's (0.298 and 0.776),
+and its damped forecast is worse than the context climatology's (-0.104),
+as every closed-form model's are (latent_linear: 0.30, 0.78 and -0.065),
+so it would fail them, and no closed-form challenger can replace it.
 
 **Finalists are recipes** (`evaluation/sensitivity.py`). An iterative
 model's finalist is its recipe trained with seeds 0-4; a closed-form
@@ -590,12 +611,13 @@ seed rule (`evaluation.finalist_seeds`): a recipe is promotable if all of
 seeds 0-4 pass; at 4 of 5, seeds 5-9 are trained and it needs 8 of the 10;
 at 3 of 5 or fewer it isn't promotable. A closed-form model's one fit
 passes or doesn't. While a recipe at 4 of 5 lacks its extra seeds there is
-no decision. A recipe's skill is the median mean CRPS of its seeds that
-pass, and a seed's *strict fraction* the share of its pooled
-rollouts usable under a stability limit of 1.5 instead of 2. The
-promotable recipes rank by their skill, lower first, except that those
-within 0.005 of the best one's are tied (`evaluation.finalist_ties`) and
-rank by:
+no decision. The incumbent is a finalist in every decision: while the gate
+has no skill limit, its CRPS is the skill a challenger has to beat. A
+recipe's skill is the median mean CRPS of its seeds that pass, and a
+seed's *strict fraction* the share of its pooled rollouts usable under a
+stability limit of 1.5 instead of 2. The promotable recipes rank by their
+skill, lower first, except that those within 0.005 of the best one's are
+tied (`evaluation.finalist_ties`) and rank by:
 
 1. their median strict fraction over their seeds that pass, but only by a
    lead of at least 0.08 (5 of 62 rollouts): a tied recipe that far below
@@ -630,7 +652,8 @@ a flip that remains is recorded in the promotion's pull request.
   averaged per lead over the starts stays at or below 0.32, capped at 237
   (`multistart_crps_skill_horizon`), with a 5-95% interval over the starts
   (`_p05`/`_p95`, as for the mean CRPS);
-- the CRPS skill scores against the probabilistic and the context
+- the CRPS skill scores against the probabilistic climatology and,
+  beyond the challenger condition's mean, against the context
   climatology, and the spread-skill ratio ([Forecast
   scores](#forecast-scores));
 - each rollout's energy and enstrophy against the real flow's level,
@@ -1209,6 +1232,10 @@ before one is canonical.
 
 ### The challenger condition
 
+The condition has two parts, both frozen before the search: the energy
+and enstrophy of a challenger's rollouts in their later windows, and its
+skill over the context.
+
 The gate's relative limits are the incumbent's scores plus margins, and
 Hankel DMD's are no bar for flow matching: noise 0.03's passing seeds'
 medians are 0.039-0.049 against an energy limit of 0.258, 0.109-0.147
@@ -1287,6 +1314,71 @@ reference runs only seed 4 and run 1 fail it, and both fail the usable
 threshold. It guards the search. What becomes of it once an iterative
 model is canonical is settled with the gate's other limits for it, before
 one is.
+
+**Skill over the context** (2026-12-16). While the canonical model is
+closed-form the gate has no skill limit, and the only skill a challenger
+has to beat is the incumbent's, in the ranking: a mean CRPS more than the
+margin below Hankel DMD's 0.4665. That bar is low. Hankel DMD's damped
+point forecast is worse than the context climatology over the 237 leads
+(-0.104; [Against the context](#against-the-context)), so a forecaster
+with no dynamics at all would clear it: one that replays its own 80
+context frames as its members scores the context climatology's CRPS,
+0.422, in expectation, and its rollouts, real frames of the realization,
+are stable, in the band, at the real level and within every physics
+limit. Without this part it would replace Hankel DMD. So a challenger's
+seed also needs a multi-start skill score against the context
+climatology (`multistart_context_crpss_mean`: 1 minus its mean CRPS over
+the context climatology's at the same starts and leads) of at least 0.02
+(`challenger.min_scores`). Measured from the validation dataset's
+distances between frames, each replay drawing 8 of a start's 80 context
+frames per lead:
+
+| | skill score against the context climatology |
+|---|---|
+| replaying the context, members drawing their frames anew at every lead (400 replays) | 0 (sd 0.0012, 99th percentile 0.003) |
+| replaying the context, members keeping their frames over all leads (400 replays) | 0 (sd 0.0068, 99th percentile 0.014) |
+| the last 1, 8 and 32 context frames as the ensemble | -0.97, -0.36, -0.025 |
+| **the limit**, three sd of the noisier replay | **0.02** |
+| noise 0.03 seeds 0-4 | 0.188, 0.203, 0.198, 0.203, 0.221 |
+| latent_linear | -0.065 |
+| Hankel DMD, the incumbent (exempt) | -0.104 |
+
+- **The reference.** The context climatology is the strongest forecast
+  without dynamics measured here: ensembles of the latest context frames,
+  persistence, are all worse over the 237 leads, the latest frames helping
+  at the first few leads only. On validation it beats the probabilistic
+  climatology at every start and every lead, so a challenger that passes
+  beats that too.
+- **The limit.** A forecast that adds nothing to its context scores 0
+  only in expectation: at a limit of 0 a replay would pass half the time.
+  Three standard deviations of the noisier replay, whose members keep
+  their frames over all the leads, leave it about one chance in 700.
+  Flow matching lies ~0.17 above the limit, 25 times the sd of noise
+  0.03's passing seeds' scores, so no seed of that quality fails it by
+  chance. Like the later-window limits it isn't a sensitivity knob: no
+  candidate measured lies near it.
+- **The statistic.** The score the final scoring logs
+  (`val.multistart_context_crpss_mean`, since 2026-12-03; a run scored
+  before is refused as a challenger until re-scored, as it is for the
+  later windows). It is the ranked skill against a fixed reference, so on
+  validation the limit is a mean CRPS of 0.414; as a skill score it reads
+  the same on any dataset.
+- **Deterministic challengers.** Once a point forecast has lost the
+  phase, its CRPS is its absolute error, about 1.4 times the ensemble's
+  for a forecast damped to the mean and twice for a realistic field out of
+  phase (persistence: -0.97), so a deterministic challenger needs much
+  skill early to average above the limit; latent_linear, 0.017 ahead of
+  Hankel DMD on the CRPS, scores -0.065. That is the ranking's own
+  judgement made absolute: the rule ranks a probabilistic score.
+- **The incumbent.** Hankel DMD is exempt and stays canonical, the
+  baseline a learned model has to replace. It is in every decision
+  (`check_sensitivity.py` requires `--incumbent`), since its CRPS is the
+  skill a challenger has to beat while the gate has none.
+
+This part binds only while the canonical model is closed-form: an
+iterative incumbent's skill limit (0.347 for noise 0.03, a skill score of
+0.18 against the context climatology) and its CRPS in the ranking lie far
+beyond it.
 
 ### Does the decision survive its numbers?
 
@@ -1441,6 +1533,7 @@ grew them with:
 | mean CRPS over the 237 leads, ranked | an average over lead times, as The Well averages its VRMSE over steps 6-30, but of a proper score |
 | skill horizon: the leads the CRPS stays at or below 0.32, reported | ECMWF's headline score, the lead time at which the CRPSS of 850 hPa temperature falls to 25%; valid prediction time (Vlachas et al. 2020: an error threshold of 0.5, over 100 initial conditions) |
 | CRPS skill score against every 10th training frame | CRPSS against a probabilistic climatology (WeatherBench 2: the same date of 30 past years) |
+| a challenger's CRPS skill score against its own context frames at least 0.02 | a skill score against a reference forecast without dynamics, climatology or persistence, positive only for a forecast better than it; here the stronger of the two measured, with a margin over what the reference reaches by chance |
 | energy, enstrophy and spectrum distances | physical-consistency checks; WeatherBench 2 uses spectra to expose blurring |
 | usable 3000-step rollouts, climatological drift band; a challenger's energy and enstrophy in the later windows | long-run stability, as climate emulators are judged (ACE, Watt-Meyer et al. 2023); ACE also scores the bias of the whole run's time-mean fields, which here only the bulk flow's band (the first 837 steps) and the challenger condition (the energy and enstrophy levels later) approach |
 | bootstrap interval over the starts | circular block bootstrap (Künsch 1989; Politis & Romano 1992) |
@@ -1511,11 +1604,17 @@ unbiased by it, but it is the kind of researcher degree of freedom that
 McGreivy & Hakim (2024) name, with weak baselines, as behind overoptimistic
 results in machine learning for fluid PDEs: of the 76 papers they found
 claiming to beat a standard numerical method, 60 compared against a weak
-one. The baselines here are strong on purpose: a closed-form Hankel DMD
-stays canonical until a learned model passes its gate, the probabilistic
-climatology is what an ensemble has to beat, and the context climatology
-what its dynamics have to add to the context. The rule's numbers are the
-other half: the sensitivity check re-makes a search's decision with each of
+one. The baselines here are meant to be hard to beat. A challenger has to
+beat the canonical model's CRPS, a closed-form Hankel DMD's until a
+learned model passes its gate, and has to add something to its context:
+its skill score against the context climatology, the strongest forecast
+without dynamics measured here, has to clear what a forecast replaying
+its context reaches by chance, which beats the probabilistic climatology
+too ([The challenger condition](#the-challenger-condition)). Hankel DMD
+itself, a damped point forecast, beats the probabilistic climatology only
+narrowly (+0.027) and the context climatology not at all (-0.104): it is
+the baseline to replace, not the bar. The rule's numbers are the other
+half: the sensitivity check re-makes a search's decision with each of
 them moved a step, so a winner that owes its place to where a line was
 drawn shows up before it's promoted.
 
@@ -1575,6 +1674,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-15 | #132 | A recipe's skill is the median CRPS of its seeds that pass the gate, not of all of them; promotable recipes within 0.005 of the best tie and rank by the share of their seeds that pass, the strict fraction (usable under a stability limit of 1.5), the incumbent, then the CRPS; the served seed is chosen the same way among the passing seeds within the margin, not as the one with the lowest CRPS; the margin is a sensitivity knob (0.0025, 0.0075). | Among passing seeds the CRPS differs by start noise, while their long rollouts don't; the most skilful seed was the one that fails. |
 | 2026-12-16 | #133 | Within the CRPS margin a strict fraction breaks the tie only by a lead of 0.08 or more (5 of 62 rollouts), for the recipes and the served seed; the share of a recipe's seeds that pass no longer breaks ties; a flip calls for the extra seeds of the recipes in it that lack them and one re-run, then the base rule decides, a remaining flip recorded with the promotion (cross-validation leaves the procedure). | A one-rollout lead could overturn a CRPS lead, and 5 of 5 against 8 of 10 seeds is no difference beyond the noise (Fisher p = 0.52); the flips the margin adds called for cross-validation that isn't built, with no bound on what they cost. |
 | 2026-12-16 | #134 | A challenger's seeds must keep the median over their pooled rollouts of the later-window energy and enstrophy errors against the real flow's level within 0.118 and 0.234, frozen from flow matching noise 0.03's passing seeds (their median plus 0.03); the incumbent is exempt. The guardrail on these scores had been left for the switch to a flow-matching incumbent, its numbers then. | Hankel DMD's limits can't bind on flow matching, and a guardrail set at the switch would take its numbers from the winner. |
+| 2026-12-16 | #135 | A challenger's seeds must also score at least 0.02 against the context climatology (`multistart_context_crpss_mean`), three standard deviations of a forecast replaying its context frames; the canonical model is a finalist in every decision (`--incumbent` required). The skill scores against both climatologies had been reported only. | Hankel DMD is worse than the context climatology (-0.104), so the only skill bar at the switch, its CRPS, admitted a forecast without dynamics: replaying the context would have replaced it. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all

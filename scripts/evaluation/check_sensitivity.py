@@ -17,14 +17,16 @@ other limit). While a recipe at the line lacks its extra seeds there is no
 decision: the report names the seeds to train. A flip calls for the extra
 seeds of the recipes in it that lack them, which the report names too;
 with them in, re-run once, and the base rule decides. The canonical
-model's finalist is named with --incumbent: tied with a challenger whose
-strict fraction leads by less than the gap, it stays
-(`evaluation.finalist_ties`). Every other finalist is a challenger, whose
-seeds must meet the challenger condition besides the gate
-(`evaluation.challenger`: their pooled rollouts' later-window energy and
-enstrophy errors against the real flow's level); a run scored before
-those were logged (2026-12-09) is refused as a challenger: re-score its
-checkpoint.
+model is a finalist in every decision, named with --incumbent (required):
+while the gate has no skill limit, its skill is the one a challenger has
+to beat, and tied with a challenger whose strict fraction leads by less
+than the gap, it stays (`evaluation.finalist_ties`). Every other finalist
+is a challenger, whose seeds must meet the challenger condition besides
+the gate (`evaluation.challenger`: their pooled rollouts' later-window
+energy and enstrophy errors against the real flow's level, and their
+multi-start skill score against the context climatology, as their
+scoring logged it); a run scored before those were logged (2026-12-09) is
+refused as a challenger: re-score its checkpoint.
 
 Every run must have been scored under the config's stability and band
 limits (its logged params), its rollouts judged against the same stability
@@ -81,8 +83,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--incumbent",
+        required=True,
         metavar="NAME",
-        help="the finalist that is the canonical model's (if it is among them)",
+        help="the finalist that is the canonical model's, a finalist in every decision",
     )
     parser.add_argument("--tracking-uri", default="sqlite:///mlruns.db")
     parser.add_argument(
@@ -140,6 +143,11 @@ def load_checkpoint(
         pooled=pooled["rollouts"],
         steps=int(pooled["steps"]),
         reference=pooled["stability_reference"],
+        scores={
+            key.removeprefix("val."): value
+            for key, value in run.data.metrics.items()
+            if key.startswith("val.")
+        },
     )
     return checkpoint, logged
 
@@ -149,7 +157,7 @@ def load_finalist(
     spec: str,
     base: RuleSettings,
     tracking_uri: str,
-    incumbent: str | None = None,
+    incumbent: str,
 ) -> tuple[Finalist, dict[str, dict[str, float]]]:
     """The finalist `spec` names (NAME=RUN_ID[,RUN_ID...]), its runs in seed
     order, each checkpoint named `<name>/seed <seed>` (`<name>` for a
@@ -291,7 +299,7 @@ def main() -> None:
         finalist, scores = load_finalist(client, spec, base, args.tracking_uri, args.incumbent)
         finalists.append(finalist)
         logged.update(scores)
-    if args.incumbent is not None and not any(f.incumbent for f in finalists):
+    if not any(f.incumbent for f in finalists):
         raise ValueError(f"--incumbent {args.incumbent!r} names none of the finalists")
     neighbours = {knob: list(values) for knob, values in evaluation.sensitivity.items()}
     report = sensitivity(
@@ -302,6 +310,7 @@ def main() -> None:
         check,
         dict(evaluation.gate.max_scores),
         dict(evaluation.challenger.max_scores),
+        dict(evaluation.challenger.min_scores),
     )
     check_reproduced(report, logged)
     print(
@@ -312,7 +321,8 @@ def main() -> None:
         "CRPS); neighbours one at a "
         f"time: {neighbours}; seed rule: all {seeds.first} seeds pass, or {seeds.extend_at} "
         f"and {seeds.min_total} of {seeds.first + seeds.extra} with the extra ones; a "
-        f"challenger's seeds also within {dict(evaluation.challenger.max_scores)}"
+        f"challenger's seeds also within {dict(evaluation.challenger.max_scores)} and at "
+        f"least {dict(evaluation.challenger.min_scores)}"
     )
     print(
         "fraction and stable: a checkpoint's pooled rollouts' usable fraction and median "
