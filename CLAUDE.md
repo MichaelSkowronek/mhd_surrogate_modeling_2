@@ -112,14 +112,14 @@ there. What code and decisions must respect:
   scores keep their old names (`crps_skill_horizon`, ...) and are
   reported.
 - Reported, neither ranked nor gated: the skill horizon, the CRPS skill
-  scores against the probabilistic and the context climatology
-  (`evaluation/reference.py`; the `reference_crps` and
-  `context_reference_crps` DVC stages), the spread-skill ratio, the
-  rollouts' energy and enstrophy against the real flow's level (beyond the
-  challenger condition's medians, below), their time spectra, and the
-  domain-mean band against the validation truth. The mean RMSE is not a
-  selection metric: it
-  rewards forecasts smoothed toward the mean. The mean CRPS doesn't for an
+  scores against the probabilistic and (beyond the challenger condition's
+  mean, below) the context climatology (`evaluation/reference.py`; the
+  `reference_crps` and `context_reference_crps` DVC stages), the
+  spread-skill ratio, the rollouts' energy and enstrophy against the real
+  flow's level (beyond the challenger condition's medians, below), their
+  time spectra, and the domain-mean band against the validation truth.
+  The mean RMSE is not a selection metric: it rewards forecasts smoothed
+  toward the mean. The mean CRPS doesn't for an
   ensemble, but a deterministic model's is its absolute error, which does
   once the phase is lost; the physics guardrails bound it. Making a
   reported score ranked or gated is a change to the rule.
@@ -150,12 +150,18 @@ there. What code and decisions must respect:
   passes only if, besides the gate, the median over its pooled rollouts
   of the energy and enstrophy errors in their later windows against the
   real flow's level (`rollout_<quantity>_later_clim_error`) is at most
-  0.118 and 0.234: flow matching noise 0.03's passing seeds' median plus
-  0.03, frozen before the search so that its winner doesn't set its own
-  bar, and changed, like the gate's limits, only when what a score
-  measures changes. The incumbent is exempt (Hankel DMD: 0.298 and 0.776),
-  so these aren't in `gate.max_scores`, and no closed-form challenger,
-  decaying like it, can replace it.
+  0.118 and 0.234 (flow matching noise 0.03's passing seeds' median plus
+  0.03), and its multi-start skill score against the context climatology
+  (`multistart_context_crpss_mean`) is at least 0.02 (three standard
+  deviations of a forecast replaying its context frames, 0 in
+  expectation). Frozen before the search so that its winner doesn't set
+  its own bar, and changed, like the gate's limits, only when what a
+  score measures changes. The incumbent is exempt (Hankel DMD: 0.298,
+  0.776 and -0.104), so these aren't in the gate's limits, and no
+  closed-form challenger, decaying like it, can replace it. The incumbent
+  is a finalist in every decision (`check_sensitivity.py`'s required
+  `--incumbent`): while the gate has no skill limit, its CRPS is the skill
+  a challenger has to beat.
 - A finalist is a recipe, not a checkpoint: an iterative model's seed
   runs, a closed-form model's one fit. Each seed is judged on its pooled
   rollouts (its network's own; no training window, no guard on an epoch's

@@ -149,13 +149,20 @@
 #
 # challenger: the challenger condition (evaluation/sensitivity.py), which a
 #   finalist's checkpoint other than the incumbent's must meet besides the
-#   gate, in the decision between finalists: every `max_scores` median over
-#   its pooled rollouts at or below its limit. They are the energy and the
+#   gate, in the decision between finalists: every `max_scores` score at or
+#   below its limit, every `min_scores` one at or above it.
+#   `max_scores` are medians over its pooled rollouts of the energy and the
 #   enstrophy error in a rollout's later windows against the real flow's
 #   level (usable.py's `<quantity>_later_clim_error`), frozen 2026-12-16,
 #   before the search, from flow matching noise 0.03's seeds that pass the
 #   gate (seeds 0-3): the median of their pooled medians (0.0879, 0.2038)
-#   plus 0.03. The incumbent is exempt (Hankel DMD: 0.298, 0.776), so they
+#   plus 0.03.
+#   `min_scores` is its multi-start skill score against the context
+#   climatology, as its scoring logged it: a forecast that replays its own
+#   context frames scores 0 in expectation, with a standard deviation of
+#   0.0068 where its members keep their frames over all leads (0.0012
+#   where they draw anew at every lead), and 0.02 is three of those.
+#   The incumbent is exempt (Hankel DMD: 0.298, 0.776 and -0.104), so they
 #   aren't the gate's limits. Not a `sensitivity` knob ("The challenger
 #   condition"). Not read by training or the scoring.
 #
@@ -167,10 +174,10 @@
 #   `path` ("Against a probabilistic climatology").
 #
 # context_reference: the context climatology, the reference of the
-#   `multistart_context_crpss_*` scores (reported; same module). Each
-#   start's context frames are its members. Its CRPS from every multi-start
-#   start is the `context_reference_crps` stage's output `path` ("Against
-#   the context").
+#   `multistart_context_crpss_*` scores (reported, the mean also limited by
+#   `challenger`; same module). Each start's context frames are its
+#   members. Its CRPS from every multi-start start is the
+#   `context_reference_crps` stage's output `path` ("Against the context").
 #
 # sensitivity: the neighbouring values of the rule's numbers that the
 #   decision between a search's finalists is re-made under, one at a time
@@ -243,6 +250,8 @@ challenger:
   max_scores:
     rollout_energy_later_clim_error: 0.118
     rollout_enstrophy_later_clim_error: 0.234
+  min_scores:
+    multistart_context_crpss_mean: 0.02
 sensitivity:
   usable_threshold: [0.7, 0.9]
   max_ratio: [1.5, 3.0]

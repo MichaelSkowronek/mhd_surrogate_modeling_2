@@ -92,8 +92,9 @@ def rising(first=0.105, step=0.01, leads=41, starts=2):
 REFERENCE = {"energy": 0.9439, "enstrophy": 29.52}
 
 
-def checkpoint(name, pooled, curves=None, reference=REFERENCE):
-    return Checkpoint(name, rising() if curves is None else curves, pooled, 20, reference)
+def checkpoint(name, pooled, curves=None, reference=REFERENCE, scores=None):
+    curves = rising() if curves is None else curves
+    return Checkpoint(name, curves, pooled, 20, reference, scores or {})
 
 
 def closed(name, pooled, curves=None, reference=REFERENCE):
@@ -889,3 +890,104 @@ def test_a_score_is_limited_by_the_gate_or_the_challenger_condition_not_both():
             MAX_SCORES,
             {**CHALLENGER, "rollout_energy_rel_error": 0.2},
         )
+    with pytest.raises(ValueError, match="one score, one limit"):
+        decide(
+            [closed("a", [later()] * 4)],
+            BASE,
+            SEEDS,
+            CHECK,
+            MAX_SCORES,
+            CHALLENGER,
+            {FRACTION: 0.9},
+        )
+
+
+# The challenger condition's lower limit: the multi-start skill score
+# against the context climatology, as the scoring logged it.
+CONTEXT = {"multistart_context_crpss_mean": 0.02}
+
+
+def skilful(name, crpss, curves=None, pooled=None):
+    """A checkpoint whose scoring logged a skill score of `crpss` against
+    the context climatology, its pooled rollouts within the later-window
+    limits by default."""
+    pooled = [later()] * 4 if pooled is None else pooled
+    return checkpoint(name, pooled, curves, scores={"multistart_context_crpss_mean": crpss})
+
+
+def test_a_challenger_must_add_skill_to_its_context_the_incumbent_neednt():
+    """The challenger beats the incumbent's CRPS and passes the gate and the
+    later-window limits, but scores no better against the context
+    climatology than a forecast replaying its context does by chance: it
+    fails under every variant, and the incumbent, exempt at -0.104, stays.
+    The same incumbent as a challenger fails; a challenger at the limit
+    passes."""
+    replay = Finalist("replay", [skilful("replay", 0.01)])
+    incumbent = Finalist("dmd", [skilful("dmd", -0.104, rising(0.355))], incumbent=True)
+    at_limit = Finalist("flow", [skilful("flow", 0.02)])
+
+    report = sensitivity(
+        [replay, incumbent], BASE, NEIGHBOURS, SEEDS, CHECK, MAX_SCORES, CHALLENGER, CONTEXT
+    )
+    without = decide([replay, incumbent], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER)
+    as_challenger = decide(
+        [replace(incumbent, incumbent=False)], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER, CONTEXT
+    )
+    passing = decide([at_limit, incumbent], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER, CONTEXT)
+
+    assert all(d.winner == "dmd" for _, d in report.decisions)
+    assert judged(report.base, "replay").failures == [
+        "challenger condition: multistart_context_crpss_mean 0.01 under its limit 0.02"
+    ]
+    assert judged(report.base, "dmd").passes
+    assert without.winner == "replay"
+    assert judged(as_challenger, "dmd").failures == [
+        "challenger condition: multistart_context_crpss_mean -0.104 under its limit 0.02"
+    ]
+    assert passing.winner == "flow"
+
+
+def test_a_challenger_failing_both_limits_of_the_condition_is_told_both():
+    """A blown-up forecast's skill score is NaN, which fails its limit; the
+    lower limit's failure comes first."""
+    blown = skilful("blown", math.nan, pooled=[later(energy=0.2)] * 4)
+
+    judgement = judge(blown, BASE, CHECK, MAX_SCORES, 4, CHALLENGER, CONTEXT)
+
+    assert judgement.failures == [
+        "challenger condition: multistart_context_crpss_mean nan under its limit 0.02",
+        "challenger condition: rollout_energy_later_clim_error 0.2 over its limit 0.12",
+    ]
+
+
+def test_a_seed_adding_nothing_to_its_context_counts_against_its_recipe():
+    """Seed 0 is the most skilful by its CRPS, but its scoring logged no
+    skill over the context: 4 of 5 pass, so the recipe waits for its extra
+    seeds."""
+    incumbent = Finalist("dmd", [skilful("dmd", -0.104, rising(0.355))], incumbent=True)
+    recipe = Finalist(
+        "flow",
+        [skilful("flow/0", 0.0, rising(0.090))]
+        + [skilful(f"flow/{k}", 0.2, rising(0.105)) for k in range(1, 5)],
+    )
+
+    decision = decide([incumbent, recipe], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER, CONTEXT)
+
+    assert decision.judgements["flow"].verdict == PENDING and decision.winner is None
+    assert not decision.judgements["flow"].checkpoints["flow/0"].passes
+
+
+def test_a_challenger_scored_before_its_context_skill_was_logged_is_refused():
+    """A run scored before 2026-12-03 logs no skill score against the
+    context climatology: as a challenger it needs re-scoring; as the
+    incumbent it is judged as before."""
+    old = closed("old", [later()] * 4)
+
+    with pytest.raises(
+        ValueError, match="old: its scoring logged no multistart_context_crpss_mean"
+    ):
+        decide([old], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER, CONTEXT)
+    decision = decide(
+        [replace(old, incumbent=True)], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER, CONTEXT
+    )
+    assert decision.winner == "old"
