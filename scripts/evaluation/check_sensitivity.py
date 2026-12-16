@@ -14,7 +14,9 @@ are its own network's. A recipe's runs must be seeds 0 to n - 1 (their
 logged `seed` param), in any order. Logged scores only: no model is loaded
 and no data is read, the climatology aside (the band's channels and its
 other limit). While a recipe at the line lacks its extra seeds there is no
-decision: the report names the seeds to train.
+decision: the report names the seeds to train. The canonical model's
+finalist is named with --incumbent: tied with a challenger in every
+respect, it stays (`evaluation.finalist_ties`).
 
 Every run must have been scored under the config's stability and band
 limits (its logged params), its rollouts judged against the same stability
@@ -27,7 +29,7 @@ decision's.
 
 Usage:
     uv run scripts/evaluation/check_sensitivity.py \\
-        --finalist hankel_dmd=<run id> \\
+        --finalist hankel_dmd=<run id> --incumbent hankel_dmd \\
         --finalist flow=<run id>,<run id>,<run id>,<run id>,<run id> ...
 """
 
@@ -68,6 +70,11 @@ def parse_args() -> argparse.Namespace:
         metavar="NAME=RUN_ID[,RUN_ID...]",
         help="a finalist and the MLflow runs that scored its seeds in full, one for a "
         "closed-form model (repeat for each finalist)",
+    )
+    parser.add_argument(
+        "--incumbent",
+        metavar="NAME",
+        help="the finalist that is the canonical model's (if it is among them)",
     )
     parser.add_argument("--tracking-uri", default="sqlite:///mlruns.db")
     parser.add_argument(
@@ -130,11 +137,16 @@ def load_checkpoint(
 
 
 def load_finalist(
-    client: MlflowClient, spec: str, base: RuleSettings, tracking_uri: str
+    client: MlflowClient,
+    spec: str,
+    base: RuleSettings,
+    tracking_uri: str,
+    incumbent: str | None = None,
 ) -> tuple[Finalist, dict[str, dict[str, float]]]:
     """The finalist `spec` names (NAME=RUN_ID[,RUN_ID...]), its runs in seed
     order, each checkpoint named `<name>/seed <seed>` (`<name>` for a
-    closed-form model's one run), and what their scorings logged."""
+    closed-form model's one run), the incumbent if it is named `incumbent`,
+    and what their scorings logged."""
     name, sep, ids = spec.partition("=")
     run_ids = [run_id for run_id in ids.split(",") if run_id]
     if not sep or not name or not run_ids:
@@ -159,7 +171,7 @@ def load_finalist(
             client, checkpoint_name, run_id, base, tracking_uri
         )
         checkpoints.append(checkpoint)
-    return Finalist(name, checkpoints), logged
+    return Finalist(name, checkpoints, incumbent=name == incumbent), logged
 
 
 def check_reproduced(report: SensitivityReport, logged: dict[str, dict[str, float]]) -> None:
@@ -190,12 +202,19 @@ def print_report(report: SensitivityReport, seeds: SeedRule) -> None:
         else:
             winner = "none (no finalist promotable)"
         print(f"\n{label}: winner {winner}")
-        print(f"  {'finalist / checkpoint':<26} {'fraction':>8} {'stable':>7} {'CRPS':>7}  gate")
+        if len(decision.tied) > 1:
+            print(f"  tied within the CRPS margin: {', '.join(decision.tied)}")
+        print(
+            f"  {'finalist / checkpoint':<26} {'fraction':>8} {'strict':>7} {'stable':>7} "
+            f"{'CRPS':>7}  gate"
+        )
         for name in decision.order:
             recipe = decision.judgements[name]
+            shown = f"{name} (incumbent)" if recipe.incumbent else name
             print(
-                f"  {name:<26} {'':>8} {'':>7} {recipe.crps:>7.4f}  {recipe.passing} of "
-                f"{len(recipe.checkpoints)} pass: {recipe.verdict}"
+                f"  {shown:<26} {'':>8} {recipe.strict_fraction:>7.3f} {'':>7} "
+                f"{recipe.crps:>7.4f}  {recipe.passing} of {len(recipe.checkpoints)} pass: "
+                f"{recipe.verdict}"
             )
             if len(recipe.checkpoints) == 1 and name in recipe.checkpoints:
                 rows = [("  (its one fit)", recipe.checkpoints[name])]
@@ -205,7 +224,8 @@ def print_report(report: SensitivityReport, seeds: SeedRule) -> None:
                 gate = "passes" if j.passes else "fails: " + "; ".join(j.failures)
                 stable = f"{j.stable_steps:g}" if j.stable_steps_known else f">={j.stable_steps:g}"
                 print(
-                    f"  {label_:<26} {j.usable_fraction:>8.3f} {stable:>7} {j.crps:>7.4f}  {gate}"
+                    f"  {label_:<26} {j.usable_fraction:>8.3f} {j.strict_fraction:>7.3f} "
+                    f"{stable:>7} {j.crps:>7.4f}  {gate}"
                 )
     flips = report.flips()
     print()
@@ -239,6 +259,8 @@ def main() -> None:
         evaluation.usable_threshold,
         evaluation.stability.max_ratio,
         evaluation.drift_band.max_offset,
+        evaluation.finalist_ties.crps_margin,
+        evaluation.finalist_ties.strict_max_ratio,
     )
     seeds = SeedRule(**evaluation.finalist_seeds)
     if dict(evaluation.gate.min_scores) != {FRACTION: base.usable_threshold}:
@@ -251,9 +273,11 @@ def main() -> None:
 
     finalists, logged = [], {}
     for spec in args.finalist:
-        finalist, scores = load_finalist(client, spec, base, args.tracking_uri)
+        finalist, scores = load_finalist(client, spec, base, args.tracking_uri, args.incumbent)
         finalists.append(finalist)
         logged.update(scores)
+    if args.incumbent is not None and not any(f.incumbent for f in finalists):
+        raise ValueError(f"--incumbent {args.incumbent!r} names none of the finalists")
     neighbours = {knob: list(values) for knob, values in evaluation.sensitivity.items()}
     report = sensitivity(
         finalists,
@@ -266,15 +290,18 @@ def main() -> None:
     check_reproduced(report, logged)
     print(
         f"base rule: usable threshold {base.usable_threshold:g}, stability limit "
-        f"{base.max_ratio:g}, band offset {base.max_offset:g}; neighbours one at a time: "
-        f"{neighbours}; seed rule: all {seeds.first} seeds pass, or {seeds.extend_at} and "
-        f"{seeds.min_total} of {seeds.first + seeds.extra} with the extra ones"
+        f"{base.max_ratio:g}, band offset {base.max_offset:g}, CRPS margin "
+        f"{base.crps_margin:g} (ties broken by the share of seeds passing, then the strict "
+        f"fraction at {base.strict_max_ratio:g}, then the incumbent); neighbours one at a "
+        f"time: {neighbours}; seed rule: all {seeds.first} seeds pass, or {seeds.extend_at} "
+        f"and {seeds.min_total} of {seeds.first + seeds.extra} with the extra ones"
     )
     print(
         "fraction and stable: a checkpoint's pooled rollouts' usable fraction and median "
         "stable steps ('>=': only bounded under another stability limit, which orders failing "
-        "checkpoints only); CRPS: the multi-start skill's mean, lower first, a finalist's the "
-        "median over its checkpoints"
+        "checkpoints only); strict: their share usable under the strict limit; CRPS: the "
+        "multi-start skill's mean, lower first; a finalist's strict and CRPS: the medians "
+        "over its checkpoints that pass the gate"
     )
     print_report(report, seeds)
 

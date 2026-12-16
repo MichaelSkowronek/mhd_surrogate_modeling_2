@@ -89,7 +89,8 @@ there. What code and decisions must respect:
   then a stable candidate by its multi-start mean CRPS
   (`multistart_crps_mean`, lower first; `evaluation.multistart`,
   `protocol.skill_starts`), an unstable one by its peak ratio.
-  `evaluation.metrics.selection_score` is the rule as one number.
+  `evaluation.metrics.selection_score` is the rule as one number; the
+  choice between finalists adds the seed rule and the CRPS margin (below).
 - During training each validation rolls out 8 times with new seeds
   (`evaluation.rollouts`, `protocol.rollout_seed`) and is judged with the
   rollouts of the validations nearest its epoch pooled
@@ -130,8 +131,8 @@ there. What code and decisions must respect:
   spectrum distances no more than 0.05 worse than the incumbent's. The
   gate has no skill limit while the canonical model is closed-form; once
   an iterative model is canonical its multi-start mean CRPS gets one: its
-  recipe's median over its finalist seeds on validation plus twice their
-  standard deviation (the served seed's own score, the best of the
+  recipe's median over all its finalist seeds on validation plus twice
+  their standard deviation (the served seed's own score, the best of the
   passing ones, would fail a typical retrain).
 - When a model becomes canonical, freeze its validation scores plus those
   margins (and the absolute fraction) as the DVC `gate` stage's limits
@@ -150,13 +151,21 @@ there. What code and decisions must respect:
   (`evaluation.finalist_seeds`, `evaluation/sensitivity.py`'s `SeedRule`):
   a recipe is promotable if all of seeds 0-4 pass; at 4 of 5 seeds 5-9
   are trained and it needs 8 of 10; at 3 of 5 or fewer it isn't. Until a
-  recipe's extra seeds are in there is no decision. The promotable recipes
-  rank by their seeds' median mean CRPS, and the winner serves its best
-  seed that passes. The start bootstrap (`evaluation/bootstrap.py`,
-  `compare_multistart.py`) compares networks, never recipes.
+  recipe's extra seeds are in there is no decision. A recipe's skill is
+  the median mean CRPS of its seeds that pass (a failing seed is never
+  served). The promotable recipes rank by it, except that those within
+  `evaluation.finalist_ties.crps_margin` (0.005, two standard errors of
+  the difference between two 5-seed medians) of the best are tied and
+  rank by the share of their seeds that pass, then the median strict
+  fraction of those (pooled rollouts usable under a stability limit of
+  1.5), then the incumbent first, then the skill. The winner serves, of
+  its passing seeds within the margin of the best of them, the one with
+  the highest strict fraction, then the lowest CRPS. The start bootstrap
+  (`evaluation/bootstrap.py`, `compare_multistart.py`) compares networks,
+  never recipes.
 - Before a search's winner is promoted, the decision between its
   finalists is re-made with each of the rule's numbers (usable threshold,
-  stability limit, band offset) moved to its neighbours in
+  stability limit, band offset, CRPS margin) moved to its neighbours in
   `configs/evaluation/default.yaml`'s `sensitivity`, one at a time
   (`scripts/evaluation/check_sensitivity.py`, from logged scores only;
   each validation logs its rollouts' band scores, `selection_scores`, so a
