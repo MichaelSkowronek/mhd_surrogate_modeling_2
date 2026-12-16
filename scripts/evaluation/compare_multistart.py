@@ -8,8 +8,9 @@ seeds of a recipe), this resamples the same starts for every run
 (src/mhd_surrogate/evaluation/bootstrap.py) and prints how often each ranks
 first by the selection rule's skill, the lower CRPS averaged over the
 starts and the leads, with the interval of their difference. It compares
-networks, never recipes: two seeds of one recipe differ by many times what
-the bootstrap resolves, so finalist recipes are compared by their seeds
+networks, never recipes: two seeds of one recipe can differ by many times
+what the bootstrap resolves (flow matching run 1 and seed 43: six times its
+sd), so finalist recipes are compared by their seeds
 (src/mhd_surrogate/evaluation/sensitivity.py). Each run's reported skill
 horizon is printed too, with its interval. The horizon's threshold and the
 bootstrap come from configs/evaluation/default.yaml, as the scoring's did.

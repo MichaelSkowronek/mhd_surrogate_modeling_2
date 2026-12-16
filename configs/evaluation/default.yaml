@@ -91,6 +91,19 @@
 #   passes or doesn't. Fixed before any search used it, and not a
 #   `sensitivity` knob ("Recipes, not checkpoints"). Not read by training
 #   or the scoring.
+# finalist_ties: when the CRPS can't order finalists
+#   (evaluation/sensitivity.py's tied_recipes and served_checkpoint). A
+#   recipe's skill is the median mean CRPS of its seeds that pass the gate;
+#   the promotable recipes within `crps_margin` of the best one's are tied,
+#   and rank by the share of their seeds that pass, then by the median over
+#   those of the share of pooled rollouts in the band and peaking at most
+#   `strict_max_ratio` times the stability reference (the strict
+#   fraction), then the incumbent first, then by their skill. The winner serves, of
+#   its passing seeds within `crps_margin` of the best of them, the one
+#   with the highest strict fraction, then the lowest CRPS. 0.005 is two
+#   standard errors of the difference between two recipes' medians over
+#   five seeds (sd 0.003); 1.5 is the stability limit's lower neighbour
+#   ("Recipes, not checkpoints"). Not read by training or the scoring.
 #
 # ensemble_size: members a stochastic model forecasts when it is scored:
 #   seeds 0..n-1 from the context's end, seeds 1000 k + m from the k-th
@@ -146,11 +159,12 @@
 # sensitivity: the neighbouring values of the rule's numbers that the
 #   decision between a search's finalists is re-made under, one at a time
 #   (scripts/evaluation/check_sensitivity.py, evaluation/sensitivity.py),
-#   from logged scores only: `usable_threshold`, `stability.max_ratio` and
-#   `drift_band.max_offset`, each a step either side that the data can
-#   resolve. The base rule decides; another winner under any of them makes
-#   the finalists inseparable at the rule's resolution. Not read by
-#   training or the scoring ("Does the decision survive its numbers?").
+#   from logged scores only: `usable_threshold`, `stability.max_ratio`,
+#   `drift_band.max_offset` and `finalist_ties.crps_margin`, each a step
+#   either side that the data can resolve. The base rule decides; another
+#   winner under any of them makes the finalists inseparable at the rule's
+#   resolution. Not read by training or the scoring ("Does the decision
+#   survive its numbers?").
 #
 # train_datasets: training datasets also scored the same way, logged as
 #   `train.<name>.*`: a sanity check of the fit and the train/val gap, not a
@@ -187,6 +201,9 @@ finalist_seeds:
   extend_at: 4
   extra: 5
   min_total: 8
+finalist_ties:
+  crps_margin: 0.005
+  strict_max_ratio: 1.5
 ensemble_size: 8
 monitor_members: 4
 member_batch: 1
@@ -208,4 +225,5 @@ sensitivity:
   usable_threshold: [0.7, 0.9]
   max_ratio: [1.5, 3.0]
   max_offset: [0.75, 1.25]
+  crps_margin: [0.0025, 0.0075]
 train_datasets: [re16k_t400_0]

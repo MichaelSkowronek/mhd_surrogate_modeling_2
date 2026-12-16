@@ -4,20 +4,26 @@ search's finalists hold when one of the rule's numbers moves to a
 neighbouring value?
 
 The rule's numbers -- the usable fraction's threshold, the stability limit,
-the drift band's offset limit -- were each set by a judgement on the data at
-hand. A decision that holds when any of them moves a little rests on the
-models; one that changes rests on where a line was drawn, and at the rule's
-resolution the finalists are inseparable. The skill has no such number: the rule ranks
-by the CRPS averaged over the multi-start skill's starts and leads (every
-lead every start reaches), from the final scoring's per-start curves
-(`multistart/val.json`), the same under every variant. Re-deciding takes
-no forecast, only logged scores:
+the drift band's offset limit and the CRPS margin within which finalists
+tie -- were each set by a judgement on the data at hand. A decision that
+holds when any of them moves a little rests on the models; one that
+changes rests on where a line was drawn, and at the rule's resolution the
+finalists are inseparable. The skill itself has no threshold: the rule
+ranks by the CRPS averaged over the multi-start skill's starts and leads
+(every lead every start reaches), from the final scoring's per-start curves
+(`multistart/val.json`), the same under every variant; the margin says
+which of its differences decide. Re-deciding takes no forecast, only
+logged scores:
 
 - every rollout of the final scoring's pooled rollouts (`rollouts/val.json`)
   re-judged usable under another stability limit or band (`rejudged`),
   from its peak ratio, stable steps and band scores;
 - their usable fraction against another threshold, in the ranking and the
-  gate.
+  gate;
+- the finalists' skills compared within another margin.
+
+A decision the margin's neighbours flip is one where the CRPS and the
+tie-break disagree on differences the margin can't resolve.
 
 Under another stability limit, whether a rollout stays stable over all its
 steps is exact (its peak ratio is over the whole rollout), but how many
@@ -47,7 +53,11 @@ rollouts' median stable steps, then the final scoring's multi-start
 skill, its mean CRPS (8 members per start) -- or, short of full
 stability, their median peak ratio -- and against the gate
 (`gate.gate_failures`: the pooled usable fraction at least the threshold,
-the pooled rollouts' relative physics medians within the limits).
+the pooled rollouts' relative physics medians within the limits). For the
+tie-break it also gets the share of its pooled rollouts usable under a
+stricter stability limit (`Judgement.strict_fraction`), which tells
+apart the checkpoints the usable fraction counts alike: above the
+threshold a network can still run hot in some of its rollouts.
 Iterative or closed-form, a checkpoint's pooled rollouts are its
 network's own, from every start, so neither its training window nor
 early stopping's guard on an epoch's own rollouts enters.
@@ -63,15 +73,28 @@ the time half as often as 4 of 5 alone (17% against 34%) while keeping
 one passing 95% at 97%. The share is no sensitivity knob: the rule
 itself gets the evidence a neighbour would call for. While a recipe needs
 its extra seeds there is no decision (`Decision.pending`): its median
-would move with them. The promotable recipes rank by the median of their
-checkpoints' mean CRPS, lower first; the pending ones below them, the
-others last by the share that pass, then the median of their
-checkpoints' selection scores. The winner is the best-ranked promotable
-recipe, and it serves its best-ranked checkpoint that passes the gate
-(`RecipeJudgement.served`): choosing between a recipe's seeds on
-validation is validation's to do, and the test evaluation lists every
-seed. The incumbent is a finalist like the others and passes its own
-limits by construction.
+would move with them.
+
+A recipe's skill is the median mean CRPS of its checkpoints that pass the
+gate (since 2026-12-15): a seed that fails is never served, and noise
+0.03's failing seed was its most skilful, so counting it would credit the
+recipe with skill it can't serve; how often its seeds pass is the seed
+rule's to judge. The promotable recipes whose skill lies within the CRPS
+margin of the best one's are tied (`Decision.tied`): the margin is two
+standard errors of the difference between two recipes' medians over five
+seeds, so the CRPS can't order them. They rank by the share of their
+checkpoints that pass, then by the median over the passing ones of the
+strict fraction, then the incumbent first (a challenger tied with it in
+every respect doesn't replace it on a lead within the noise), then by
+their skill; the other promotable recipes follow by their skill, then the
+pending ones the same way, the others last by the share that pass, then
+the median of their checkpoints' selection scores. The winner is the
+first promotable recipe, and it serves, of its checkpoints that pass the
+gate and lie within the margin of the best of them, the one with the
+highest strict fraction, then the most skilful (`RecipeJudgement.served`):
+choosing between a recipe's seeds on validation is validation's to do,
+and the test evaluation lists every seed. The incumbent is a finalist like
+the others and passes its own limits by construction.
 
 The base rule decides. A different winning recipe under a neighbouring
 setting (or none, a recipe pending there) says the finalists are
@@ -95,7 +118,7 @@ from mhd_surrogate.evaluation.usable import UsableCheck, in_band
 
 # The rule's numbers a variant may move (`RuleSettings`' fields, the names
 # the evaluation config's `sensitivity` lists their neighbours under).
-KNOBS = ("usable_threshold", "max_ratio", "max_offset")
+KNOBS = ("usable_threshold", "max_ratio", "max_offset", "crps_margin")
 # The gate's absolute check: the pooled rollouts' usable fraction, against
 # the usable threshold.
 FRACTION = "usable_rollout_fraction"
@@ -112,13 +135,20 @@ REFERENCE_RTOL = 1e-6
 
 @dataclass(frozen=True)
 class RuleSettings:
-    """The numbers a variant of the rule moves: the threshold of the usable
-    fraction (in the ranking and the gate), the stability limit
-    (`UsableCheck.max_ratio`) and the drift band's offset limit."""
+    """The rule's numbers the decision reads (`evaluation.finalist_ties`
+    for the last two): the threshold of the usable fraction (in the ranking
+    and the gate), the stability limit (`UsableCheck.max_ratio`), the drift
+    band's offset limit, the CRPS margin within which finalists tie
+    (`crps_margin`) and the stricter stability limit of the strict fraction
+    that breaks the tie (`strict_max_ratio`, at most the stability limit).
+    A variant moves one of the `KNOBS`; the strict limit isn't one: it
+    acts only inside the margin, which is."""
 
     usable_threshold: float
     max_ratio: float
     max_offset: float
+    crps_margin: float
+    strict_max_ratio: float
 
     def __post_init__(self) -> None:
         # Above a half, a checkpoint reaching it has its median stable steps
@@ -128,6 +158,13 @@ class RuleSettings:
         for name in ("max_ratio", "max_offset"):
             if not getattr(self, name) > 0:
                 raise ValueError(f"{name} must be > 0, got {getattr(self, name)}")
+        if not self.crps_margin >= 0:
+            raise ValueError(f"crps_margin must be >= 0, got {self.crps_margin}")
+        if not 0 < self.strict_max_ratio <= self.max_ratio:
+            raise ValueError(
+                f"strict_max_ratio must be in (0, max_ratio = {self.max_ratio:g}], got "
+                f"{self.strict_max_ratio}"
+            )
 
 
 @dataclass(frozen=True)
@@ -201,23 +238,28 @@ class Checkpoint:
 class Finalist:
     """A finalist recipe: its `checkpoints`, one per seed of an iterative
     model in seed order (seeds 0-4, or 0-9 with its extra seeds) or the
-    one fit of a closed-form model."""
+    one fit of a closed-form model; `incumbent` if it is the canonical
+    model's."""
 
     name: str
     checkpoints: Sequence[Checkpoint]
+    incumbent: bool = False
 
 
 @dataclass(frozen=True)
 class Judgement:
     """One checkpoint under one setting: its pooled rollouts' usable fraction
     and median stable steps (a lower bound unless `stable_steps_known`, see
-    `rejudged`), its skill (`crps`, the multi-start CRPS averaged over the
-    starts and the leads), its `selection_score` (on that bound) and why it
-    fails the gate (empty if it passes)."""
+    `rejudged`), the share of them usable under the stricter stability limit
+    of the tie-break (`strict_fraction`), its skill (`crps`, the
+    multi-start CRPS averaged over the starts and the leads), its
+    `selection_score` (on that bound) and why it fails the gate (empty if
+    it passes)."""
 
     usable_fraction: float
     stable_steps: float
     stable_steps_known: bool
+    strict_fraction: float
     crps: float
     score: float
     failures: list[str]
@@ -231,14 +273,17 @@ class Judgement:
 class RecipeJudgement:
     """One finalist under one setting: its `checkpoints`' judgements (by
     name, in seed order), how many of them pass the gate (`passing`), its
-    `verdict` under the seed rule, its skill (`crps`, the median of their
-    mean CRPS) and the checkpoint it would serve (`served`, its best-ranked
-    one that passes the gate; None if none does)."""
+    `verdict` under the seed rule, its skill (`crps`, the median mean CRPS
+    of the ones that pass) and their median `strict_fraction` (both NaN if
+    none does), whether it is the `incumbent`, and the checkpoint it would
+    serve (`served`, see `served_checkpoint`; None if none passes)."""
 
     checkpoints: dict[str, Judgement]
     passing: int
     verdict: str
     crps: float
+    strict_fraction: float
+    incumbent: bool
     served: str | None
 
     @property
@@ -249,16 +294,22 @@ class RecipeJudgement:
     def pending(self) -> bool:
         return self.verdict == PENDING
 
+    @property
+    def passing_share(self) -> float:
+        return self.passing / len(self.checkpoints)
+
 
 @dataclass(frozen=True)
 class Decision:
     """The finalists under one setting: each one's `judgements`, their
-    `order` (best first), the ones that need their extra seeds before
-    there is a decision (`pending`) and the `winner`, the best promotable
-    one (None if none is, or while any is pending)."""
+    `order` (best first), the promotable ones tied within the CRPS margin
+    of the best (`tied`, in their order), the ones that need their extra
+    seeds before there is a decision (`pending`) and the `winner`, the
+    best promotable one (None if none is, or while any is pending)."""
 
     judgements: dict[str, RecipeJudgement]
     order: list[str]
+    tied: list[str]
     pending: list[str]
     winner: str | None
 
@@ -397,11 +448,16 @@ def judge(
     and offset limits, the gate's relative limits `max_scores` (on the
     pooled rollouts' medians), and the fraction's tier weighted for up to
     `n_forecasts` rollouts (the most any checkpoint is ranked on, so that
-    every one is weighted alike)."""
+    every one is weighted alike). Its strict fraction is the share of its
+    rollouts in the setting's band whose peak ratio is within
+    `settings.strict_max_ratio`."""
     scored_ratio = check.max_ratio
     check = replace(check, max_ratio=settings.max_ratio, max_offset=settings.max_offset)
     pooled = rejudged(checkpoint.pooled, check, checkpoint.steps, scored_ratio)
     fraction = float(np.mean([r["usable"] for r in pooled]))
+    strict = float(
+        np.mean([bool(r["in_band"]) and peak_ratio(r) <= settings.strict_max_ratio for r in pooled])
+    )
     crps = float(np.asarray(checkpoint.curves, dtype=np.float64).mean(axis=0).mean())
     stable_steps = member_median([r["stable_steps"] for r in pooled])
     known = stable_steps == member_median([r["stable_steps_high"] for r in pooled])
@@ -418,7 +474,7 @@ def judge(
     for key in max_scores:
         gated[key] = member_median([r[key.removeprefix("rollout_")] for r in pooled])
     failures = gate_failures(gated, max_scores, {FRACTION: settings.usable_threshold})
-    return Judgement(fraction, stable_steps, known, crps, score, failures)
+    return Judgement(fraction, stable_steps, known, strict, crps, score, failures)
 
 
 def decide(
@@ -430,14 +486,17 @@ def decide(
 ) -> Decision:
     """The decision between `finalists` under `settings` and the seed rule
     `seeds` (see the module docstring): every checkpoint `judge`d, each
-    recipe `recipe_judgement`, the recipes ranked (`recipe_rank`; on a
-    tie, the one listed first) and the best promotable one the winner,
-    unless a recipe is pending. The order among checkpoints that fail the
-    gate can rest on a bound of their stable steps; the served one's never
-    does."""
+    recipe `recipe_judgement`, the promotable recipes within the CRPS
+    margin of the best first (`tied_recipes`), the rest after them
+    (`recipe_rank`; on a tie, the one listed first), and the first
+    promotable one the winner, unless a recipe is pending. The order among
+    checkpoints that fail the gate can rest on a bound of their stable
+    steps; the served one's never does."""
     names = [f.name for f in finalists]
     if not finalists or len(set(names)) != len(names):
         raise ValueError(f"the finalists need distinct names, got {names}")
+    if sum(f.incumbent for f in finalists) > 1:
+        raise ValueError("at most one finalist is the incumbent")
     checkpoints = [c for f in finalists for c in f.checkpoints]
     if any(not f.checkpoints for f in finalists):
         raise ValueError("every finalist needs a checkpoint")
@@ -455,44 +514,101 @@ def decide(
         f.name: recipe_judgement(
             {c.name: judge(c, settings, check, max_scores, n_forecasts) for c in f.checkpoints},
             seeds,
+            settings.crps_margin,
+            incumbent=f.incumbent,
         )
         for f in finalists
     }
-    order = sorted(names, key=lambda name: recipe_rank(judgements[name]))
+    tied = tied_recipes(judgements, settings.crps_margin)
+    rest = sorted((n for n in names if n not in tied), key=lambda n: recipe_rank(judgements[n]))
+    order = tied + rest
     pending = [name for name in order if judgements[name].pending]
     winner = None
     if not pending:
         winner = next((name for name in order if judgements[name].promotable), None)
-    return Decision(judgements, order, pending, winner)
+    return Decision(judgements, order, tied, pending, winner)
 
 
-def recipe_judgement(judgements: Mapping[str, Judgement], seeds: SeedRule) -> RecipeJudgement:
+def recipe_judgement(
+    judgements: Mapping[str, Judgement],
+    seeds: SeedRule,
+    margin: float,
+    incumbent: bool = False,
+) -> RecipeJudgement:
     """A recipe from its checkpoints' `judgements` (in seed order): its
-    verdict under `seeds`, its skill the median of their mean CRPS (a NaN,
-    a forecast that blew up, counting as the worst), serving its
-    best-scoring checkpoint that passes (on a tie, the one listed first)."""
-    passing = [name for name, j in judgements.items() if j.passes]
-    served = max(passing, key=lambda name: judgements[name].score, default=None)
+    verdict under `seeds`, its skill the median mean CRPS of the ones that
+    pass the gate (a NaN, a forecast that blew up, counting as the worst),
+    their median strict fraction (both NaN if none passes), and the
+    checkpoint it serves (`served_checkpoint` within `margin`)."""
+    passing = [j for j in judgements.values() if j.passes]
     return RecipeJudgement(
         checkpoints=dict(judgements),
         passing=len(passing),
         verdict=seeds.verdict([j.passes for j in judgements.values()]),
-        crps=member_median([j.crps for j in judgements.values()]),
-        served=served,
+        crps=member_median([j.crps for j in passing]) if passing else math.nan,
+        strict_fraction=member_median([j.strict_fraction for j in passing])
+        if passing
+        else math.nan,
+        incumbent=incumbent,
+        served=served_checkpoint(judgements, margin),
+    )
+
+
+def served_checkpoint(judgements: Mapping[str, Judgement], margin: float) -> str | None:
+    """The checkpoint a recipe serves: of its `judgements` that pass the
+    gate, the ones whose mean CRPS lies within `margin` of the lowest of
+    theirs, and of those the one with the highest strict fraction, then
+    the lowest mean CRPS (on a tie, the one listed first); None if none
+    passes."""
+    passing = [name for name, j in judgements.items() if j.passes]
+    if not passing:
+        return None
+    best = min(_skill(judgements[name].crps) for name in passing)
+    within = [name for name in passing if _skill(judgements[name].crps) <= best + margin]
+    return min(
+        within,
+        key=lambda name: (-judgements[name].strict_fraction, _skill(judgements[name].crps)),
+    )
+
+
+def tied_recipes(recipes: Mapping[str, RecipeJudgement], margin: float) -> list[str]:
+    """The promotable `recipes` whose skill lies within `margin` of the
+    best of theirs, ranked by the share of their checkpoints that pass the
+    gate, then their strict fraction (higher first), then the incumbent
+    first, then their skill (on a tie, the one listed first); empty if none
+    is promotable."""
+    promotable = [name for name, recipe in recipes.items() if recipe.promotable]
+    if not promotable:
+        return []
+    best = min(_skill(recipes[name].crps) for name in promotable)
+    tied = [name for name in promotable if _skill(recipes[name].crps) <= best + margin]
+    return sorted(
+        tied,
+        key=lambda name: (
+            -recipes[name].passing_share,
+            -recipes[name].strict_fraction,
+            not recipes[name].incumbent,
+            _skill(recipes[name].crps),
+        ),
     )
 
 
 def recipe_rank(recipe: RecipeJudgement) -> tuple:
-    """A recipe's sort key, best first: promotable ones by their median
-    mean CRPS (lower first, a NaN last), then pending ones the same way;
+    """A recipe's sort key outside the tie, best first: promotable ones by
+    their skill (lower first, a NaN last), then pending ones the same way;
     then the rest by the share of their checkpoints that pass the gate,
     then by the median of their selection scores (the rule as one
     number)."""
     if recipe.promotable or recipe.pending:
-        crps = recipe.crps if not math.isnan(recipe.crps) else math.inf
-        return (0 if recipe.promotable else 1, crps)
+        return (0 if recipe.promotable else 1, _skill(recipe.crps))
     score = member_median([-j.score for j in recipe.checkpoints.values()])
-    return (2, -recipe.passing / len(recipe.checkpoints), score)
+    return (2, -recipe.passing_share, score)
+
+
+def _skill(crps: float) -> float:
+    """A mean CRPS as the ranking reads it: a NaN, a forecast that blew up,
+    is infinitely bad."""
+    return math.inf if math.isnan(crps) else crps
 
 
 def same_reference(references: Sequence[Mapping[str, float]]) -> bool:
