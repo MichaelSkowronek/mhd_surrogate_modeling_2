@@ -90,7 +90,8 @@ there. What code and decisions must respect:
   (`multistart_crps_mean`, lower first; `evaluation.multistart`,
   `protocol.skill_starts`), an unstable one by its peak ratio.
   `evaluation.metrics.selection_score` is the rule as one number; the
-  choice between finalists adds the seed rule and the CRPS margin (below).
+  choice between finalists adds the challenger condition, the seed rule
+  and the CRPS margin (below).
 - During training each validation rolls out 8 times with new seeds
   (`evaluation.rollouts`, `protocol.rollout_seed`) and is judged with the
   rollouts of the validations nearest its epoch pooled
@@ -114,10 +115,10 @@ there. What code and decisions must respect:
   scores against the probabilistic and the context climatology
   (`evaluation/reference.py`; the `reference_crps` and
   `context_reference_crps` DVC stages), the spread-skill ratio, the
-  rollouts' energy and enstrophy against the real flow's level, their time
-  spectra, and the domain-mean band against the validation truth (a
-  relative guardrail on energy and enstrophy is for the switch to a
-  flow-matching incumbent). The mean RMSE is not a selection metric: it
+  rollouts' energy and enstrophy against the real flow's level (beyond the
+  challenger condition's medians, below), their time spectra, and the
+  domain-mean band against the validation truth. The mean RMSE is not a
+  selection metric: it
   rewards forecasts smoothed toward the mean. The mean CRPS doesn't for an
   ensemble, but a deterministic model's is its absolute error, which does
   once the phase is lost; the physics guardrails bound it. Making a
@@ -144,10 +145,22 @@ there. What code and decisions must respect:
   validation), not a reason to loosen the limits or to retry until it
   passes. The same pull request promotes and pins the model (see "Serving
   and deployment").
+- The challenger condition (`evaluation.challenger`, checked in the
+  finalist decision, `evaluation/sensitivity.py`): a challenger's seed
+  passes only if, besides the gate, the median over its pooled rollouts
+  of the energy and enstrophy errors in their later windows against the
+  real flow's level (`rollout_<quantity>_later_clim_error`) is at most
+  0.118 and 0.234: flow matching noise 0.03's passing seeds' median plus
+  0.03, frozen before the search so that its winner doesn't set its own
+  bar, and changed, like the gate's limits, only when what a score
+  measures changes. The incumbent is exempt (Hankel DMD: 0.298 and 0.776),
+  so these aren't in `gate.max_scores`, and no closed-form challenger,
+  decaying like it, can replace it.
 - A finalist is a recipe, not a checkpoint: an iterative model's seed
   runs, a closed-form model's one fit. Each seed is judged on its pooled
   rollouts (its network's own; no training window, no guard on an epoch's
-  own rollouts) and against the gate. The seed rule
+  own rollouts) and against the gate and, a challenger's, the challenger
+  condition ("pass" below means both). The seed rule
   (`evaluation.finalist_seeds`, `evaluation/sensitivity.py`'s `SeedRule`):
   a recipe is promotable if all of seeds 0-4 pass; at 4 of 5 seeds 5-9
   are trained and it needs 8 of 10; at 3 of 5 or fewer it isn't. Until a

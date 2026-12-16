@@ -480,8 +480,9 @@ numbers to every digit).
 
 This is the rule early stopping, the search, the choice between finalists
 and the gate apply. `metrics.selection_score` is the rule as one number;
-the choice between finalists adds what no one checkpoint's score can carry,
-the seed rule and the ties within the CRPS margin.
+the choice between finalists adds the challenger condition and what no one
+checkpoint's score can carry, the seed rule and the ties within the CRPS
+margin.
 
 **Usable rollouts.** A rollout runs 3000 steps from a multi-start start.
 It is *stable* if none of its 100-step blocks exceeds 2x the truth's
@@ -566,16 +567,31 @@ frozen as `gate.max_scores` and `gate.min_scores` in
 or when what a score measures changes (then re-frozen from the same
 model's scores), never to match a retrain.
 
+**The challenger condition** (`evaluation.challenger`). A challenger, any
+finalist but the incumbent, passes only if, besides the gate, the median
+over its pooled rollouts of the energy and of the enstrophy error in their
+later windows against the real flow's level is at most 0.118 and 0.234
+(`rollout_energy_later_clim_error`, `rollout_enstrophy_later_clim_error`:
+each rollout's largest |mean / level - 1| over the 837-step windows after
+its first). The limits were frozen before the search, from flow matching
+noise 0.03's seeds that pass the gate: the median of their medians plus
+0.03. They change only when what a score measures changes, never to pass
+a challenger. The incumbent is exempt, and they aren't the gate's limits:
+Hankel DMD's rollouts decay to 0.70 of the energy level and 0.22 of the
+enstrophy's (0.298 and 0.776), as every closed-form model's do, so it
+would fail them, and no closed-form challenger can replace it.
+
 **Finalists are recipes** (`evaluation/sensitivity.py`). An iterative
 model's finalist is its recipe trained with seeds 0-4; a closed-form
 model's is its one fit. Each seed's checkpoint is judged by the ranking
-above on its pooled rollouts, and against the gate. The seed rule
-(`evaluation.finalist_seeds`): a recipe is promotable if all of seeds 0-4
-pass the gate; at 4 of 5, seeds 5-9 are trained and it needs 8 of the 10;
+above on its pooled rollouts, and against the gate and, a challenger's,
+the challenger condition: below, a seed *passes* if it meets both. The
+seed rule (`evaluation.finalist_seeds`): a recipe is promotable if all of
+seeds 0-4 pass; at 4 of 5, seeds 5-9 are trained and it needs 8 of the 10;
 at 3 of 5 or fewer it isn't promotable. A closed-form model's one fit
 passes or doesn't. While a recipe at 4 of 5 lacks its extra seeds there is
 no decision. A recipe's skill is the median mean CRPS of its seeds that
-pass the gate, and a seed's *strict fraction* the share of its pooled
+pass, and a seed's *strict fraction* the share of its pooled
 rollouts usable under a stability limit of 1.5 instead of 2. The
 promotable recipes rank by their skill, lower first, except that those
 within 0.005 of the best one's are tied (`evaluation.finalist_ties`) and
@@ -590,7 +606,7 @@ rank by:
 The other recipes rank below them, the ones short of promotable by the
 share of their seeds that pass, then by the median of their seeds'
 scores. The winner is the best-ranked promotable recipe. It serves, of its
-seeds that pass the gate and lie within 0.005 of the best of them, the
+seeds that pass and lie within 0.005 of the best of them, the
 one with the lowest mean CRPS among those whose strict fraction isn't
 0.08 or more below the highest of theirs.
 
@@ -617,9 +633,9 @@ a flip that remains is recorded in the promotion's pull request.
 - the CRPS skill scores against the probabilistic and the context
   climatology, and the spread-skill ratio ([Forecast
   scores](#forecast-scores));
-- each rollout's energy and enstrophy against the real flow's level
-  ([Energy and enstrophy against the real
-  flow](#energy-and-enstrophy-against-the-real-flow));
+- each rollout's energy and enstrophy against the real flow's level,
+  beyond the challenger condition's medians ([Energy and enstrophy
+  against the real flow](#energy-and-enstrophy-against-the-real-flow));
 - the pooled rollouts' time spectra (`val.rollout_temporal_*`,
   `val.rollout_u_y_*`), the drift band over the 4 windows covering a
   rollout, the slow-variability ratio, the CRPS to the end of the data
@@ -943,10 +959,10 @@ incumbent included, so the gate would fail and no candidate reach the
 rule's threshold (noise 0.03 at ±5%, 10% and 15% on every window: 0%, 5%
 and 24% usable), and a looser one would be set by the models. A band on
 one side only would let a rollout that lost 78% of its enstrophy pass and
-fail one 15% too energetic. So the scores are reported, neither ranked nor
-gated; a relative guardrail on them (a challenger no more than a margin
-worse than the incumbent) is for the switch to a flow-matching incumbent,
-its numbers then.
+fail one 15% too energetic. So no band holds each rollout to the real
+level; a challenger's typical rollout is held, over its later windows, to
+the level a flow-matching recipe measured before the search reaches
+([The challenger condition](#the-challenger-condition)).
 
 The later windows assume more than the first. No record shows the flow
 past 1248 frames (they start after the simulation's 400-step spin-up), and
@@ -1191,6 +1207,87 @@ them, it would be 0.3377 + 2 x 0.0029 = 0.344. Which one an iterative
 incumbent's limit takes is settled with the gate's other limits for it,
 before one is canonical.
 
+### The challenger condition
+
+The gate's relative limits are the incumbent's scores plus margins, and
+Hankel DMD's are no bar for flow matching: noise 0.03's passing seeds'
+medians are 0.039-0.049 against an energy limit of 0.258, 0.109-0.147
+against 0.715 for the enstrophy, and 0.78-0.81 and 0.73-0.76 against
+2.741 and 2.197 for the spectra, and no usable rollout of theirs exceeds
+a limit even alone. Nothing judged a rollout's energy and enstrophy
+after its first 837 steps. A recipe that heats as it goes, as flow
+matching run 1 does (its windows' median energy 1.02, 1.13, 1.27 and 1.36
+of the level), but with 80% of its rollouts under the stability limit,
+would pass the gate, be served for 3000-step forecasts running ~30% hot,
+and once canonical set the limits from its own scores. The relative
+guardrail had been left for the switch to a flow-matching incumbent, its
+numbers then, which would have chosen them after seeing the winner. So
+the condition was frozen before the search (2026-12-16), from a recipe
+measured before it:
+
+| | energy, later error | enstrophy, later error |
+|---|---|---|
+| noise 0.03 seeds 0-3, each one's pooled median | 0.0880, 0.0746, 0.0912, 0.0878 | 0.2146, 0.2036, 0.1881, 0.2039 |
+| their median (sd) | 0.0879 (0.0074) | 0.2038 (0.0109) |
+| one seed's median, start bootstrap sd | 0.003-0.007 | 0.004-0.011 |
+| **the limit**, their median + 0.03 | **0.118** | **0.234** |
+| noise 0.03 seed 4 (12 of 62 rollouts usable) | 9.19 | 12.23 |
+| Hankel DMD, the incumbent (exempt) | 0.298 | 0.776 |
+
+- **The anchor.** Noise 0.03's level is flow matching's typical one, not
+  a lucky draw: seed 43 and the October noise-0.03 network score 0.09-0.10
+  and 0.18 ([Energy and enstrophy against the real
+  flow](#energy-and-enstrophy-against-the-real-flow)); only run 1, which
+  heats, is far off (0.46 and 0.55). The real flow can't anchor it, its
+  windows staying within 0.7% and 2.3% of the level, which no model comes
+  near; nor can the incumbent, whose 0.298 would admit a recipe 30% too
+  energetic.
+- **The margin.** 0.03 is the gate's margin on the energy and enstrophy
+  errors, and 4 and 2.7 times the sd of the reference seeds' medians,
+  about half of it the rollouts' own noise (the start bootstrap within one
+  network): a retrain of the reference recipe fails it about once in 300
+  at most. The limits aren't a sensitivity knob, as the gate's aren't: each
+  seed is checked, so a recipe near a limit fails in some of its seeds,
+  and the seed rule weighs that.
+- **The statistic.** The median over a seed's pooled rollouts, a blown-up
+  one counting with its error, as the gate's relative scores are pooled
+  (`val.rollout_<quantity>_later_clim_error`, logged since 2026-12-09; a
+  run scored before is refused as a challenger until re-scored). Taken
+  over the usable rollouts only, seeds 0-3's would move by 0.003 at most.
+  A few rollouts running hot pass it, as seed 2's eight do; the strict
+  fraction tells such seeds apart within a tie ([Recipes, not
+  checkpoints](#recipes-not-checkpoints)).
+- **The level it assumes.** The later windows reach past every record,
+  where the level may have moved by about +1.5% (energy) and +8%
+  (enstrophy) ([Energy and enstrophy against the real
+  flow](#energy-and-enstrophy-against-the-real-flow)). For the energy that
+  is half the margin. For the enstrophy it is more, and the reference runs
+  cold: in 47-54 of the 61-62 usable rollouts of seeds 0, 1 and 3 the
+  farthest later window lies below the level (their peak ratio can't reach
+  the level plus that error). A challenger that damps more is compared on
+  the same side, where a moved level cancels; one that runs hot isn't, and
+  if the enstrophy keeps rising as the records' pooled trend does, the
+  condition is stricter on it than the true level would be, by up to that
+  shift. The energy limit carries no such doubt.
+- **The first window.** The gate's own four scores, over the first 837
+  steps, keep Hankel DMD's limits. Limits anchored on the reference seeds
+  the same way (their median plus the margin or twice their sd, the
+  larger: 0.075, 0.157, 0.839 and 0.797) would pass seeds 0-3 as well, but
+  the first-window enstrophy error carries a start noise of 0.013-0.017
+  within one network, so about 2% of a reference-quality recipe's seeds,
+  and one such recipe in nine, would fail by chance; and an energy or
+  enstrophy offset present from the start adds to the later errors anyway.
+- **Closed-form challengers.** Every linear model decays toward the mean
+  flow (latent_linear like Hankel DMD: 0.30 and 0.78), so none can replace
+  Hankel DMD, which stays as the incumbent only: a new served model has to
+  keep the real flow's level over its whole forecast.
+
+On the logged runs the condition fails nothing the gate passes: of the
+reference runs only seed 4 and run 1 fail it, and both fail the usable
+threshold. It guards the search. What becomes of it once an iterative
+model is canonical is settled with the gate's other limits for it, before
+one is.
+
 ### Does the decision survive its numbers?
 
 The rule's numbers were each set by a judgement on the data at hand. The
@@ -1345,7 +1442,7 @@ grew them with:
 | skill horizon: the leads the CRPS stays at or below 0.32, reported | ECMWF's headline score, the lead time at which the CRPSS of 850 hPa temperature falls to 25%; valid prediction time (Vlachas et al. 2020: an error threshold of 0.5, over 100 initial conditions) |
 | CRPS skill score against every 10th training frame | CRPSS against a probabilistic climatology (WeatherBench 2: the same date of 30 past years) |
 | energy, enstrophy and spectrum distances | physical-consistency checks; WeatherBench 2 uses spectra to expose blurring |
-| usable 3000-step rollouts, climatological drift band | long-run stability and bias of the long-term mean, as climate emulators are judged (ACE, Watt-Meyer et al. 2023) |
+| usable 3000-step rollouts, climatological drift band; a challenger's energy and enstrophy in the later windows | long-run stability, as climate emulators are judged (ACE, Watt-Meyer et al. 2023); ACE also scores the bias of the whole run's time-mean fields, which here only the bulk flow's band (the first 837 steps) and the challenger condition (the energy and enstrophy levels later) approach |
 | bootstrap interval over the starts | circular block bootstrap (Künsch 1989; Politis & Romano 1992) |
 | decide on validation, read test once, report every seed | selection bias in model evaluation (Cawley & Talbot 2010); variance in ML benchmarks (Bouthillier et al. 2021) |
 | the gate against the incumbent, with margins | a champion/challenger comparison with non-inferiority margins |
@@ -1477,6 +1574,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-14 | #125 | Finalists are recipes judged by their seeds. The seed rule was first 4 of 5, with the passing share a sensitivity knob (neighbours 3 and 5 of 5, set before the seeds were trained); on the seeds the 5-of-5 neighbour flipped the decision to Hankel DMD, and the knob was then dropped for a reason true of every recipe at 4 of 5, but after seeing it flip, the move the check forbids. The extra-seed rule replaced both before any search used them. | Seeds of one recipe differ as much as recipes do. |
 | 2026-12-15 | #132 | A recipe's skill is the median CRPS of its seeds that pass the gate, not of all of them; promotable recipes within 0.005 of the best tie and rank by the share of their seeds that pass, the strict fraction (usable under a stability limit of 1.5), the incumbent, then the CRPS; the served seed is chosen the same way among the passing seeds within the margin, not as the one with the lowest CRPS; the margin is a sensitivity knob (0.0025, 0.0075). | Among passing seeds the CRPS differs by start noise, while their long rollouts don't; the most skilful seed was the one that fails. |
 | 2026-12-16 | #133 | Within the CRPS margin a strict fraction breaks the tie only by a lead of 0.08 or more (5 of 62 rollouts), for the recipes and the served seed; the share of a recipe's seeds that pass no longer breaks ties; a flip calls for the extra seeds of the recipes in it that lack them and one re-run, then the base rule decides, a remaining flip recorded with the promotion (cross-validation leaves the procedure). | A one-rollout lead could overturn a CRPS lead, and 5 of 5 against 8 of 10 seeds is no difference beyond the noise (Fisher p = 0.52); the flips the margin adds called for cross-validation that isn't built, with no bound on what they cost. |
+| 2026-12-16 | #134 | A challenger's seeds must keep the median over their pooled rollouts of the later-window energy and enstrophy errors against the real flow's level within 0.118 and 0.234, frozen from flow matching noise 0.03's passing seeds (their median plus 0.03); the incumbent is exempt. The guardrail on these scores had been left for the switch to a flow-matching incumbent, its numbers then. | Hankel DMD's limits can't bind on flow matching, and a guardrail set at the switch would take its numbers from the winner. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all

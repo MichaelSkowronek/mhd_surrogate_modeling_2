@@ -19,7 +19,12 @@ seeds of the recipes in it that lack them, which the report names too;
 with them in, re-run once, and the base rule decides. The canonical
 model's finalist is named with --incumbent: tied with a challenger whose
 strict fraction leads by less than the gap, it stays
-(`evaluation.finalist_ties`).
+(`evaluation.finalist_ties`). Every other finalist is a challenger, whose
+seeds must meet the challenger condition besides the gate
+(`evaluation.challenger`: their pooled rollouts' later-window energy and
+enstrophy errors against the real flow's level); a run scored before
+those were logged (2026-12-09) is refused as a challenger: re-score its
+checkpoint.
 
 Every run must have been scored under the config's stability and band
 limits (its logged params), its rollouts judged against the same stability
@@ -296,6 +301,7 @@ def main() -> None:
         seeds,
         check,
         dict(evaluation.gate.max_scores),
+        dict(evaluation.challenger.max_scores),
     )
     check_reproduced(report, logged)
     print(
@@ -305,7 +311,8 @@ def main() -> None:
         f"the strict fraction at {base.strict_max_ratio:g}, then the incumbent, then the "
         "CRPS); neighbours one at a "
         f"time: {neighbours}; seed rule: all {seeds.first} seeds pass, or {seeds.extend_at} "
-        f"and {seeds.min_total} of {seeds.first + seeds.extra} with the extra ones"
+        f"and {seeds.min_total} of {seeds.first + seeds.extra} with the extra ones; a "
+        f"challenger's seeds also within {dict(evaluation.challenger.max_scores)}"
     )
     print(
         "fraction and stable: a checkpoint's pooled rollouts' usable fraction and median "

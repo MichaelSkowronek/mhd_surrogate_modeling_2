@@ -29,7 +29,7 @@ slow-variability ratio (how much the bulk flow wanders on slow time scales
 against the real flow) and the energy and enstrophy errors over the first
 window against the validation truth.
 
-And, reported only (2026-12-09), the energy and the enstrophy against the
+And, reported (2026-12-09), the energy and the enstrophy against the
 real flow's level (the climatology's `quantity_level`): over the first
 window, which the records about span, and the farthest of the later
 windows, which assumes the level holds past them (no record shows the
@@ -37,7 +37,11 @@ flow past 1248 frames). Not a band in the check: the real flow's windows
 stay within a few percent of the level, no model's rollouts come near
 that, so a band from the real flow would leave no model usable, the
 incumbent included, and a looser one would be set by the models
-(docs/evaluation.md, "Energy and enstrophy against the real flow").
+(docs/evaluation.md, "Energy and enstrophy against the real flow"). A
+challenger's median over its pooled rollouts of the later-window errors
+is held to a reference recipe's level in the decision between finalists
+instead (since 2026-12-16; `sensitivity.py`, docs/evaluation.md, "The
+challenger condition").
 
 Early stopping imports this module (`selection.py`), so the DVC `train`
 stage depends on it: NumPy and the device reductions only.

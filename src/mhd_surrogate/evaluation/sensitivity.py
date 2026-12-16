@@ -62,6 +62,20 @@ Iterative or closed-form, a checkpoint's pooled rollouts are its
 network's own, from every start, so neither its training window nor
 early stopping's guard on an epoch's own rollouts enters.
 
+A challenger's checkpoint, any finalist's but the incumbent's, also
+meets the challenger condition or fails (`challenger_max_scores`,
+`evaluation.challenger`; since 2026-12-16): the median over its pooled
+rollouts of the energy and the enstrophy error in their later windows
+against the real flow's level (`usable.rollout_scores`'
+`<quantity>_later_clim_error`) within limits frozen before the search
+from a reference recipe's seeds, so that the search's winner doesn't set
+its own bar. The incumbent is exempt: Hankel DMD's rollouts decay to a
+fraction of the real level, as every closed-form model's do, which is
+also why the condition isn't one of the gate's limits while it is
+canonical. A checkpoint that fails the condition fails as one that fails
+the gate does: it counts against its recipe under the seed rule and is
+never served.
+
 The decision (`decide`) is between the recipes. Whether a recipe is
 promotable follows the seed rule (`SeedRule`, fixed before any search
 used it): all of seeds 0-4 pass the gate, or 4 of them do and, with seeds
@@ -476,6 +490,7 @@ def judge(
     check: UsableCheck,
     max_scores: Mapping[str, float],
     n_forecasts: int,
+    challenger_max_scores: Mapping[str, float] | None = None,
 ) -> Judgement:
     """`checkpoint` under `settings` (see the module docstring): `check`,
     the one its rollouts were scored under, with the setting's stability
@@ -484,7 +499,10 @@ def judge(
     `n_forecasts` rollouts (the most any checkpoint is ranked on, so that
     every one is weighted alike). Its strict fraction is the share of its
     rollouts in the setting's band whose peak ratio is within
-    `settings.strict_max_ratio`."""
+    `settings.strict_max_ratio`. A challenger's checkpoint also fails if a
+    pooled median exceeds its `challenger_max_scores` limit (the challenger
+    condition; none for the incumbent's), each such failure marked as the
+    condition's."""
     scored_ratio = check.max_ratio
     check = replace(check, max_ratio=settings.max_ratio, max_offset=settings.max_offset)
     pooled = rejudged(checkpoint.pooled, check, checkpoint.steps, scored_ratio)
@@ -506,9 +524,28 @@ def judge(
     )
     gated = {FRACTION: fraction}
     for key in max_scores:
-        gated[key] = member_median([r[key.removeprefix("rollout_")] for r in pooled])
+        gated[key] = pooled_median(checkpoint.name, pooled, key)
     failures = gate_failures(gated, max_scores, {FRACTION: settings.usable_threshold})
+    challenger = dict(challenger_max_scores or {})
+    medians = {key: pooled_median(checkpoint.name, pooled, key) for key in challenger}
+    failures += [f"challenger condition: {f}" for f in gate_failures(medians, challenger)]
     return Judgement(fraction, stable_steps, known, strict, crps, score, failures)
+
+
+def pooled_median(name: str, rollouts: Sequence[Mapping[str, float]], key: str) -> float:
+    """The pooled score `key` (`rollout_<score>`) of the checkpoint `name`:
+    the median over its `rollouts` of each one's `<score>`, a NaN counting
+    as the worst (`metrics.member_median`, as the scoring pools them).
+    Refused if a rollout doesn't log it: scored before the score existed,
+    the checkpoint needs re-scoring."""
+    score = key.removeprefix("rollout_")
+    missing = sum(score not in r for r in rollouts)
+    if missing:
+        raise ValueError(
+            f"{name}: {missing} of its {len(rollouts)} pooled rollouts don't log {score} "
+            "(scored before it was): re-score the checkpoint"
+        )
+    return member_median([r[score] for r in rollouts])
 
 
 def decide(
@@ -517,20 +554,30 @@ def decide(
     seeds: SeedRule,
     check: UsableCheck,
     max_scores: Mapping[str, float],
+    challenger_max_scores: Mapping[str, float] | None = None,
 ) -> Decision:
     """The decision between `finalists` under `settings` and the seed rule
-    `seeds` (see the module docstring): every checkpoint `judge`d, each
-    recipe `recipe_judgement`, the promotable recipes within the CRPS
-    margin of the best first (`tied_recipes`), the rest after them
-    (`recipe_rank`; on a tie, the one listed first), and the first
-    promotable one the winner, unless a recipe is pending. The order among
-    checkpoints that fail the gate can rest on a bound of their stable
-    steps; the served one's never does."""
+    `seeds` (see the module docstring): every checkpoint `judge`d, a
+    challenger's (every finalist's but the incumbent's) under the
+    challenger condition `challenger_max_scores` too, each recipe
+    `recipe_judgement`, the promotable recipes within the CRPS margin of
+    the best first (`tied_recipes`), the rest after them (`recipe_rank`; on
+    a tie, the one listed first), and the first promotable one the winner,
+    unless a recipe is pending. The order among checkpoints that fail the
+    gate can rest on a bound of their stable steps; the served one's never
+    does."""
     names = [f.name for f in finalists]
     if not finalists or len(set(names)) != len(names):
         raise ValueError(f"the finalists need distinct names, got {names}")
     if sum(f.incumbent for f in finalists) > 1:
         raise ValueError("at most one finalist is the incumbent")
+    challenger = dict(challenger_max_scores or {})
+    shared = sorted(set(challenger) & set(max_scores))
+    if shared:
+        raise ValueError(
+            f"{shared} are limits of both the gate and the challenger condition: one score, "
+            "one limit"
+        )
     checkpoints = [c for f in finalists for c in f.checkpoints]
     if any(not f.checkpoints for f in finalists):
         raise ValueError("every finalist needs a checkpoint")
@@ -546,7 +593,17 @@ def decide(
     n_forecasts = max(len(c.pooled) for c in checkpoints)
     judgements = {
         f.name: recipe_judgement(
-            {c.name: judge(c, settings, check, max_scores, n_forecasts) for c in f.checkpoints},
+            {
+                c.name: judge(
+                    c,
+                    settings,
+                    check,
+                    max_scores,
+                    n_forecasts,
+                    None if f.incumbent else challenger,
+                )
+                for c in f.checkpoints
+            },
             seeds,
             settings.crps_margin,
             settings.strict_min_gap,
@@ -681,12 +738,18 @@ def sensitivity(
     seeds: SeedRule,
     check: UsableCheck,
     max_scores: Mapping[str, float],
+    challenger_max_scores: Mapping[str, float] | None = None,
 ) -> SensitivityReport:
     """The decision between `finalists` under the base rule and each of its
-    one-knob `variants`, the seed rule `seeds` the same in all."""
+    one-knob `variants`, the seed rule `seeds`, the gate's `max_scores` and
+    the challenger condition `challenger_max_scores` the same in all (no
+    variant moves a pooled median or its limit)."""
     return SensitivityReport(
         [
-            (label, decide(finalists, settings, seeds, check, max_scores))
+            (
+                label,
+                decide(finalists, settings, seeds, check, max_scores, challenger_max_scores),
+            )
             for label, settings in variants(base, neighbours)
         ]
     )
