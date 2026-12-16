@@ -43,8 +43,9 @@ models closer than that aren't reliably different. The multi-start
 skill uses the one 917-frame trajectory better, not more: its starts'
 events are that trajectory's events. Leave-one-dataset-out
 cross-validation over the 8 non-test datasets would give a spread instead
-of a single number. At one training per fold it is kept for finalists the
-rule can't tell apart ([Does the decision survive its
+of a single number. At one training per fold it stays outside the
+decision: finalists the rule can't tell apart get their extra seeds
+instead ([Does the decision survive its
 numbers?](#does-the-decision-survive-its-numbers)). A second validation
 dataset would cost a seventh of the training data and reset every
 comparison.
@@ -580,16 +581,18 @@ promotable recipes rank by their skill, lower first, except that those
 within 0.005 of the best one's are tied (`evaluation.finalist_ties`) and
 rank by:
 
-1. the share of their seeds that pass the gate;
-2. the median strict fraction of their seeds that pass, higher first;
-3. the incumbent first;
-4. their skill.
+1. their median strict fraction over their seeds that pass, but only by a
+   lead of at least 0.08 (5 of 62 rollouts): a tied recipe that far below
+   the highest ranks below the others;
+2. the incumbent first;
+3. their skill.
 
 The other recipes rank below them, the ones short of promotable by the
 share of their seeds that pass, then by the median of their seeds'
 scores. The winner is the best-ranked promotable recipe. It serves, of its
 seeds that pass the gate and lie within 0.005 of the best of them, the
-one with the highest strict fraction, then the lowest mean CRPS.
+one with the lowest mean CRPS among those whose strict fraction isn't
+0.08 or more below the highest of theirs.
 
 **The sensitivity check** (`scripts/evaluation/check_sensitivity.py`).
 Before a search's winner is promoted, the decision between its finalists
@@ -601,7 +604,9 @@ margin (0.005 to 0.0025 and 0.0075; the evaluation config's
 under any neighbour, the finalists are inseparable at the rule's
 resolution, which calls for more evidence, never for the setting that
 gives the preferred winner, and the neighbours aren't moved after a
-result.
+result. The evidence is fixed: each recipe in a flip that lacks seeds 5-9
+gets them, and the check is re-run once. Then the base rule decides, and
+a flip that remains is recorded in the promotion's pull request.
 
 **Reported, neither ranked nor gated:**
 
@@ -1138,27 +1143,43 @@ runs hot under 1.5: 8 of its usable rollouts sit 22-69% above the real
 flow's energy level in a later window (peak ratios 1.36-1.91), where the
 other passing seeds stay within 17%. The strict fraction's limit is the
 stability limit's lower neighbour, a stricter "usable" that no real flow
-comes near; under 1.25 and 1.75 too, seed 1 comes first and seed 2 last. The tie-breaks
-come in that order because reliability across retrains matters first (a
-recipe passing 5 of 5 over one at 8 of 10), then how far a recipe's
-networks stay from the stability limit; and the incumbent stays on a tie
-in every respect, so that a switch never rests on a lead within the
-noise. The later-window energy and enstrophy errors could break ties too,
+comes near; under 1.25 and 1.75 too, seed 1 comes first and seed 2 last.
+
+**A tie-break acts only beyond its own noise** (since 2026-12-16). A
+strict fraction is a share of 62 rollouts (31 for a deterministic model),
+so it has noise of its own: 61 against 62 is one rollout, and would
+otherwise overturn a CRPS lead of up to 0.005. Seed 2's six strict
+failures come from six different starts, so the rollouts count as
+independent draws. Against a seed with all 62, Fisher's exact test puts
+56 of 62 at p = 0.03, 58 at 0.12 and 59 at 0.24, and two binomial
+standard errors of the difference between two shares of 62 are 0.078 at
+a usable rate of 0.95 (0.061 at 0.97). A strict fraction therefore breaks
+the tie only when it leads by 0.08 or more: 5 of 62 rollouts, 3 of 31.
+Below that the incumbent stays, so that a switch never rests on a lead
+within the noise, and failing that the CRPS decides, small as its lead
+is, since nothing else separates them. Seed 2's lag, 0.097, clears the
+gap; a lag of one to four rollouts doesn't. The share of a recipe's
+seeds that pass doesn't break ties at all: among promotable recipes it
+is 5 of 5, 9 of 10 or 8 of 10, and 5 of 5 against 8 of 10 gives Fisher
+p = 0.52. Reliability across retrains is the seed rule's to judge, and it
+already has. The later-window energy and enstrophy errors could break ties too,
 but they reach beyond every record ([Energy and enstrophy against the real
 flow](#energy-and-enstrophy-against-the-real-flow)) and runs scored before
 2026-12-09 don't log them. The margin is one of the rule's numbers, and
 the sensitivity check moves it to one and three standard errors: a
-decision that changes with it is one where the CRPS and the tie-break
-disagree inside the noise.
+decision that changes with it is one where the CRPS and a tie-break lead
+beyond its noise disagree. The gap and the strict limit aren't moved:
+they act only inside the margin, which is.
 
 **The served seed.** The served seed is chosen as the recipes are: of the
-passing seeds within the margin of the best, the one with the highest
-strict fraction, then the lowest CRPS. As far as the CRPS goes, the
-choice between passing seeds rests on start noise; as far as the long
-rollouts go, it doesn't. Noise 0.03 serves seed 1 either way, under any
-margin from 0 to 0.012, but under the earlier rule (the passing seed with
-the lowest CRPS) a gap of 0.0023 the other way would have served seed 2.
-The test evaluation lists every seed beside it.
+passing seeds within the margin of the best, the ones whose strict
+fraction is less than 0.08 below the highest of theirs, and of those the
+one with the lowest CRPS. As far as the CRPS goes, the choice between
+passing seeds rests on start noise; as far as the long rollouts go, it
+doesn't. Noise 0.03 serves seed 1 either way, under any margin from 0 to
+0.012 and any gap from 0.05 to 0.11, but under the earlier rule (the
+passing seed with the lowest CRPS) a gap of 0.0023 the other way would
+have served seed 2. The test evaluation lists every seed beside it.
 
 **The skill limit.** The served seed's own score is the best of the
 passing seeds', below a typical draw, which is why an iterative
@@ -1186,11 +1207,12 @@ side:
 The skill itself has no threshold to move: it is the mean CRPS over every
 lead every start reaches. The margin says which of its differences
 decide, and moving it shows a decision where the CRPS and the tie-break
-disagree inside the noise: a recipe ahead on the tie-break and behind on
-the CRPS by 0.0025 to 0.0075 wins under some of the three margins and
-loses under the others. The strict fraction's limit (1.5) isn't moved: it
-acts only inside the margin, and under 1.25 and 1.75 too the reference
-seeds' served one comes first and the hot one last. The stability limit's
+disagree: a recipe 0.08 or more ahead on the strict fraction and behind
+on the CRPS by 0.0025 to 0.0075 wins under some of the three margins and
+loses under the others. The strict fraction's limit (1.5) and gap (0.08)
+aren't moved: they act only inside the margin, and under limits of 1.25
+and 1.75 and gaps of 0.05 and 0.11 too the reference seeds' served one
+stays the same. The stability limit's
 neighbours rest on a measurement: no real flow's 100-frame mean exceeds
 1.03 times the validation truth's largest, blow-ups go far past 3 (the
 U-Net's reach 30 times here), and flow matching sits in between: half of
@@ -1224,6 +1246,29 @@ The same winner serving another of its seeds under a neighbour is
 reported, not a flip. A neighbour that puts a recipe at 4 of 5 without its
 extra seeds leaves no winner there: a flip whose evidence is those seeds.
 A decision that holds doesn't make the winner better than its scores.
+
+**What a flip calls for** (since 2026-12-16). The evidence is fixed before
+the search, so that a flip can't be answered by whatever gives the
+preferred winner, and it is bounded. Each recipe in a flip (the base
+winner and the neighbour's winner, or the recipes pending under it) that
+lacks seeds 5-9 gets them, about 1 hour 40 minutes a recipe with the code
+that exists (`check_sensitivity.py` names them), and the check is re-run
+once. Then the base rule decides, and a flip that remains is recorded in
+the promotion's pull request. Extra seeds settle a flip that noise made,
+not a real trade-off. Two recipes 0.0025-0.0075 apart on the CRPS land in
+the margin's flip band by chance; with ten seeds each, how often a flip
+recurs depends on the true gap:
+
+| true CRPS gap | in the flip band, 5 seeds each | 10 seeds each |
+|---|---|---|
+| 0 | 27% | 11% |
+| 0.002 | 43% | 38% |
+| 0.004 | 69% | 82% |
+
+A true gap of 0.004 is a trade-off between skill and the long rollouts,
+which more seeds only measure better: the base rule, whose margin was
+chosen for this, settles it. Cross-validation over the realizations, at
+one training per fold and not built, stays outside the decision.
 
 Re-decided at the recipe level on the reference runs (`check_sensitivity.py
 --finalist noise003=<five runs> --finalist hankel_dmd=<run> --incumbent
@@ -1357,8 +1402,9 @@ Where it departs from them, and why:
   conditions and WeatherBench 2 a year of start times; the 31 starts here
   share one 917-frame trajectory's events. That is the largest gap, one of
   sample size rather than of metrics. Cross-validation over the
-  realizations is the remedy, kept for finalists the rule can't tell apart
-  (the sensitivity check says when), at one training per fold.
+  realizations is the remedy, at one training per fold, kept outside the
+  decision: finalists the sensitivity check can't tell apart get their
+  extra seeds instead.
 
 One criticism from that literature applies here. The rule grew pull request
 by pull request ([decision log](#decision-log)), each change a response to
@@ -1430,6 +1476,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-09 | #124 | Rollouts' energy and enstrophy against the real flow's level are reported. | No band from the real flow fits any model. |
 | 2026-12-14 | #125 | Finalists are recipes judged by their seeds. The seed rule was first 4 of 5, with the passing share a sensitivity knob (neighbours 3 and 5 of 5, set before the seeds were trained); on the seeds the 5-of-5 neighbour flipped the decision to Hankel DMD, and the knob was then dropped for a reason true of every recipe at 4 of 5, but after seeing it flip, the move the check forbids. The extra-seed rule replaced both before any search used them. | Seeds of one recipe differ as much as recipes do. |
 | 2026-12-15 | #132 | A recipe's skill is the median CRPS of its seeds that pass the gate, not of all of them; promotable recipes within 0.005 of the best tie and rank by the share of their seeds that pass, the strict fraction (usable under a stability limit of 1.5), the incumbent, then the CRPS; the served seed is chosen the same way among the passing seeds within the margin, not as the one with the lowest CRPS; the margin is a sensitivity knob (0.0025, 0.0075). | Among passing seeds the CRPS differs by start noise, while their long rollouts don't; the most skilful seed was the one that fails. |
+| 2026-12-16 | #133 | Within the CRPS margin a strict fraction breaks the tie only by a lead of 0.08 or more (5 of 62 rollouts), for the recipes and the served seed; the share of a recipe's seeds that pass no longer breaks ties; a flip calls for the extra seeds of the recipes in it that lack them and one re-run, then the base rule decides, a remaining flip recorded with the promotion (cross-validation leaves the procedure). | A one-rollout lead could overturn a CRPS lead, and 5 of 5 against 8 of 10 seeds is no difference beyond the noise (Fisher p = 0.52); the flips the margin adds called for cross-validation that isn't built, with no bound on what they cost. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all
