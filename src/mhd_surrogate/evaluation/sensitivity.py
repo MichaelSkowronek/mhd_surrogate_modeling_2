@@ -82,26 +82,37 @@ recipe with skill it can't serve; how often its seeds pass is the seed
 rule's to judge. The promotable recipes whose skill lies within the CRPS
 margin of the best one's are tied (`Decision.tied`): the margin is two
 standard errors of the difference between two recipes' medians over five
-seeds, so the CRPS can't order them. They rank by the share of their
-checkpoints that pass, then by the median over the passing ones of the
-strict fraction, then the incumbent first (a challenger tied with it in
-every respect doesn't replace it on a lead within the noise), then by
-their skill; the other promotable recipes follow by their skill, then the
-pending ones the same way, the others last by the share that pass, then
-the median of their checkpoints' selection scores. The winner is the
-first promotable recipe, and it serves, of its checkpoints that pass the
-gate and lie within the margin of the best of them, the one with the
-highest strict fraction, then the most skilful (`RecipeJudgement.served`):
-choosing between a recipe's seeds on validation is validation's to do,
-and the test evaluation lists every seed. The incumbent is a finalist like
-the others and passes its own limits by construction.
+seeds, so the CRPS can't order them. A tie-break acts only on a
+difference beyond its own noise (since 2026-12-16): a tied recipe whose
+median strict fraction over its passing checkpoints lies at least the
+strict gap below the highest of theirs (`strict_contenders`; 0.08, 5 of
+62 rollouts) ranks below the others, which rank with the incumbent first
+(a challenger tied with it in every respect doesn't replace it on a lead
+within the noise), then by their skill. The share of a recipe's
+checkpoints that pass doesn't break ties: among promotable recipes it is
+5 of 5, 9 of 10 or 8 of 10, no difference beyond its noise. The other
+promotable recipes follow by their skill, then the pending ones the same
+way, the others last by the share that pass, then the median of their
+checkpoints' selection scores. The winner is the first promotable recipe,
+and it serves, of its checkpoints that pass the gate and lie within the
+margin of the best of them, the ones whose strict fraction lies less than
+the gap below the highest of theirs, and of those the most skilful
+(`RecipeJudgement.served`): choosing between a recipe's seeds on
+validation is validation's to do, and the test evaluation lists every
+seed. The incumbent is a finalist like the others and passes its own
+limits by construction.
 
 The base rule decides. A different winning recipe under a neighbouring
 setting (or none, a recipe pending there) says the finalists are
-inseparable at the rule's resolution, which calls for more evidence
-(cross-validation over the realizations; a recipe's extra seeds), not for
-the setting that gives the preferred answer. Another seed of the winner
-served is reported apart (`SensitivityReport.served_changes`).
+inseparable at the rule's resolution, which calls for more evidence, not
+for the setting that gives the preferred answer. The evidence is fixed in
+advance (`SensitivityReport.extra_seeds_needed`): each recipe in a flip
+that lacks its extra seeds gets them, and once every one has them the
+base rule decides, a flip that remains recorded with the promotion. Extra
+seeds settle a flip that noise made, not a real trade-off between skill
+and the long rollouts, which more seeds only measure better, so the
+procedure stops there. Another seed of the winner served is reported
+apart (`SensitivityReport.served_changes`).
 """
 
 from __future__ import annotations
@@ -131,6 +142,9 @@ NOT_PROMOTABLE = "not promotable"
 # the device its checkpoint was scored on (the CPU's and the GPU's validation
 # references agree to 1e-8, 2026-12-08).
 REFERENCE_RTOL = 1e-6
+# How far below the strict gap a lag may lie from rounding alone (1 - 0.92
+# is 0.07999999999999996 in float64).
+GAP_ROUNDING = 1e-12
 
 
 @dataclass(frozen=True)
@@ -139,16 +153,18 @@ class RuleSettings:
     for the last two): the threshold of the usable fraction (in the ranking
     and the gate), the stability limit (`UsableCheck.max_ratio`), the drift
     band's offset limit, the CRPS margin within which finalists tie
-    (`crps_margin`) and the stricter stability limit of the strict fraction
-    that breaks the tie (`strict_max_ratio`, at most the stability limit).
-    A variant moves one of the `KNOBS`; the strict limit isn't one: it
-    acts only inside the margin, which is."""
+    (`crps_margin`), the stricter stability limit of the strict fraction
+    that breaks the tie (`strict_max_ratio`, at most the stability limit)
+    and how far one strict fraction must lie below another to lose the tie
+    (`strict_min_gap`). A variant moves one of the `KNOBS`; the strict
+    limit and gap aren't: they act only inside the margin, which is."""
 
     usable_threshold: float
     max_ratio: float
     max_offset: float
     crps_margin: float
     strict_max_ratio: float
+    strict_min_gap: float
 
     def __post_init__(self) -> None:
         # Above a half, a checkpoint reaching it has its median stable steps
@@ -165,6 +181,8 @@ class RuleSettings:
                 f"strict_max_ratio must be in (0, max_ratio = {self.max_ratio:g}], got "
                 f"{self.strict_max_ratio}"
             )
+        if not 0 < self.strict_min_gap <= 1:
+            raise ValueError(f"strict_min_gap must be in (0, 1], got {self.strict_min_gap}")
 
 
 @dataclass(frozen=True)
@@ -334,6 +352,22 @@ class SensitivityReport:
         """The variants under which another finalist wins (or none does,
         or a recipe needs its extra seeds)."""
         return [label for label, d in self.decisions[1:] if d.winner != self.base.winner]
+
+    def extra_seeds_needed(self, seeds: SeedRule) -> list[str]:
+        """The recipes a flip calls for the extra seeds of, in the base
+        rule's order: the base winner and each flip's winner, or the
+        recipes pending under it, that have only their first seeds (a
+        closed-form fit has none to add). Empty, the flips that remain
+        don't change the decision: the base rule's stands."""
+        involved = set()
+        for _, decision in self.decisions[1:]:
+            if decision.winner != self.base.winner:
+                involved.update({self.base.winner, decision.winner, *decision.pending})
+        return [
+            name
+            for name in self.base.order
+            if name in involved and len(self.base.judgements[name].checkpoints) == seeds.first
+        ]
 
     def served_changes(self) -> list[str]:
         """The variants under which the same finalist wins but serves
@@ -515,11 +549,12 @@ def decide(
             {c.name: judge(c, settings, check, max_scores, n_forecasts) for c in f.checkpoints},
             seeds,
             settings.crps_margin,
+            settings.strict_min_gap,
             incumbent=f.incumbent,
         )
         for f in finalists
     }
-    tied = tied_recipes(judgements, settings.crps_margin)
+    tied = tied_recipes(judgements, settings.crps_margin, settings.strict_min_gap)
     rest = sorted((n for n in names if n not in tied), key=lambda n: recipe_rank(judgements[n]))
     order = tied + rest
     pending = [name for name in order if judgements[name].pending]
@@ -533,13 +568,15 @@ def recipe_judgement(
     judgements: Mapping[str, Judgement],
     seeds: SeedRule,
     margin: float,
+    min_gap: float,
     incumbent: bool = False,
 ) -> RecipeJudgement:
     """A recipe from its checkpoints' `judgements` (in seed order): its
     verdict under `seeds`, its skill the median mean CRPS of the ones that
     pass the gate (a NaN, a forecast that blew up, counting as the worst),
     their median strict fraction (both NaN if none passes), and the
-    checkpoint it serves (`served_checkpoint` within `margin`)."""
+    checkpoint it serves (`served_checkpoint` within `margin`, by
+    `min_gap`)."""
     passing = [j for j in judgements.values() if j.passes]
     return RecipeJudgement(
         checkpoints=dict(judgements),
@@ -550,14 +587,17 @@ def recipe_judgement(
         if passing
         else math.nan,
         incumbent=incumbent,
-        served=served_checkpoint(judgements, margin),
+        served=served_checkpoint(judgements, margin, min_gap),
     )
 
 
-def served_checkpoint(judgements: Mapping[str, Judgement], margin: float) -> str | None:
+def served_checkpoint(
+    judgements: Mapping[str, Judgement], margin: float, min_gap: float
+) -> str | None:
     """The checkpoint a recipe serves: of its `judgements` that pass the
     gate, the ones whose mean CRPS lies within `margin` of the lowest of
-    theirs, and of those the one with the highest strict fraction, then
+    theirs, of those the `strict_contenders` (their strict fraction less
+    than `min_gap` below the highest of theirs), and of those the one with
     the lowest mean CRPS (on a tie, the one listed first); None if none
     passes."""
     passing = [name for name, j in judgements.items() if j.passes]
@@ -565,32 +605,44 @@ def served_checkpoint(judgements: Mapping[str, Judgement], margin: float) -> str
         return None
     best = min(_skill(judgements[name].crps) for name in passing)
     within = [name for name in passing if _skill(judgements[name].crps) <= best + margin]
-    return min(
-        within,
-        key=lambda name: (-judgements[name].strict_fraction, _skill(judgements[name].crps)),
-    )
+    strict = {name: judgements[name].strict_fraction for name in within}
+    contenders = strict_contenders(strict, min_gap)
+    return min(contenders, key=lambda name: _skill(judgements[name].crps))
 
 
-def tied_recipes(recipes: Mapping[str, RecipeJudgement], margin: float) -> list[str]:
+def tied_recipes(
+    recipes: Mapping[str, RecipeJudgement], margin: float, min_gap: float
+) -> list[str]:
     """The promotable `recipes` whose skill lies within `margin` of the
-    best of theirs, ranked by the share of their checkpoints that pass the
-    gate, then their strict fraction (higher first), then the incumbent
-    first, then their skill (on a tie, the one listed first); empty if none
-    is promotable."""
+    best of theirs: the `strict_contenders` among them (their strict
+    fraction less than `min_gap` below the highest of theirs) first, the
+    incumbent first among those, then by their skill; the rest after them
+    the same way (on a tie, the one listed first). Empty if none is
+    promotable."""
     promotable = [name for name, recipe in recipes.items() if recipe.promotable]
     if not promotable:
         return []
     best = min(_skill(recipes[name].crps) for name in promotable)
     tied = [name for name in promotable if _skill(recipes[name].crps) <= best + margin]
+    contenders = strict_contenders({name: recipes[name].strict_fraction for name in tied}, min_gap)
     return sorted(
         tied,
         key=lambda name: (
-            -recipes[name].passing_share,
-            -recipes[name].strict_fraction,
+            name not in contenders,
             not recipes[name].incumbent,
             _skill(recipes[name].crps),
         ),
     )
+
+
+def strict_contenders(strict: Mapping[str, float], min_gap: float) -> list[str]:
+    """Of the candidates' `strict` fractions (by name), the ones that lie
+    less than `min_gap` below the highest: a smaller lead is within the
+    rollouts' noise, a larger one isn't (the module docstring). In the
+    order given; a lag equal to the gap up to rounding counts as reaching
+    it."""
+    top = max(strict.values())
+    return [name for name, value in strict.items() if top - value < min_gap - GAP_ROUNDING]
 
 
 def recipe_rank(recipe: RecipeJudgement) -> tuple:

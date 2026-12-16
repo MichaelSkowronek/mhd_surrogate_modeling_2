@@ -155,12 +155,16 @@ there. What code and decisions must respect:
   the median mean CRPS of its seeds that pass (a failing seed is never
   served). The promotable recipes rank by it, except that those within
   `evaluation.finalist_ties.crps_margin` (0.005, two standard errors of
-  the difference between two 5-seed medians) of the best are tied and
-  rank by the share of their seeds that pass, then the median strict
-  fraction of those (pooled rollouts usable under a stability limit of
-  1.5), then the incumbent first, then the skill. The winner serves, of
-  its passing seeds within the margin of the best of them, the one with
-  the highest strict fraction, then the lowest CRPS. The start bootstrap
+  the difference between two 5-seed medians) of the best are tied. A
+  tied recipe whose median strict fraction over its passing seeds
+  (pooled rollouts usable under a stability limit of 1.5) lies
+  `strict_min_gap` (0.08, 5 of 62 rollouts) or more below the highest
+  ranks below the others, which rank with the incumbent first, then by
+  the skill: a tie-break acts only on a difference beyond its own noise,
+  and the share of seeds that pass doesn't break ties (the seed rule
+  judges it). The winner serves, of its passing seeds within the margin
+  of the best of them and not 0.08 behind on the strict fraction, the
+  one with the lowest CRPS. The start bootstrap
   (`evaluation/bootstrap.py`, `compare_multistart.py`) compares networks,
   never recipes.
 - Before a search's winner is promoted, the decision between its
@@ -171,11 +175,13 @@ there. What code and decisions must respect:
   each validation logs its rollouts' band scores, `selection_scores`, so a
   run's windows can be re-judged). The base rule decides. If another
   finalist wins under any neighbour, the finalists are inseparable at the
-  rule's resolution: that calls for more evidence (cross-validation over
-  the realizations; a recipe that a neighbour puts at 4 of 5, its extra
-  seeds), never for the setting that gives the preferred winner, and the
-  neighbours aren't moved after a result. Another seed of the winner
-  served under a neighbour is reported.
+  rule's resolution: that calls for more evidence, never for the setting
+  that gives the preferred winner, and the neighbours aren't moved after
+  a result. The evidence is fixed: the extra seeds (5-9) of each recipe
+  in a flip that lacks them, then one re-run, then the base rule decides
+  and a flip that remains is recorded in the promotion's pull request
+  (cross-validation over the realizations isn't part of it). Another seed
+  of the winner served under a neighbour is reported.
 - `scripts/analysis/*.py` scripts read `configs/analysis/split.yaml` (via
   `--config`) and analyze each configured dataset's full recorded length
   (`arr.shape[0]`): datasets are held out whole, so no region within a

@@ -14,9 +14,12 @@ are its own network's. A recipe's runs must be seeds 0 to n - 1 (their
 logged `seed` param), in any order. Logged scores only: no model is loaded
 and no data is read, the climatology aside (the band's channels and its
 other limit). While a recipe at the line lacks its extra seeds there is no
-decision: the report names the seeds to train. The canonical model's
-finalist is named with --incumbent: tied with a challenger in every
-respect, it stays (`evaluation.finalist_ties`).
+decision: the report names the seeds to train. A flip calls for the extra
+seeds of the recipes in it that lack them, which the report names too;
+with them in, re-run once, and the base rule decides. The canonical
+model's finalist is named with --incumbent: tied with a challenger whose
+strict fraction leads by less than the gap, it stays
+(`evaluation.finalist_ties`).
 
 Every run must have been scored under the config's stability and band
 limits (its logged params), its rollouts judged against the same stability
@@ -234,11 +237,17 @@ def print_report(report: SensitivityReport, seeds: SeedRule) -> None:
             f"no decision yet: train {extra} of {', '.join(report.base.pending)} "
             "(the seed rule), then re-run"
         )
-    if flips:
+    needed = report.extra_seeds_needed(seeds)
+    if flips and needed:
         print(
             f"the decision flips under {', '.join(flips)}: the finalists are inseparable at "
-            "the rule's resolution (cross-validation over the realizations; a recipe's extra "
-            "seeds)"
+            f"the rule's resolution; train {extra} of {', '.join(needed)}, then re-run once"
+        )
+    elif flips and not report.base.pending:
+        print(
+            f"the decision flips under {', '.join(flips)} with every recipe's extra seeds in: "
+            f"the base rule's winner, {report.base.winner}, stands; record the flips with the "
+            "promotion"
         )
     elif not report.base.pending:
         print(f"the decision holds under all {len(report.decisions) - 1} neighbouring settings")
@@ -261,6 +270,7 @@ def main() -> None:
         evaluation.drift_band.max_offset,
         evaluation.finalist_ties.crps_margin,
         evaluation.finalist_ties.strict_max_ratio,
+        evaluation.finalist_ties.strict_min_gap,
     )
     seeds = SeedRule(**evaluation.finalist_seeds)
     if dict(evaluation.gate.min_scores) != {FRACTION: base.usable_threshold}:
@@ -291,8 +301,9 @@ def main() -> None:
     print(
         f"base rule: usable threshold {base.usable_threshold:g}, stability limit "
         f"{base.max_ratio:g}, band offset {base.max_offset:g}, CRPS margin "
-        f"{base.crps_margin:g} (ties broken by the share of seeds passing, then the strict "
-        f"fraction at {base.strict_max_ratio:g}, then the incumbent); neighbours one at a "
+        f"{base.crps_margin:g} (ties broken by a lead of at least {base.strict_min_gap:g} in "
+        f"the strict fraction at {base.strict_max_ratio:g}, then the incumbent, then the "
+        "CRPS); neighbours one at a "
         f"time: {neighbours}; seed rule: all {seeds.first} seeds pass, or {seeds.extend_at} "
         f"and {seeds.min_total} of {seeds.first + seeds.extra} with the extra ones"
     )
