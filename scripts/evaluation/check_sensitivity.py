@@ -26,7 +26,11 @@ the gate (`evaluation.challenger`: their pooled rollouts' later-window
 energy and enstrophy errors against the real flow's level, and their
 multi-start skill score against the context climatology, as their
 scoring logged it); a run scored before those were logged (2026-12-09) is
-refused as a challenger: re-score its checkpoint.
+refused as a challenger: re-score its checkpoint. If a challenger wins
+and no flip calls for extra seeds, the report ends with the limits the
+gate gets if it becomes canonical, from its seeds that pass
+(`evaluation.gate_freeze`, `sensitivity.frozen_limits`), as the config's
+`gate` and `challenger`.
 
 Every run must have been scored under the config's stability and band
 limits (its logged params), its rollouts judged against the same stability
@@ -51,17 +55,20 @@ import math
 from pathlib import Path
 
 import numpy as np
+import yaml
 from hydra import compose, initialize_config_dir
 
 import mhd_surrogate.utils.hydra_resolvers  # noqa: F401  (before the config resolves)
 import mlflow
 from mhd_surrogate.evaluation.sensitivity import (
+    CRPS,
     FRACTION,
     Checkpoint,
     Finalist,
     RuleSettings,
     SeedRule,
     SensitivityReport,
+    frozen_limits,
     sensitivity,
 )
 from mhd_surrogate.evaluation.usable import UsableCheck
@@ -102,7 +109,6 @@ def artifact(run_id: str, path: str, tracking_uri: str) -> dict:
     return json.loads(Path(local).read_text())
 
 
-CRPS = "multistart_crps_mean"
 # The logged params of the limits a variant re-judges rollouts against:
 # every run must have scored its rollouts under the config's own.
 LIMITS = ("evaluation.stability.max_ratio", "evaluation.drift_band.max_offset")
@@ -271,6 +277,36 @@ def print_report(report: SensitivityReport, seeds: SeedRule) -> None:
         print(f"gate verdicts change under {label}: {', '.join(names)}")
 
 
+def print_frozen_limits(
+    report: SensitivityReport, finalists: list[Finalist], seeds: SeedRule, evaluation
+) -> None:
+    """The gate's limits if the winner becomes canonical, for a challenger
+    that won with no extra seeds called for."""
+    name = report.base.winner
+    winner = next((f for f in finalists if f.name == name), None)
+    if winner is None or winner.incumbent or report.extra_seeds_needed(seeds):
+        return
+    recipe = report.base.judgements[name]
+    upper, lower = frozen_limits(
+        winner,
+        recipe,
+        dict(evaluation.gate_freeze.margins),
+        evaluation.gate_freeze.seed_sds,
+        dict(evaluation.gate.max_scores),
+        dict(evaluation.gate.min_scores),
+        dict(evaluation.challenger.max_scores),
+        dict(evaluation.challenger.min_scores),
+    )
+    frozen = {
+        "gate": {"max_scores": upper, "min_scores": lower},
+        "challenger": {"max_scores": {}, "min_scores": {}},
+    }
+    print(
+        f"\nif {name} becomes canonical, the evaluation config's limits (frozen from its "
+        f"{recipe.passing} checkpoints that pass):\n{yaml.safe_dump(frozen, sort_keys=False)}"
+    )
+
+
 def main() -> None:
     args = parse_args()
     setup_logging(args.log_level)
@@ -286,10 +322,12 @@ def main() -> None:
         evaluation.finalist_ties.strict_min_gap,
     )
     seeds = SeedRule(**evaluation.finalist_seeds)
-    if dict(evaluation.gate.min_scores) != {FRACTION: base.usable_threshold}:
+    gate_min = dict(evaluation.gate.min_scores)
+    fraction = gate_min.pop(FRACTION, None)
+    if fraction != base.usable_threshold:
         raise ValueError(
-            f"the gate's min_scores {dict(evaluation.gate.min_scores)} aren't the usable "
-            f"threshold {base.usable_threshold} on {FRACTION}, which a variant moves"
+            f"the gate's limit on {FRACTION} ({fraction}) isn't the usable threshold "
+            f"{base.usable_threshold}, which a variant moves"
         )
     check = UsableCheck.from_config(evaluation, cfg.data)
     client = MlflowClient(tracking_uri=args.tracking_uri)
@@ -311,6 +349,7 @@ def main() -> None:
         dict(evaluation.gate.max_scores),
         dict(evaluation.challenger.max_scores),
         dict(evaluation.challenger.min_scores),
+        gate_min,
     )
     check_reproduced(report, logged)
     print(
@@ -332,6 +371,7 @@ def main() -> None:
         "over its checkpoints that pass the gate"
     )
     print_report(report, seeds)
+    print_frozen_limits(report, finalists, seeds, evaluation)
 
 
 if __name__ == "__main__":

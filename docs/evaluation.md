@@ -565,19 +565,23 @@ canonical, only if:
 
 - at least 80% of its pooled rollouts are usable (absolute);
 - the median over its pooled rollouts of the energy and enstrophy errors
-  is no more than 0.03 worse, and of the x and y spectrum distances no more
-  than 0.05 worse, than the incumbent's (relative);
-- once an iterative model is canonical, its multi-start mean CRPS is at
-  most its recipe's median over all its finalist seeds on validation plus
-  twice their standard deviation (for flow matching noise 0.03: 0.3366 +
-  2 x 0.0050 = 0.347). A closed-form canonical model has no skill limit: a
-  retrain reproduces it.
+  and of the x and y spectrum distances is within limits relative to the
+  incumbent's, with margins of 0.03 on the errors and 0.05 on the
+  distances;
+- once an iterative model is canonical, its multi-start mean CRPS is
+  within a relative limit too, with a margin of 0.005, and it meets what
+  the incumbent met as a challenger (below).
 
-The limits are the canonical model's validation scores plus those margins,
-frozen as `gate.max_scores` and `gate.min_scores` in
-`configs/evaluation/default.yaml`. They change only with the next switch,
-or when what a score measures changes (then re-frozen from the same
-model's scores), never to match a retrain.
+A relative limit is the median of the score over the canonical recipe's
+seeds that pass plus the larger of the margin and three standard
+deviations over those seeds (`evaluation.gate_freeze`,
+`sensitivity.frozen_limits`). A closed-form model's is its one fit's score
+plus the margin, and it has no skill limit: a retrain reproduces it. The
+limits are frozen when a model becomes canonical, as `gate.max_scores` and
+`gate.min_scores` in `configs/evaluation/default.yaml`. They change only
+with the next switch, or when what a score measures changes (then
+re-frozen from the same model's scores), never to match a retrain ([The
+gate's limits at a switch](#the-gates-limits-at-a-switch)).
 
 **The challenger condition** (`evaluation.challenger`). A challenger, any
 finalist but the incumbent, passes only if, besides the gate:
@@ -595,7 +599,9 @@ finalist but the incumbent, passes only if, besides the gate:
   frames, 0 in expectation: its dynamics add something to the context.
 
 The limits were frozen before the search and change only when what a
-score measures changes, never to pass a challenger. The incumbent is
+score measures changes, never to pass a challenger. Once a challenger that
+met them is canonical, they move into the gate as they are and hold for it
+and its retrains too. Until then the incumbent is
 exempt, and they aren't the gate's limits: Hankel DMD's rollouts decay to
 0.70 of the energy level and 0.22 of the enstrophy's (0.298 and 0.776),
 and its damped forecast is worse than the context climatology's (-0.104),
@@ -1066,7 +1072,9 @@ errors and 0.05 on the spectrum distances, are about the spread a
 different realization of the flow scores (energy <1%, enstrophy <3%,
 spectrum 0.01-0.03; [How big a score is
 "perfect"?](#how-big-a-score-is-perfect)), so a candidate isn't rejected
-for a difference that is noise.
+for a difference that is noise. Against an iterative incumbent the spread
+of its seeds is part of that noise ([The gate's limits at a
+switch](#the-gates-limits-at-a-switch)).
 
 The bulk-flow band is absolute, not relative to the incumbent: a limit
 relative to an incumbent that damps the domain mean (Hankel DMD: 0.19 and
@@ -1220,16 +1228,6 @@ doesn't. Noise 0.03 serves seed 1 either way, under any margin from 0 to
 passing seed with the lowest CRPS) a gap of 0.0023 the other way would
 have served seed 2. The test evaluation lists every seed beside it.
 
-**The skill limit.** The served seed's own score is the best of the
-passing seeds', below a typical draw, which is why an iterative
-incumbent's skill limit is the recipe's median plus twice the seeds' sd,
-not the served seed's score plus a margin: that would fail a typical
-retrain. The limit still takes the median and sd of all the finalist
-seeds (0.347 for noise 0.03); over the passing ones, as the ranking takes
-them, it would be 0.3377 + 2 x 0.0029 = 0.344. Which one an iterative
-incumbent's limit takes is settled with the gate's other limits for it,
-before one is canonical.
-
 ### The challenger condition
 
 The condition has two parts, both frozen before the search: the energy
@@ -1311,9 +1309,9 @@ measured before it:
 
 On the logged runs the condition fails nothing the gate passes: of the
 reference runs only seed 4 and run 1 fail it, and both fail the usable
-threshold. It guards the search. What becomes of it once an iterative
-model is canonical is settled with the gate's other limits for it, before
-one is.
+threshold. It guards the search. Once a challenger that met it is
+canonical, its limits are the gate's ([The gate's limits at a
+switch](#the-gates-limits-at-a-switch)).
 
 **Skill over the context** (2026-12-16). While the canonical model is
 closed-form the gate has no skill limit, and the only skill a challenger
@@ -1379,6 +1377,87 @@ This part binds only while the canonical model is closed-form: an
 iterative incumbent's skill limit (0.347 for noise 0.03, a skill score of
 0.18 against the context climatology) and its CRPS in the ranking lie far
 beyond it.
+
+### The gate's limits at a switch
+
+When a challenger becomes canonical, the gate's limits are re-frozen from
+its recipe (2026-12-17, before any iterative model was canonical; until
+then the rule took the served seed's physics scores plus the margins, and
+the median CRPS over all the finalist seeds plus twice their sd).
+`check_sensitivity.py` prints them for a winning challenger, as the config
+takes them.
+
+The limits judge two things afterwards: a retrain of the canonical model,
+which is another draw of its recipe, and the next decision, where they
+hold for every challenger's seed and for the incumbent's own seeds again.
+For all of them the noise is the spread between seeds of one recipe, not
+only the spread between realizations of the flow that the margins are
+sized to. For noise 0.03's passing seeds:
+
+| | seeds 0, 1, 2, 3 | median (sd) | margin, in sd | limit |
+|---|---|---|---|---|
+| energy error | 0.039, 0.044, 0.049, 0.045 | 0.0445 (0.0038) | 0.03, 7.9 | 0.0746 |
+| enstrophy error | 0.123, 0.147, 0.109, 0.128 | 0.1254 (0.0157) | 0.03, 1.9 | **0.1727** |
+| spectrum x distance | 0.781, 0.793, 0.811, 0.786 | 0.7893 (0.0134) | 0.05, 3.7 | 0.8393 |
+| spectrum y distance | 0.734, 0.751, 0.763, 0.742 | 0.7465 (0.0120) | 0.05, 4.2 | 0.7965 |
+| mean CRPS | 0.343, 0.337, 0.339, 0.337 | 0.3377 (0.0029) | 0.005, 1.7 | **0.3466** |
+
+The limits are what the rule would freeze from these four seeds; the
+recipe itself isn't promotable without seeds 5-9. In bold, the ones the
+seeds' spread sets. The enstrophy's is wide partly because one network's
+median over 62 rollouts already has a noise of about 0.010.
+
+- **The seeds' median, not the served seed.** With the served seed's
+  score plus the margin, the limit depends on which seed is served: 0.139
+  on the enstrophy had it been seed 2, which fails seed 1 of the same
+  recipe. On the CRPS the served seed is near the best of its recipe by
+  construction, below a typical retrain.
+- **The seeds that pass.** A failing seed is never served and can be
+  arbitrarily far off: with seed 4, whose rollouts blow up, the sd of the
+  later-window energy error is 4.07 instead of 0.007. A promotable recipe
+  has 5 passing seeds, or 8 to 10.
+- **Three standard deviations, not two.** The incumbent's seeds are
+  judged against these limits in the next decision. One failure takes a
+  recipe from 5 of 5 to 4 of 5, which leaves no decision, or from 8 of 10
+  to 7, no longer promotable, so that any promotable challenger would
+  replace it. No value of five can lie more than 2.31 sd above their
+  median, and none of eight more than 2.90, so at three every seed passes
+  (with nine or ten only a seed far off while the rest agree could fail,
+  at up to 3.10 and 3.24). The served seed needs the room too. The
+  `evaluate` stage of a canonical generative model scores it on the CPU,
+  where its rollouts part from the GPU's that the limits came from: seed
+  1's enstrophy error, 0.147, becomes a new draw with a noise of 0.009,
+  above a limit at two sd (0.157) in up to 14% of draws and at three in
+  0.3%.
+- **The larger of it and the margin.** Five seeds estimate an sd to about
+  a third, and seeds that happen to agree would set a limit no retrain
+  meets. On the CRPS the floor is the margin finalists tie within.
+- **The challenger condition as it is.** The later-window limits and the
+  skill over the context become limits of the gate unchanged, as the
+  usable fraction is: absolute, so that the winner doesn't set its own bar
+  on them. The seed rule has just shown how often its recipe meets them,
+  and they no longer need to spare an incumbent that can't. The skill over
+  the context is then implied by the skill limit and kept for simplicity.
+
+What each way of setting the limits does, simulated with normal scores of
+the sds above (200,000 recipes, the limits from 5 passing seeds unless
+noted, the later-window limits fixed, and every seed usable, so that each
+failure counted is a false one):
+
+| | served seed + margin, CRPS median + 2 sd | median + the larger of margin and 2 sd | **and 3 sd (the rule)** |
+|---|---|---|---|
+| an equally good retrain fails the gate | 16% | 8% | **4%** |
+| an equally good recipe is promotable against it | 73% | 91% | **97%** |
+| a recipe 0.03 worse on the enstrophy error is | 20% | 24% | **54%** |
+| one of the incumbent's own seeds fails | 29% | 7% | **0%** |
+| the same, from 8 passing seeds | 43% | 19% | **0%** |
+
+The third row is the price: the gate lets more recipes pass that are
+somewhat worse on the enstrophy, though one still has to win the ranking
+on skill. The sds rest on four seeds of one recipe; were they 1.5 times as
+large, the rule's 4% would be 6% and its 97% about 92%. The numbers aren't
+sensitivity knobs, since they set the gate after a decision, not the
+decision.
 
 ### Does the decision survive its numbers?
 
@@ -1675,6 +1754,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-16 | #133 | Within the CRPS margin a strict fraction breaks the tie only by a lead of 0.08 or more (5 of 62 rollouts), for the recipes and the served seed; the share of a recipe's seeds that pass no longer breaks ties; a flip calls for the extra seeds of the recipes in it that lack them and one re-run, then the base rule decides, a remaining flip recorded with the promotion (cross-validation leaves the procedure). | A one-rollout lead could overturn a CRPS lead, and 5 of 5 against 8 of 10 seeds is no difference beyond the noise (Fisher p = 0.52); the flips the margin adds called for cross-validation that isn't built, with no bound on what they cost. |
 | 2026-12-16 | #134 | A challenger's seeds must keep the median over their pooled rollouts of the later-window energy and enstrophy errors against the real flow's level within 0.118 and 0.234, frozen from flow matching noise 0.03's passing seeds (their median plus 0.03); the incumbent is exempt. The guardrail on these scores had been left for the switch to a flow-matching incumbent, its numbers then. | Hankel DMD's limits can't bind on flow matching, and a guardrail set at the switch would take its numbers from the winner. |
 | 2026-12-16 | #135 | A challenger's seeds must also score at least 0.02 against the context climatology (`multistart_context_crpss_mean`), three standard deviations of a forecast replaying its context frames; the canonical model is a finalist in every decision (`--incumbent` required). The skill scores against both climatologies had been reported only. | Hankel DMD is worse than the context climatology (-0.104), so the only skill bar at the switch, its CRPS, admitted a forecast without dynamics: replaying the context would have replaced it. |
+| 2026-12-17 | #136 | At a switch the gate's relative limits are the median over the new canonical recipe's seeds that pass plus the larger of the margin and three standard deviations over them, the mean CRPS's (margin 0.005) among them; the challenger condition's limits move into the gate unchanged. They were the served seed's physics scores plus the margins, and the median CRPS of all the finalist seeds plus twice their sd; what became of the challenger condition was open. | Seeds of one recipe differ by more than the enstrophy's margin, so the limits would have depended on which seed is served, and the incumbent's own seeds could have failed them in the next decision. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all

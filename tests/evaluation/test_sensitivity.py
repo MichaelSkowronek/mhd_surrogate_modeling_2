@@ -9,6 +9,7 @@ import pytest
 from mhd_surrogate.data.climatology import Climatology
 from mhd_surrogate.evaluation.metrics import selection_score
 from mhd_surrogate.evaluation.sensitivity import (
+    CRPS,
     FRACTION,
     KNOBS,
     NOT_PROMOTABLE,
@@ -19,6 +20,7 @@ from mhd_surrogate.evaluation.sensitivity import (
     RuleSettings,
     SeedRule,
     decide,
+    frozen_limits,
     judge,
     peak_ratio,
     rejudged,
@@ -991,3 +993,144 @@ def test_a_challenger_scored_before_its_context_skill_was_logged_is_refused():
         [replace(old, incumbent=True)], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER, CONTEXT
     )
     assert decision.winner == "old"
+
+
+# The gate's limits once a challenger is canonical (`frozen_limits`).
+MARGINS = {"rollout_energy_rel_error": 0.03, "rollout_enstrophy_rel_error": 0.03, CRPS: 0.005}
+GATE_MAX = {"rollout_energy_rel_error": 0.26, "rollout_enstrophy_rel_error": 0.72}
+GATE_MIN = {FRACTION: 0.8}
+
+
+def scored(name, energy=0.04, enstrophy=0.12, crps=0.3, crpss=0.2, usable=True):
+    """A checkpoint whose pooled rollouts all have these first-window
+    errors, its curves and its scoring's logged mean CRPS agreeing; an
+    unusable one's rollouts all blow up."""
+    one = {**later(stable=20 if usable else 5, energy_error=energy)}
+    one["enstrophy_rel_error"] = enstrophy
+    logged = {CRPS: crps, "multistart_context_crpss_mean": crpss}
+    return checkpoint(name, [one] * 4, rising(crps - 0.2), scores=logged)
+
+
+def recipe_of(enstrophies, crpss, incumbent=False, name="flow"):
+    """A recipe whose seeds differ in their enstrophy errors and CRPS."""
+    return Finalist(
+        name,
+        [
+            scored(f"{name}/{k}", enstrophy=e, crps=c)
+            for k, (e, c) in enumerate(zip(enstrophies, crpss, strict=True))
+        ],
+        incumbent,
+    )
+
+
+def frozen(finalist, max_scores=GATE_MAX, min_scores=GATE_MIN, challenger=CHALLENGER, seed_sds=3):
+    """The limits frozen from `finalist`, judged against `max_scores`, as a
+    challenger if there is a `challenger` condition."""
+    context = CONTEXT if challenger else {}
+    extra = {key: limit for key, limit in min_scores.items() if key != FRACTION}
+    decision = decide([finalist], BASE, SEEDS, CHECK, max_scores, challenger, context, extra)
+    recipe = decision.judgements[finalist.name]
+    return frozen_limits(
+        finalist, recipe, MARGINS, seed_sds, max_scores, min_scores, challenger, context
+    )
+
+
+def test_a_relative_limit_is_the_seeds_median_plus_the_margin_or_three_of_their_sds():
+    """The enstrophy errors spread by sd 0.02 sqrt(2.5), three of which
+    exceed the margin of 0.03; the energy errors don't spread, and three sd
+    of the CRPS, 0.001 sqrt(2.5), lie within its margin of 0.005."""
+    steps = np.arange(-2, 3)
+
+    upper, _ = frozen(recipe_of(0.12 + 0.02 * steps, 0.3 + 0.001 * steps))
+
+    assert upper["rollout_energy_rel_error"] == pytest.approx(0.07)
+    assert upper["rollout_enstrophy_rel_error"] == pytest.approx(0.2149)  # 0.21487 rounded up
+    assert upper[CRPS] == pytest.approx(0.305)
+
+
+def test_the_absolute_limits_move_into_the_gate_as_they_are():
+    """The usable fraction and the challenger condition, whatever the
+    winner scored; at the next switch they are the gate's own and stay."""
+    recipe = recipe_of([0.12] * 5, [0.3] * 5)
+
+    upper, lower = frozen(recipe)
+    again = frozen(recipe, upper, lower, challenger={})
+
+    assert {key: upper[key] for key in CHALLENGER} == CHALLENGER
+    assert set(upper) == {*MARGINS, *CHALLENGER}
+    assert lower == {FRACTION: 0.8, "multistart_context_crpss_mean": 0.02}
+    assert again == (upper, lower)
+
+
+def test_a_seed_that_fails_doesnt_enter_the_frozen_limits():
+    """Seeds 0 and 1 blow up, their scores far off: the limits are those of
+    the eight that pass."""
+    blown = [scored(f"flow/{k}", 9.0, 12.0, crps=0.2, usable=False) for k in (0, 1)]
+    passing = [scored(f"flow/{k}") for k in range(2, 10)]
+    # 4 of seeds 0-4 pass, then 8 of 10.
+    recipe = Finalist("flow", [blown[0], *passing[:4], blown[1], *passing[4:]])
+
+    upper, _ = frozen(recipe)
+
+    assert {key: upper[key] for key in MARGINS} == pytest.approx(
+        {"rollout_energy_rel_error": 0.07, "rollout_enstrophy_rel_error": 0.15, CRPS: 0.305}
+    )
+
+
+def test_every_seed_passes_the_limits_frozen_from_them():
+    """As the incumbent of the next decision the recipe stays promotable,
+    even with one seed as far off as one of five can be (2.31 sd above
+    their median); limits at two sd fail that seed, which leaves the
+    incumbent pending and the decision open."""
+    errors = [0.1, 0.1, 0.1, 0.15, 0.3]
+    recipe = recipe_of(errors, [0.3] * 5)
+    incumbent = replace(recipe, incumbent=True)
+
+    def next_decision(seed_sds):
+        upper, lower = frozen(recipe, seed_sds=seed_sds)
+        extra = {key: limit for key, limit in lower.items() if key != FRACTION}
+        return decide([incumbent], BASE, SEEDS, CHECK, upper, min_scores=extra)
+
+    assert next_decision(3).winner == "flow"
+    assert next_decision(2).pending == ["flow"]
+
+
+def test_a_closed_form_models_limits_are_its_scores_plus_the_margins_without_a_skill_limit():
+    """Hankel DMD's pooled medians and the limits frozen from them."""
+    dmd = Finalist("dmd", [scored("dmd", 0.227579, 0.685397, crps=0.4665)], incumbent=True)
+
+    upper, lower = frozen(dmd, challenger={})
+
+    assert upper == {"rollout_energy_rel_error": 0.2576, "rollout_enstrophy_rel_error": 0.7154}
+    assert lower == GATE_MIN
+
+
+def test_no_gate_is_frozen_from_a_recipe_that_isnt_promotable():
+    recipe = Finalist(
+        "flow", [scored("flow/0", usable=False)] + [scored(f"flow/{k}") for k in range(1, 5)]
+    )
+
+    with pytest.raises(ValueError, match=r"flow isn't promotable \(needs its extra seeds\)"):
+        frozen(recipe)
+
+
+def test_the_gates_limits_on_logged_scores_hold_the_incumbent_too():
+    """An iterative canonical model's gate also limits its mean CRPS and the
+    skill over the context, from what the scoring logged: the incumbent
+    isn't exempt, and a score it didn't log is refused."""
+    incumbent = Finalist("flow", [scored("flow", crps=0.36, crpss=0.01)], incumbent=True)
+    upper = {**GATE_MAX, CRPS: 0.35}
+
+    decision = decide([incumbent], BASE, SEEDS, CHECK, upper, min_scores=CONTEXT)
+
+    assert judged(decision, "flow").failures == [
+        "multistart_context_crpss_mean 0.01 under its limit 0.02",
+        "multistart_crps_mean 0.36 over its limit 0.35",
+    ]
+    with pytest.raises(ValueError, match="its scoring logged no multistart_crps_mean"):
+        decide([closed("old", [rollout()] * 4)], BASE, SEEDS, CHECK, {CRPS: 0.35})
+
+
+def test_the_usable_fractions_limit_is_the_settings_threshold_alone():
+    with pytest.raises(ValueError, match="usable_rollout_fraction's limit is the setting's"):
+        decide([closed("a", [rollout()] * 4)], BASE, SEEDS, CHECK, {}, min_scores={FRACTION: 0.9})
