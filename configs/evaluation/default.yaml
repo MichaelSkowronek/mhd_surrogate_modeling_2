@@ -139,13 +139,24 @@
 #   `min_scores` is absolute: at least 80% of the pooled rollouts usable.
 #   `max_scores` apply to medians over the pooled rollouts' first
 #   `drift_band.window_steps` steps. They are frozen when a model becomes
-#   canonical, as its scores then plus the margins (0.03 on the energy and
-#   enstrophy errors, 0.05 on the spectrum distances), and change only with
-#   the next switch or when what a score measures changes. Current: Hankel
-#   DMD's pooled medians 0.2276, 0.6854, 2.691 and 2.147. There is no skill
-#   limit while the canonical model is closed-form. An iterative one's is
-#   its recipe's median multi-start mean CRPS over its finalist seeds plus
-#   twice their standard deviation.
+#   canonical (`gate_freeze`) and change only with the next switch or when
+#   what a score measures changes. Current: Hankel DMD's pooled medians
+#   0.2276, 0.6854, 2.691 and 2.147 plus the margins. There is no skill
+#   limit while the canonical model is closed-form.
+#
+# gate_freeze: how a switch sets the gate's limits
+#   (evaluation/sensitivity.py's frozen_limits; check_sensitivity.py
+#   prints them for a winning challenger). Each score of `margins` gets a
+#   relative limit: the median over the new canonical recipe's seeds that
+#   pass plus the larger of its margin and `seed_sds` standard deviations
+#   over those seeds (a closed-form model's one fit: its score plus the
+#   margin, and no limit on the mean CRPS). The gate's other limits stay,
+#   and `challenger`'s move into it as they are, leaving `challenger`
+#   empty while an iterative model is canonical. 0.03 and 0.05 are about
+#   what a different realization of the flow scores, 0.005 is
+#   `finalist_ties.crps_margin`; three standard deviations, so that none of
+#   the incumbent's seeds fails the limits taken from them ("The gate's
+#   limits at a switch"). Not read by training, the scoring or the gate.
 #
 # challenger: the challenger condition (evaluation/sensitivity.py), which a
 #   finalist's checkpoint other than the incumbent's must meet besides the
@@ -163,7 +174,8 @@
 #   0.0068 where its members keep their frames over all leads (0.0012
 #   where they draw anew at every lead), and 0.02 is three of those.
 #   The incumbent is exempt (Hankel DMD: 0.298, 0.776 and -0.104), so they
-#   aren't the gate's limits. Not a `sensitivity` knob ("The challenger
+#   aren't the gate's limits until a challenger that met them is canonical
+#   (`gate_freeze`). Not a `sensitivity` knob ("The challenger
 #   condition"). Not read by training or the scoring.
 #
 # reference: the probabilistic climatology, the reference of the CRPS skill
@@ -246,6 +258,14 @@ gate:
     rollout_spectrum_y_lsd: 2.197
   min_scores:
     usable_rollout_fraction: 0.8
+gate_freeze:
+  seed_sds: 3
+  margins:
+    rollout_energy_rel_error: 0.03
+    rollout_enstrophy_rel_error: 0.03
+    rollout_spectrum_x_lsd: 0.05
+    rollout_spectrum_y_lsd: 0.05
+    multistart_crps_mean: 0.005
 challenger:
   max_scores:
     rollout_energy_later_clim_error: 0.118

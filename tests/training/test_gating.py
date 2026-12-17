@@ -92,6 +92,24 @@ def test_too_few_usable_pooled_rollouts_fail(export):
     ]
 
 
+@pytest.mark.skipif(
+    not (ROOT / ".git").exists(), reason="metrics.json is git's (the image has no models/)"
+)
+def test_the_evaluate_stage_writes_every_score_a_switch_will_gate(tmp_path):
+    """The limits a switch freezes are on scores the gate finds in
+    metrics.json, where it would fail a missing one."""
+    evaluation = config(tmp_path).evaluation
+    metrics = json.loads((ROOT / "models/hankel_dmd/metrics.json").read_text())["val"]
+
+    frozen = {
+        *evaluation.gate_freeze.margins,
+        *evaluation.challenger.max_scores,
+        *evaluation.challenger.min_scores,
+    }
+
+    assert frozen <= set(metrics)
+
+
 def test_a_training_window_fraction_is_not_gated(export):
     # An iterative model's window around its kept epoch, as metrics.json
     # held it until 2026-12-04: the pooled rollouts are what the gate judges.

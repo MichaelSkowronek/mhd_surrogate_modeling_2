@@ -306,8 +306,9 @@ old checkpoint and scores), the committed metrics files must be the ones the
 lock records, and `gate.json` must say `passed`. So a commit is green only if
 the gate passed on exactly the committed model and scores.
 
-The limits are **frozen when a model becomes canonical** (its validation
-scores then plus the rule's margins, currently Hankel DMD's), not taken
+The limits are **frozen when a model becomes canonical** (from its
+validation scores then, [currently Hankel DMD's plus the
+margins](evaluation.md#the-gates-limits-at-a-switch)), not taken
 from the last `metrics.json`: limits that followed each retrain would let
 every retrain be a margin worse than the one before, and the bar would
 drift down.

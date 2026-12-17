@@ -18,6 +18,10 @@ still pass what made it canonical (CLAUDE.md, "Data analysis"):
 - every score in `max_scores` at or below its limit: the relative physics
   scores, the median over the pooled rollouts.
 
+Once an iterative model is canonical, `max_scores` also limit its mean CRPS
+and the absolute limits it met as a challenger join both (the later
+windows' energy and enstrophy errors, the skill score against the context).
+
 The gate reads `metrics.json` alone: the `evaluate` stage's rollouts are
 what it judges, so it neither loads the model nor reads the data.
 
@@ -27,10 +31,14 @@ asks for that context and seed, whichever check it fails. The `max_scores`
 limits are relative to the canonical model's scores, a typical rollout's
 against it, so they're checked on the medians.
 
-The limits are frozen when a model becomes canonical: its validation scores
-then plus the margins a replacement may be worse by (0.03 on the energy and
-enstrophy errors, 0.05 on the spectrum distances), and the absolute
-fraction. Not the latest `metrics.json`: limits that followed every
+The limits are frozen when a model becomes canonical
+(`sensitivity.frozen_limits`): the relative ones from its validation scores
+then, the median over its recipe's seeds that pass plus the larger of the
+margin a replacement may be worse by (0.03 on the energy and enstrophy
+errors, 0.05 on the spectrum distances, 0.005 on the mean CRPS) and three
+standard deviations over those seeds (a closed-form model's one fit: its
+score plus the margin, and none on the CRPS), and the absolute ones as they
+are. Not the latest `metrics.json`: limits that followed every
 retrain would let each one get a margin worse than the last. Replacing the
 canonical model stays a human decision; this checks that a retrain of it
 still meets the bar that decision set.

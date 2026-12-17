@@ -53,7 +53,8 @@ rollouts' median stable steps, then the final scoring's multi-start
 skill, its mean CRPS (8 members per start) -- or, short of full
 stability, their median peak ratio -- and against the gate
 (`gate.gate_failures`: the pooled usable fraction at least the threshold,
-the pooled rollouts' relative physics medians within the limits). For the
+the pooled rollouts' relative physics medians, and an iterative canonical
+model's other limits, within theirs). For the
 tie-break it also gets the share of its pooled rollouts usable under a
 stricter stability limit (`Judgement.strict_fraction`), which tells
 apart the checkpoints the usable fraction counts alike: above the
@@ -80,7 +81,8 @@ meets the challenger condition or fails (`evaluation.challenger`; since
 The incumbent is exempt: Hankel DMD's rollouts decay to a fraction of the
 real level, as every closed-form model's do, and its damped forecast
 scores below the context climatology's, which is also why the condition
-isn't one of the gate's limits while it is canonical. A checkpoint that
+isn't one of the gate's limits while it is canonical; it becomes part of
+them at the switch (below). A checkpoint that
 fails the condition fails as one that fails the gate does: it counts
 against its recipe under the seed rule and is never served.
 
@@ -123,8 +125,24 @@ the gap below the highest of theirs, and of those the most skilful
 validation is validation's to do, and the test evaluation lists every
 seed. The incumbent is a finalist like the others, in every decision (it
 is the skill a challenger has to beat while the gate has no skill limit,
-so `check_sensitivity.py` requires it), and passes its own limits by
-construction.
+so `check_sensitivity.py` requires it), judged against the gate's limits,
+which a switch freezes so that its own seeds pass them.
+
+If a challenger wins, the gate's limits are re-frozen from it
+(`frozen_limits`; since 2026-12-17). A relative one, on the first
+window's physics scores and, for an iterative model, the mean CRPS, is the
+median over its checkpoints that pass plus the larger of the score's
+margin and three standard deviations over them (`evaluation.gate_freeze`).
+Not the served checkpoint's score plus the margin: seeds of one recipe
+differ by about the enstrophy's margin, so a retrain, or an equally good
+challenger's seed, would fail by which seed is served. Three and not two:
+the incumbent's seeds are judged against these limits in the next
+decision, where one that fails can leave it without a verdict or not
+promotable, and no value of five to eight lies three standard deviations
+above their median. A failing checkpoint's scores don't enter: a blown-up
+one's would make the spread meaningless. The challenger condition's
+limits move into the gate as they are, absolute: the winner doesn't set
+its own bar on them, and as the incumbent it is no longer exempt.
 
 The base rule decides. A different winning recipe under a neighbouring
 setting (or none, a recipe pending there) says the finalists are
@@ -157,6 +175,9 @@ KNOBS = ("usable_threshold", "max_ratio", "max_offset", "crps_margin")
 # The gate's absolute check: the pooled rollouts' usable fraction, against
 # the usable threshold.
 FRACTION = "usable_rollout_fraction"
+# The ranked skill, as the final scoring logs it: the gate limits an
+# iterative canonical model's.
+CRPS = "multistart_crps_mean"
 # A recipe's verdict under the seed rule (`SeedRule.verdict`).
 PROMOTABLE = "promotable"
 PENDING = "needs its extra seeds"
@@ -169,6 +190,8 @@ REFERENCE_RTOL = 1e-6
 # How far below the strict gap a lag may lie from rounding alone (1 - 0.92
 # is 0.07999999999999996 in float64).
 GAP_ROUNDING = 1e-12
+# The decimals a frozen limit is rounded up to.
+LIMIT_DECIMALS = 4
 
 
 @dataclass(frozen=True)
@@ -269,7 +292,8 @@ class Checkpoint:
     `reference`, the stability reference their peak ratios are over
     (`PooledRollouts.stability_reference`); and `scores`, the final
     scoring's validation scores by name (without `val.`), of which the
-    challenger condition reads the ones that aren't pooled medians."""
+    gate and the challenger condition read the ones that aren't pooled
+    medians."""
 
     name: str
     curves: np.ndarray
@@ -505,19 +529,20 @@ def judge(
     n_forecasts: int,
     challenger_max_scores: Mapping[str, float] | None = None,
     challenger_min_scores: Mapping[str, float] | None = None,
+    min_scores: Mapping[str, float] | None = None,
 ) -> Judgement:
     """`checkpoint` under `settings` (see the module docstring): `check`,
     the one its rollouts were scored under, with the setting's stability
-    and offset limits, the gate's relative limits `max_scores` (on the
-    pooled rollouts' medians), and the fraction's tier weighted for up to
+    and offset limits, the gate's limits `max_scores` and, besides the
+    usable fraction's, which is the setting's threshold, `min_scores` (on
+    its `limited_score`s), and the fraction's tier weighted for up to
     `n_forecasts` rollouts (the most any checkpoint is ranked on, so that
     every one is weighted alike). Its strict fraction is the share of its
     rollouts in the setting's band whose peak ratio is within
     `settings.strict_max_ratio`. A challenger's checkpoint also fails if a
-    score (`condition_score`) exceeds its `challenger_max_scores` limit or
-    falls short of its `challenger_min_scores` one (the challenger
-    condition; none for the incumbent's), each such failure marked as the
-    condition's."""
+    score exceeds its `challenger_max_scores` limit or falls short of its
+    `challenger_min_scores` one (the challenger condition; none for the
+    incumbent's), each such failure marked as the condition's."""
     scored_ratio = check.max_ratio
     check = replace(check, max_ratio=settings.max_ratio, max_offset=settings.max_offset)
     pooled = rejudged(checkpoint.pooled, check, checkpoint.steps, scored_ratio)
@@ -537,24 +562,22 @@ def judge(
         settings.usable_threshold,
         n_forecasts=n_forecasts,
     )
-    gated = {FRACTION: fraction}
-    for key in max_scores:
-        gated[key] = pooled_median(checkpoint.name, pooled, key)
-    failures = gate_failures(gated, max_scores, {FRACTION: settings.usable_threshold})
+    gate_min = dict(min_scores or {})
+    gated = {key: limited_score(checkpoint, pooled, key) for key in {**gate_min, **max_scores}}
+    gated[FRACTION] = fraction
+    failures = gate_failures(gated, max_scores, {FRACTION: settings.usable_threshold, **gate_min})
     upper, lower = dict(challenger_max_scores or {}), dict(challenger_min_scores or {})
-    conditioned = {key: condition_score(checkpoint, pooled, key) for key in {**lower, **upper}}
+    conditioned = {key: limited_score(checkpoint, pooled, key) for key in {**lower, **upper}}
     failures += [f"challenger condition: {f}" for f in gate_failures(conditioned, upper, lower)]
     return Judgement(fraction, stable_steps, known, strict, crps, score, failures)
 
 
-def condition_score(
-    checkpoint: Checkpoint, pooled: Sequence[Mapping[str, float]], key: str
-) -> float:
-    """The score `key` of `checkpoint` that the challenger condition
-    limits: a pooled one (`rollout_<score>`) the median over its `pooled`
-    rollouts (`pooled_median`), any other the one its final scoring logged
-    (`Checkpoint.scores`), refused if it logged none: scored before the
-    score existed, the checkpoint needs re-scoring."""
+def limited_score(checkpoint: Checkpoint, pooled: Sequence[Mapping[str, float]], key: str) -> float:
+    """The score `key` of `checkpoint` that the gate or the challenger
+    condition limits: a pooled one (`rollout_<score>`) the median over its
+    `pooled` rollouts (`pooled_median`), any other the one its final
+    scoring logged (`Checkpoint.scores`), refused if it logged none: scored
+    before the score existed, the checkpoint needs re-scoring."""
     if key.startswith("rollout_"):
         return pooled_median(checkpoint.name, pooled, key)
     if key not in checkpoint.scores:
@@ -589,12 +612,14 @@ def decide(
     max_scores: Mapping[str, float],
     challenger_max_scores: Mapping[str, float] | None = None,
     challenger_min_scores: Mapping[str, float] | None = None,
+    min_scores: Mapping[str, float] | None = None,
 ) -> Decision:
     """The decision between `finalists` under `settings` and the seed rule
-    `seeds` (see the module docstring): every checkpoint `judge`d, a
-    challenger's (every finalist's but the incumbent's) under the
-    challenger condition `challenger_max_scores` and
-    `challenger_min_scores` too, each recipe
+    `seeds` (see the module docstring): every checkpoint `judge`d against
+    the gate's `max_scores` and `min_scores` (the latter without the usable
+    fraction, whose limit is the setting's threshold), a challenger's
+    (every finalist's but the incumbent's) under the challenger condition
+    `challenger_max_scores` and `challenger_min_scores` too, each recipe
     `recipe_judgement`, the promotable recipes within the CRPS margin of
     the best first (`tied_recipes`), the rest after them (`recipe_rank`; on
     a tie, the one listed first), and the first promotable one the winner,
@@ -607,7 +632,10 @@ def decide(
     if sum(f.incumbent for f in finalists) > 1:
         raise ValueError("at most one finalist is the incumbent")
     upper, lower = dict(challenger_max_scores or {}), dict(challenger_min_scores or {})
-    shared = sorted((set(upper) | set(lower)) & (set(max_scores) | {FRACTION}))
+    gate_min = dict(min_scores or {})
+    if FRACTION in gate_min:
+        raise ValueError(f"{FRACTION}'s limit is the setting's usable threshold, not min_scores'")
+    shared = sorted((set(upper) | set(lower)) & {*max_scores, *gate_min, FRACTION})
     if shared:
         raise ValueError(
             f"{shared} are limits of both the gate and the challenger condition: one score, "
@@ -637,6 +665,7 @@ def decide(
                     n_forecasts,
                     None if f.incumbent else upper,
                     None if f.incumbent else lower,
+                    gate_min,
                 )
                 for c in f.checkpoints
             },
@@ -756,6 +785,54 @@ def _skill(crps: float) -> float:
     return math.inf if math.isnan(crps) else crps
 
 
+def frozen_limits(
+    winner: Finalist,
+    recipe: RecipeJudgement,
+    margins: Mapping[str, float],
+    seed_sds: float,
+    max_scores: Mapping[str, float],
+    min_scores: Mapping[str, float],
+    challenger_max_scores: Mapping[str, float] | None = None,
+    challenger_min_scores: Mapping[str, float] | None = None,
+) -> tuple[dict[str, float], dict[str, float]]:
+    """The gate's limits once `winner`, judged as `recipe`, is canonical:
+    its `max_scores` and `min_scores` (see the module docstring).
+
+    - The relative ones, the scores of `margins` (all better lower): the
+      median over the winner's checkpoints that pass plus the larger of the
+      score's margin and `seed_sds` standard deviations over them, rounded
+      up (to `LIMIT_DECIMALS`), so that rounding fails no checkpoint. A
+      closed-form model's one fit has no spread, so its score plus the
+      margin, and no limit on the skill (`CRPS`): a retrain reproduces it.
+    - The absolute ones as they stand: the present gate's `max_scores`
+      without a margin and its `min_scores` (the usable fraction's
+      included), and the challenger condition's, which the winner met and
+      from now on has to keep.
+    """
+    if not recipe.promotable:
+        raise ValueError(
+            f"{winner.name} isn't promotable ({recipe.verdict}): no gate is frozen from it"
+        )
+    passing = [c for c in winner.checkpoints if recipe.checkpoints[c.name].passes]
+    closed_form = len(winner.checkpoints) == 1
+    upper = {}
+    for key, margin in margins.items():
+        if closed_form and key == CRPS:
+            continue
+        scores = [limited_score(c, c.pooled, key) for c in passing]
+        spread = 0.0 if closed_form else float(np.std(scores, ddof=1))
+        upper[key] = _round_up(float(np.median(scores)) + max(margin, seed_sds * spread))
+    absolute = {**max_scores, **(challenger_max_scores or {})}
+    upper.update({key: limit for key, limit in absolute.items() if key not in margins})
+    return upper, {**min_scores, **(challenger_min_scores or {})}
+
+
+def _round_up(limit: float) -> float:
+    """`limit` rounded up to `LIMIT_DECIMALS`, float noise aside."""
+    scale = 10**LIMIT_DECIMALS
+    return math.ceil(round(limit * scale, 6)) / scale
+
+
 def same_reference(references: Sequence[Mapping[str, float]]) -> bool:
     """Whether every one of `references` (quantity -> value) names the same
     quantities with the same values, within `REFERENCE_RTOL`."""
@@ -776,12 +853,14 @@ def sensitivity(
     max_scores: Mapping[str, float],
     challenger_max_scores: Mapping[str, float] | None = None,
     challenger_min_scores: Mapping[str, float] | None = None,
+    min_scores: Mapping[str, float] | None = None,
 ) -> SensitivityReport:
     """The decision between `finalists` under the base rule and each of its
     one-knob `variants`, the seed rule `seeds`, the gate's `max_scores` and
-    the challenger condition `challenger_max_scores` and
-    `challenger_min_scores` the same in all (no variant moves a score the
-    gate's relative limits or the condition read, nor their limits)."""
+    `min_scores` and the challenger condition `challenger_max_scores` and
+    `challenger_min_scores` the same in all (no variant moves a score
+    these limits read, nor the limits; the usable fraction's is the
+    setting's)."""
     return SensitivityReport(
         [
             (
@@ -794,6 +873,7 @@ def sensitivity(
                     max_scores,
                     challenger_max_scores,
                     challenger_min_scores,
+                    min_scores,
                 ),
             )
             for label, settings in variants(base, neighbours)

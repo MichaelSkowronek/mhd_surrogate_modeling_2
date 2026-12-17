@@ -127,18 +127,22 @@ there. What code and decisions must respect:
   replaces the incumbent only if at least 80% of its pooled rollouts are
   usable (absolute; a rollout that blows up or drifts is a broken
   forecast, whichever check it fails; the training window isn't gated)
-  and the median over them of the
-  energy and enstrophy errors is no more than 0.03 worse and of the
-  spectrum distances no more than 0.05 worse than the incumbent's. The
-  gate has no skill limit while the canonical model is closed-form; once
-  an iterative model is canonical its multi-start mean CRPS gets one: its
-  recipe's median over all its finalist seeds on validation plus twice
-  their standard deviation (the served seed's own score, the best of the
-  passing ones, would fail a typical retrain).
-- When a model becomes canonical, freeze its validation scores plus those
-  margins (and the absolute fraction) as the DVC `gate` stage's limits
+  and the median over them of the energy and enstrophy errors and of the
+  spectrum distances is within its relative limit. The gate has no skill
+  limit while the canonical model is closed-form; an iterative one's
+  multi-start mean CRPS gets a relative limit too.
+- When a model becomes canonical, the DVC `gate` stage's limits
   (`configs/evaluation/default.yaml`, `gate.max_scores` and
-  `gate.min_scores`). They change only with the next switch or when what a
+  `gate.min_scores`) are frozen from its recipe: a relative one is the
+  median over its seeds that pass plus the larger of the margin (0.03 on
+  the errors, 0.05 on the distances, 0.005 on the CRPS) and three standard
+  deviations over those seeds (`evaluation.gate_freeze`; never the served
+  seed's own score), so that every one of them passes it in the next
+  decision; a closed-form model's is its one fit's score plus the margin.
+  The challenger condition's limits (below) move into the gate unchanged,
+  leaving `evaluation.challenger` empty. `check_sensitivity.py` prints
+  them all for a winning challenger: copy them, don't work them out by
+  hand. They change only with the next switch or when what a
   score measures changes (re-frozen from the same model's scores under the
   new definition), never to match a retrain: a retrain that fails the gate
   is a bad draw to investigate (or answer with several seeds selected on
@@ -157,7 +161,8 @@ there. What code and decisions must respect:
   expectation). Frozen before the search so that its winner doesn't set
   its own bar, and changed, like the gate's limits, only when what a
   score measures changes. The incumbent is exempt (Hankel DMD: 0.298,
-  0.776 and -0.104), so these aren't in the gate's limits, and no
+  0.776 and -0.104), so these aren't in the gate's limits until a
+  challenger that met them is canonical, and no
   closed-form challenger, decaying like it, can replace it. The incumbent
   is a finalist in every decision (`check_sensitivity.py`'s required
   `--incumbent`): while the gate has no skill limit, its CRPS is the skill
