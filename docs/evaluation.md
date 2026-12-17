@@ -55,7 +55,8 @@ comparison.
 The test dataset is read once, at the end:
 
 1. Freeze the finalists: the baselines plus the recipes chosen on
-   validation.
+   validation (a search's: [Which trials become
+   finalists](#which-trials-become-finalists)).
 2. Fix what each is scored as, before any test score exists. A
    closed-form finalist (DMD, the mean field) is the model fit on the
    training datasets and validated, the same on every fit. An iterative
@@ -527,9 +528,9 @@ validation during training (`evaluation.monitor_members`), each start's
 members with seeds of their own and a validation's never the scored ones
 (`protocol.start_seeds`).
 
-**During training** (early stopping and the search). Each validation
-rolls the model out 8 times, every 80 frames from frame 80
-(`evaluation.rollouts`), with new seeds at every validation
+**During training** (early stopping, and the pruning of a search that
+uses it). Each validation rolls the model out 8 times, every 80 frames
+from frame 80 (`evaluation.rollouts`), with new seeds at every validation
 (`protocol.rollout_seed`). It is judged by:
 
 - the usable fraction and the median stable steps of the rollouts of the
@@ -607,6 +608,17 @@ exempt, and they aren't the gate's limits: Hankel DMD's rollouts decay to
 and its damped forecast is worse than the context climatology's (-0.104),
 as every closed-form model's are (latent_linear: 0.30, 0.78 and -0.065),
 so it would fail them, and no closed-form challenger can replace it.
+
+**From trials to finalists** (`training/tuning.py`'s `pick_finalists`). A
+search trains each configuration once, at a seed that isn't one of a
+finalist's, and a trial's result is its final scoring: the ranking above on
+its pooled rollouts, which its sampler learns from too. Of the trials that
+pass what a finalist's seed has to, the gate and the challenger condition,
+the 3 with the lowest mean CRPS become finalists. If none of their recipes
+ends up promotable (below), the next 3 trials that pass do too, once; if
+none of those does either, the incumbent stays
+(`evaluation.finalist_trials`). Trials are not pruned on their validation
+scores ([Which trials become finalists](#which-trials-become-finalists)).
 
 **Finalists are recipes** (`evaluation/sensitivity.py`). An iterative
 model's finalist is its recipe trained with seeds 0-4; a closed-form
@@ -700,12 +712,11 @@ stability check is deliberately one-sided about.
 
 ### An epoch is judged with its neighbours
 
-Early stopping and the search keep a run's best validation, the best of
-~30 draws, and a validation's own rollouts are few, drawn anew each time.
-Judged by its own 8 alone, a recipe whose rollouts are usable 52% of the
-time (flow matching run 1's pooled rollouts) would have 7 of them usable at
-some validation in 3 runs of 4, and that epoch would rank on skill like a
-stable one's. Neighbouring windows share most of their rollouts, so a
+Early stopping keeps a run's best validation, the best of ~30 draws, and a
+validation's own rollouts are few, drawn anew each time. Judged by its own
+8 alone, a recipe whose rollouts are usable 52% of the time (flow matching
+run 1's pooled rollouts) would have 7 of them usable at some validation in 3
+runs of 4, and that epoch would rank on skill like a stable one's. Neighbouring windows share most of their rollouts, so a
 run's windows are far fewer independent chances, and a network usable at
 an isolated epoch, which a retrain (a new draw of the recipe, as the DVC
 pipeline's is) is unlikely to repeat, doesn't reach the threshold: its
@@ -872,10 +883,9 @@ per-epoch skill noisy on flow matching's flat curves: over 8 groups of
 member seeds, four give a horizon sd of 4.4-7.4 leads, two 6.6-18, and a
 mean CRPS sd of 0.0025-0.0041. A validation's seeds are the same at every
 epoch, so each draws the same noise, which keeps similar networks'
-forecasts comparable while they stay close. Early stopping and the
-search's ranking of trials carry the remaining noise; the final scoring's
-8 members, other seeds than the validations', and the paired bootstrap of
-finalists measure again.
+forecasts comparable while they stay close. Early stopping carries the
+remaining noise; the final scoring's 8 members, other seeds than the
+validations', measure again, and a search ranks its trials by that.
 
 **Each start's own seeds.** Member m of the k-th start (the context's end
 is the 0th) has seed 1000 k + m when scored, so the forecast from the
@@ -1105,6 +1115,94 @@ The other oscillation scores (period error, peak power ratio) are reported
 but not used to decide: on a single validation realization their noise
 (period error 0.15-0.19 for perfect dynamics) is as large as the
 differences between models so far.
+
+### Which trials become finalists
+
+A search's budget goes to three things: how many configurations it tries,
+how well it measures each, and how many of them it trains again with the
+finalists' seeds. The numbers below come from flow matching noise 0.03's
+seeds 0-4 ([Recipes, not checkpoints](#recipes-not-checkpoints)), whose
+differences are all seed noise:
+
+| seed | window at validation 4 | at 12 | best window first at 0.8 | kept epoch's mean CRPS | final scoring's | pooled rollouts usable |
+|---|---|---|---|---|---|---|
+| 0 | 0.03 | 0.45 | validation 18 | 0.332 | 0.343 | 61 of 62 |
+| 1 | 0.00 | 0.70 | 17 | 0.328 | 0.337 | 62 |
+| 2 | 0.09 | 0.50 | 18 | 0.339 | 0.339 | 61 |
+| 3 | 0.00 | 0.58 | 22 | 0.331 | 0.337 | 62 |
+| 4 | 0.03 | 0.58 | never | 0.332 | 0.329 | 12 |
+
+(Window: the usable fraction of the best validation so far, judged with
+its neighbours.)
+
+**No pruning on validation scores.** Successive halving would compare
+trials at validations 4 and 12 (`configs/search/unet.yaml`'s rungs), before
+any of these networks is stable. At validation 4 the rule orders the seeds
+2, 4, 0, 1, 3: keeping the top third drops 1 and 3, the two that end best.
+At validation 12 those two lead, but seed 4, the one that fails, comes
+before two that pass (1, 3, 4, 2, 0). One recipe's seeds can't show whether
+a rung tells recipes apart, but the ten flow-matching runs of October 2026
+(judged by the rule of then) hint at it: validation 4 put the one-step
+sampler last, the one that never becomes stable, and noise 0.03, of the
+three re-scored since the only one with at least 80% of its pooled rollouts
+usable, 7th of 10. It finds what is broken, not what is good, and it favors
+whatever learns fast: a high learning rate, or a short schedule if its
+length is searched.
+
+The loss is small either way. Simulated at equal GPU time (54 trials of
+which 18 finish, against 24 that all do), pruning makes the winner's true
+CRPS 0.001 worse if the rung says nothing about a recipe's final score and
+0.001 better if it correlates with it at 0.6, a fifth of the [tie
+margin](#recipes-not-checkpoints). So the search doesn't take on a bias for
+it. A diverging run still ends at once (`DivergenceError`).
+
+**A trial's result is its final scoring.** Its kept epoch is the best of
+many validations, and looks it: scored again with other seeds, the five
+networks come out between 0.003 better and 0.011 worse (sd 0.006, twice the
+0.003 by which the passing seeds themselves differ). The bonus also grows
+with the epochs at the threshold, so it rewards stabilizing early. And what
+a finalist's seeds have to pass, the gate and the challenger condition,
+only the final scoring measures. It takes a third of a trial. Scoring only
+the best 8 of 33 trials in the same time does as well in the simulation
+below, but then the sampler learns from the training scores, and somebody
+has to run the second step.
+
+**Three, then three more.** A trial that passes is one draw of its recipe,
+as likely as not a lucky one, and its recipe then has to pass with all of
+five seeds or 8 of ten. Of the flow-matching recipes trained more than once,
+noise 0.03 passed with 5 of 6 seeds (seed 42 and 0-4) and no noise with 0 of
+2. How often at least one finalist of 24 trials is promotable, simulated for
+recipes whose seeds pass a third, half and two thirds of the time on
+average, and the GPU time of search and seeds together:
+
+| finalists | a third pass | half | two thirds | hours |
+|---|---|---|---|---|
+| 1 | 20% | 29% | 47% | ~9 |
+| 3 | 47% | 65% | 84% | ~13 |
+| 5 | 65% | 82% | 96% | ~17 |
+| 6 | 71% | 87% | 98% | ~19 |
+| **3, then 3 more if none is promotable** | **71%** | **89%** | **98%** | ~15 |
+
+With one finalist the search would most likely end with Hankel DMD still
+served, whatever it found. The second three cost their time only when the
+first three fail, and give the chance of six for the price of four. The
+number is fixed before the search, and so is its end: a third round would
+be drawing until something passes. (The simulation: 8000 searches; recipes'
+true CRPS spread by 0.005 (sd) and their seeds by 0.003; the share of a
+recipe's seeds that pass drawn from a beta distribution with parameters (1,
+2), (2, 2) or (4, 2); configurations drawn at random, where the real sampler
+learns; 17.5 min a trial and 20 min a seed.)
+
+**One seed per trial.** Two seeds for each of 12 configurations, in the
+same time, find a promotable recipe more often (74% against 65% where half
+the seeds pass), but a worse one, by 0.003 of CRPS, from half as many
+candidates; the second three finalists buy more for less. The trial's own
+run, at the config's seed (42), isn't counted among its recipe's seeds 0-4:
+it was picked for coming out well.
+
+No tie rule enters the pick. Trials within the CRPS margin are as
+undecided as finalists, but nothing is replaced on the strength of it: the
+seeds decide.
 
 ### Recipes, not checkpoints
 
@@ -1584,6 +1682,7 @@ On an RTX 3060, warm, with deterministic ops:
 | 8 rollouts of 3000 steps per validation, flow matching | 10.5 s (2 took 7.0 s), +3.5 s or ~22% of an epoch over 2 |
 | final scoring's multi-start skill, each of 248 trajectories alone, as served | flow matching run 1 ~107 s on the GPU, 9.5 min on the CPU; Hankel DMD 20 s |
 | final scoring's pooled rollouts and skill | Hankel DMD 182 s, flow matching noise 0.03 377 s |
+| a flow-matching run with its final scoring (30 epochs, noise 0.03's seeds 0-4) | 19-21 min: 10-12 to fit, 6-7 to score on validation, 3 on the training dataset, which a search's trials skip |
 | `reference_crps`, `context_reference_crps` DVC stages | ~5 min, ~2.5 min |
 
 What is left is mostly the forecast itself: Hankel DMD's is computed on the
@@ -1755,6 +1854,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-16 | #134 | A challenger's seeds must keep the median over their pooled rollouts of the later-window energy and enstrophy errors against the real flow's level within 0.118 and 0.234, frozen from flow matching noise 0.03's passing seeds (their median plus 0.03); the incumbent is exempt. The guardrail on these scores had been left for the switch to a flow-matching incumbent, its numbers then. | Hankel DMD's limits can't bind on flow matching, and a guardrail set at the switch would take its numbers from the winner. |
 | 2026-12-16 | #135 | A challenger's seeds must also score at least 0.02 against the context climatology (`multistart_context_crpss_mean`), three standard deviations of a forecast replaying its context frames; the canonical model is a finalist in every decision (`--incumbent` required). The skill scores against both climatologies had been reported only. | Hankel DMD is worse than the context climatology (-0.104), so the only skill bar at the switch, its CRPS, admitted a forecast without dynamics: replaying the context would have replaced it. |
 | 2026-12-17 | #136 | At a switch the gate's relative limits are the median over the new canonical recipe's seeds that pass plus the larger of the margin and three standard deviations over them, the mean CRPS's (margin 0.005) among them; the challenger condition's limits move into the gate unchanged. They were the served seed's physics scores plus the margins, and the median CRPS of all the finalist seeds plus twice their sd; what became of the challenger condition was open. | Seeds of one recipe differ by more than the enstrophy's margin, so the limits would have depended on which seed is served, and the incumbent's own seeds could have failed them in the next decision. |
+| 2026-12-17 | #137 | A search's trials are ranked by their final scoring, not by their best validation, and aren't pruned on validation scores (ASHA stays an option of the search config); the 3 best that pass the gate and the challenger condition become finalists, the next 3 if none of those is promotable. Trials had been ranked by their best validation and pruned at validations 4 and 12, and how many become finalists was open. | Before a network is stable its validations say little about where it ends; the best validation flatters a run by up to 0.011 of CRPS; and one finalist would be promotable in fewer than half of the searches. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all

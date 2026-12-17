@@ -83,6 +83,14 @@
 #   The same threshold judges the pooled rollouts (`gate`) and the
 #   finalists.
 #
+# finalist_trials: which of a search's trials become finalists
+#   (training/tuning.py's pick_finalists). Of the trials whose final scoring
+#   passes what a finalist's seed has to, the gate and the `challenger`
+#   condition, the `first` best by the mean CRPS are trained with the seeds
+#   of `finalist_seeds`; only if none of their recipes ends up promotable,
+#   the next `extra` are too, once. A trial's own run isn't one of its
+#   recipe's seeds ("Which trials become finalists"). Not read by training
+#   or the scoring.
 # finalist_seeds: when a finalist recipe is promotable
 #   (evaluation/sensitivity.py's SeedRule). An iterative model is trained
 #   with seeds 0..first-1 and is promotable if all of them pass the gate's
@@ -232,6 +240,9 @@ drift_band:
   max_offset: 1.0
   max_std_ratio: 2.0
 usable_threshold: 0.8
+finalist_trials:
+  first: 3
+  extra: 3
 finalist_seeds:
   first: 5
   extend_at: 4

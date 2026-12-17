@@ -627,33 +627,42 @@ Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
   `train.py model=unet <overrides>` would do: the same data provenance,
   early stopping, checkpoint, logged model and full validation scores.
   (Code that runs on Ray workers has to be importable from `src/`, which is
-  why the run body moved there.)
-- **One metric, the selection rule.** A trial reports its validation scores
-  to Tune after every validation, with its best validation so far as early
-  stopping ranks it (by the selection rule), and the search maximizes that,
-  `best_selection_score`. The search optimizes what models are
-  chosen by, on validation only. A trial's best, not its latest score: a
-  trial keeps its best epoch, and the score flips between epochs (stable
-  steps come in 100-step blocks). On the latest score, ASHA judged a trial
-  by whatever its validation at the rung happened to score (trial 5 of the
-  first search, below), and Optuna's TPE learned each trial's final epoch,
-  since Ray hands the searcher a trial's last result, not the epoch the
-  trial keeps. With the usable fraction in it, the best can't be one lucky
-  epoch either; and since a later validation can still lower a best whose
-  neighbors aren't all in, a trial's result is its last report
-  (`get_best_result(scope="last")`), not its highest. The result table
-  shows each trial's best score and usable fraction.
-- **Optuna proposes, ASHA prunes.** Optuna's TPE sampler (seeded) models
+  why the run body moved there.) Only the training dataset's scores, a
+  sanity check, are left out (`configs/tune.yaml`).
+- **A trial's result is its final scoring** (since 2026-12-17). The last
+  thing a trial reports to Tune is the selection rule as one number on its
+  kept network's final scoring (`training/tuning.py:final_report`), read
+  back from MLflow by the code that judges the finalists' seeds
+  (`training/finalists.py`), and the trials are ranked by it ([Which trials
+  become finalists](evaluation.md#which-trials-become-finalists)). While it
+  trains, it reports its best validation so far as early stopping ranks it.
+  Until then that was its result: the best of ~30 draws, judged by other
+  rollouts than a finalist. A trial stopped or ended by an error before its
+  final scoring has no result. The searches below ran under earlier
+  versions of the rule.
+- **Optuna proposes, ASHA may prune.** Optuna's TPE sampler (seeded) models
   which regions of the space score well, from the trials so far, and samples
-  the next configuration there instead of uniformly at random. ASHA
-  (asynchronous successive halving) compares trials at rungs of 4, 12 and 36
-  validations (`grace_period` x `reduction_factor`^k; with the default 30
-  epochs, 4 and 12) and stops those below the top third of what reached the
-  rung. Most of the budget goes to promising configurations; a bad learning
-  rate is dropped after 4 epochs, not 30. Both are needed: ASHA alone
-  samples blindly, Optuna alone trains every trial to the end. (Not
-  HyperOpt: Optuna is its maintained TPE successor and integrates with Tune
-  the same way.)
+  the next configuration there instead of uniformly at random. With
+  `search.pruning` set, ASHA (asynchronous successive halving) compares
+  trials at rungs of 4, 12 and 36 validations (`grace_period` x
+  `reduction_factor`^k; with the default 30 epochs, 4 and 12) by their best
+  validation so far, and stops those below the top third of what reached the
+  rung: a bad learning rate is dropped after 4 epochs, not 30. A trial's best
+  so far, not its latest score: a trial keeps its best epoch, and the score
+  flips between epochs (trial 5 of the first search, below, was pruned at a
+  dip). With `pruning: null` every trial runs to its end, which is what the
+  flow-matching search is to use: before a network is stable, its
+  validations say little about where it ends ([the
+  measurement](evaluation.md#which-trials-become-finalists)). Ray hands
+  Optuna the last report of a pruned trial as if it were its result;
+  `training/tuning.py:final_score_optuna` drops it, so that Optuna gets the
+  trial as pruned, which TPE ranks below every finished one. (Not HyperOpt:
+  Optuna is its maintained TPE successor and integrates with Tune the same
+  way.)
+- **It ends with the finalists.** The result table lists the trials best
+  first, the ones that pass the gate and the challenger condition before the
+  others, and below it the 3 trials whose recipes get seeds 0-4 and the 3
+  that follow if none of those is promotable (`evaluation.finalist_trials`).
 - **The defaults are the first trial.** With `search.evaluate_defaults`
   (on by default), Optuna's first proposal is the config's own values of
   the searched keys (`training/tuning.py:default_point`, passed as
@@ -662,9 +671,13 @@ Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
   It counts as one of the `num_samples`, and a default outside its domain
   is refused (a sampler can't evaluate it).
 - **MLflow.** The search is a parent run (`unet search`), holding the
-  search config and, at the end, the best trial's values (`best.*`) and its
-  run id (`best_run_id` tag). Each trial is a nested child run, tagged with
-  the search's `sweep` name like a Hydra multirun. A pruned trial's process
+  search config and, at the end, the best trial's values and scores
+  (`best.*`), its run id (`best_run_id` tag), the result table
+  (`trials.json`) and the finalists' run ids (tags `finalists` and
+  `finalists_next`). Each trial is a nested child run, tagged with
+  the search's `sweep` name like a Hydra multirun and with whether it passes
+  (`finalist_checks`: `passes`, or what it fails), so that the finalists can
+  be read off the runs table if the driver dies. A pruned trial's process
   is ended by Ray mid-training, so its run can't close itself: the driver
   marks it KILLED, tags it `pruned=true` and uploads its log. ASHA would also
   stop a trial that reaches its `max_t` iterations, which at the last
@@ -688,14 +701,17 @@ Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
 - **Resources.** One trial at a time by default (`max_concurrent_trials:
   1`, 1 GPU, 10 GB memory budget per trial). On one GPU, concurrent trials
   split it rather than add throughput, and each trial peaks at ~10 GB of
-  host RAM on a 23 GB machine. Ray still earns its place here through ASHA's
-  asynchronous scheduling, a per-trial resource budget, and the fact that
-  the same script scales to more GPUs or a cluster (KubeRay) by changing
-  `resources_per_trial` and `max_concurrent_trials`. Ray is started through
-  `utils/parallel.py`'s `init_ray`, as everywhere else.
+  host RAM on a 23 GB machine. Ray still earns its place here through
+  Optuna and ASHA behind one interface, a per-trial resource budget, and the
+  fact that the same script scales to more GPUs or a cluster (KubeRay) by
+  changing `resources_per_trial` and `max_concurrent_trials`. Ray is started
+  through `utils/parallel.py`'s `init_ray`, as everywhere else.
 - **Output.** `outputs/tune/<date>/<time>/` holds the driver's log,
-  `trials/<trial id>/` (each trial's log, checkpoint and training state) and
-  `ray/` (Tune's own results). The result table is printed best first.
+  `trials/<trial id>/` (each trial's log) and `ray/` (Tune's own results).
+  A scored trial's checkpoint is kept once, as its logged model: its local
+  copy and its training state are deleted. A latent model's run stores
+  ~2.0 GB, 838 MB of it the rank-750 codec, twice; kept once it is 0.9 GB,
+  and 24 trials that all finish take ~21 GB instead of ~47.
 
 Smoke-tested on the real data (4 trials, 4 epochs of 64 windows,
 `grace_period=1, reduction_factor=2`): two trials ran to the end with full
