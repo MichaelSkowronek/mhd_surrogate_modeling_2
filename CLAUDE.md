@@ -167,6 +167,16 @@ there. What code and decisions must respect:
   is a finalist in every decision (`check_sensitivity.py`'s required
   `--incumbent`): while the gate has no skill limit, its CRPS is the skill
   a challenger has to beat.
+- A search's trials (`training/tuning.py`) are ranked by their final
+  scoring, never by their best validation, and the flow-matching search
+  doesn't prune on validation scores (`search.pruning: null`): before a
+  network is stable they say little about where it ends. Of the trials
+  that pass the gate and the challenger condition, the 3 with the lowest
+  mean CRPS become finalists (`evaluation.finalist_trials`); only if none of
+  their recipes ends up promotable, the next 3 do, once, and after that the
+  incumbent stays. One seed per trial, the config's (42), which isn't one of
+  a finalist's: the trial's own run is never counted among its recipe's
+  seeds.
 - A finalist is a recipe, not a checkpoint: an iterative model's seed
   runs, a closed-form model's one fit. Each seed is judged on its pooled
   rollouts (its network's own; no training window, no guard on an epoch's
@@ -255,8 +265,12 @@ there. What code and decisions must respect:
   `model/` directory, and tag the run `checkpoint_pruned`; keep the run
   record itself (params, metrics, log, small artifacts) -- the sweep tables
   in `docs/models.md` and later comparisons rely on it. The same goes for a
-  Ray Tune search's trials (`scripts/training/tune.py`), plus each losing
-  trial's `training_state/` directory (resumable weights). Trials ASHA
+  Ray Tune search's trials (`scripts/training/tune.py`), the finalists' too
+  once their recipes' seeds are trained, since a trial's own network is
+  never served or tested: prune the ones that became neither finalists nor
+  the next three before training the seeds (~2 GB each). A scored trial has
+  deleted its local `model/` and `training_state/` itself, so only its logged
+  model is left; one that ended before that still has them. Trials ASHA
   stopped have no logged model; they're already KILLED and tagged `pruned`,
   which is distinct from `checkpoint_pruned`. The same goes for a trial the
   search's time budget (`search.time_budget_s`) stopped, tagged `time_budget`
@@ -367,16 +381,16 @@ there. What code and decisions must respect:
   with `training/trainer.py`. An iteratively trained model sets
   `iterative = True` and takes `fit(datasets, hooks)` (`base.FitHooks`:
   validation scores, MLflow training curves, a resumable state directory).
-  Early stopping and the hyperparameter search maximize
-  `evaluation.metrics.selection_score`, the selection rule as one number,
-  never a training loss or another metric. The one exception is a codec
-  (`models/codec.py`, the encode/decode pair a latent model works in), which
-  forecasts nothing: it early-stops on validation reconstruction RMSE,
-  whose optimum, the frame being given, is the frame itself, not a smoothed
-  mean. Choosing between codecs (latent size, architecture, a VAE's KL
-  weight) is still choosing a forecaster, by the `selection_score` of a
-  latent model trained on each, never by reconstruction RMSE, which always
-  favors the larger latent space.
+  Early stopping (on the validations) and the hyperparameter search (on each
+  trial's final scoring) maximize `evaluation.metrics.selection_score`, the
+  selection rule as one number, never a training loss or another metric. The
+  one exception is a codec (`models/codec.py`, the encode/decode pair a
+  latent model works in), which forecasts nothing: it early-stops on
+  validation reconstruction RMSE, whose optimum, the frame being given, is
+  the frame itself, not a smoothed mean. Choosing between codecs (latent
+  size, architecture, a VAE's KL weight) is still choosing a forecaster, by
+  the `selection_score` of a latent model trained on each, never by
+  reconstruction RMSE, which always favors the larger latent space.
 - Training entry points share `training/run.py`'s `run_training`
   (`train.py` and every Ray Tune trial call it). A change to what a run
   does goes there, not into `train.py`. NN-only code

@@ -1,4 +1,4 @@
-"""Hyperparameter search with Ray Tune: Optuna proposes, ASHA prunes.
+"""Hyperparameter search with Ray Tune: Optuna proposes, ASHA may prune.
 
 `scripts/training/tune.py` is the entry point; this module holds what runs
 in the Ray workers (`run_trial`, importable from `src/`) and the pure pieces
@@ -8,29 +8,28 @@ around it.
   `train.py` does it) with the sampled hyperparameters applied to the
   config as dotted overrides (`model.training.learning_rate`, ...): its own
   MLflow run, nested under the search's parent run and tagged with the
-  search's `sweep` name, with a checkpoint, logged model and full validation
-  scores if it finishes.
-- After every validation the trial reports its selection scores to Tune,
-  plus its best validation so far as early stopping ranks it
-  (`FitHooks.report`): `best_selection_score`, which is the metric, and
-  `best_usable_fraction`. That is the selection rule (usable fraction,
-  then stable steps, then the multi-start skill's mean CRPS) as one
-  number, judging each validation with its nearest neighbors
-  (`evaluation.selection.RunSelection`), so the search optimizes what
-  models are chosen by. The run's best, not the latest validation's score,
-  because a trial keeps its best epoch and its stable steps flip between
-  epochs: on the latest score ASHA would judge a trial by whatever its
-  validation at the rung happened to score, and Optuna would learn each
-  trial's final epoch (Ray hands it the last result), not the epoch the
-  trial keeps. The best is provisional until its neighbors are in, so a
-  later validation can lower it: a trial's result is its last report, not
-  its highest.
+  search's `sweep` name, with a logged model and full validation scores if
+  it finishes.
+- A trial's result is its final scoring, not its best validation. Its last
+  report is the selection rule as one number (`evaluation.metrics.
+  selection_score`) on its kept network's pooled rollouts and multi-start
+  skill, drawn with other seeds than the validations' (`final_report`): what
+  a finalist's seeds are judged by. The best validation's score, the best of
+  many draws, is the metric only while the trial trains. A trial without a
+  final scoring (stopped, or ended by an error) has no result: Optuna
+  doesn't learn its last validation as one (`final_score_optuna`), and it
+  can't become a finalist.
+- The finalists are picked from the trials that pass what a finalist's seed
+  has to, the gate and the challenger condition, by the mean CRPS
+  (`pick_finalists`; docs/evaluation.md, "Which trials become finalists").
 - Optuna's TPE sampler proposes the next configuration from the finished
-  and running ones; ASHA (asynchronous successive halving) stops trials
-  whose score after `grace_period`, `grace_period * reduction_factor`, ...
-  validations is below the top 1/`reduction_factor` of the trials that got
-  that far. Most of a search's budget goes to the promising configurations
-  rather than to training every one of them to the end.
+  ones. ASHA (asynchronous successive halving), if the search config asks
+  for it (`pruning`), stops trials whose best validation so far, judged with
+  its nearest neighbors (`evaluation.selection.RunSelection`), scores below
+  the top 1/`reduction_factor` of the trials that got to `grace_period`,
+  `grace_period * reduction_factor`, ... validations. The run's best, not
+  the latest validation's score: a trial keeps its best epoch, and its
+  stable steps flip between epochs.
 - The search can be capped in wall-clock time (`time_budget_s`, Ray Tune's
   own): when it runs out, Tune stops the running trials and starts no new
   ones.
@@ -45,20 +44,34 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import os
+import shutil
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from mhd_surrogate.evaluation.sensitivity import CRPS, FRACTION
+from mhd_surrogate.training.finalists import FinalistRule, load_checkpoint
+
 log = logging.getLogger(__name__)
 
-# One validation's score of its forecast alone, and the metric Tune compares
-# trials by: the trial's best validation so far, with its usable fraction.
-SCORE = "selection_score"
-METRIC = "best_selection_score"
-USABLE_FRACTION = "best_usable_fraction"
+# What Tune compares trials by: the score of a trial's final scoring, in its
+# last report, which `FINAL` marks; while it trains, its best validation's so
+# far. The two are weighted for different numbers of rollouts
+# (`metrics.selection_score`'s n_forecasts), so they don't compare.
+METRIC = "trial_score"
+FINAL = "final_scored"
+# The trainer's report of the best validation so far, as early stopping ranks it.
+BEST_SCORE = "best_selection_score"
 MODE = "max"
 TRIAL_LOG = "train.log"
+# What a finished trial leaves in its directory that MLflow has (the
+# checkpoint, as the logged model) or nothing needs any more (the weights to
+# resume from): ~1.1 GB of a latent model's ~2 GB, most of it the codec's copy.
+LOCAL_COPIES = ("model", "training_state")
+# The outcome (`summary_rows`) of a trial a finalist's seed could be.
+PASSES = "passes"
 
 
 def search_space(space: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
@@ -156,7 +169,11 @@ def run_trial(
     tags: dict[str, str],
 ) -> None:
     """One Ray Tune trial: a training run with `params` applied to
-    `base_config`, reporting every validation to Tune.
+    `base_config`, reporting every validation to Tune and, last, its final
+    scoring (`final_report`). Its MLflow run is tagged with whether it passes
+    what a finalist's seed has to (`finalist_checks`), and once it is scored
+    its local copies of what MLflow stores are deleted (`LOCAL_COPIES`):
+    without pruning every trial of a search ends with a checkpoint.
 
     Runs in a Ray worker: works from the repo `root` (paths in the config
     are relative to it), and writes to `<output_dir>/<trial id>/`.
@@ -167,15 +184,19 @@ def run_trial(
     from ray import tune
 
     from mhd_surrogate.training.run import run_training
+    from mlflow import MlflowClient
 
     context = tune.get_context()
     trial_dir = Path(output_dir) / context.get_trial_id()
     log_file = trial_dir / TRIAL_LOG
     setup_trial_logging(log_file)
     cfg = OmegaConf.create(apply_overrides(base_config, params))
+    rule = search_rule(cfg)
+    ids: dict[str, str] = {}
 
     def report(scores: dict[str, float], run_id: str) -> None:
-        tune.report({**scores, "mlflow_run_id": run_id, "trial_dir": str(trial_dir)})
+        ids.update(mlflow_run_id=run_id, trial_dir=str(trial_dir))
+        tune.report({**scores, METRIC: scores[BEST_SCORE], FINAL: False, **ids})
 
     run_training(
         cfg,
@@ -185,12 +206,65 @@ def run_trial(
         tags={**tags, "trial_id": context.get_trial_id()},
         on_validation=report,
     )
+    if not ids:
+        raise ValueError(
+            f"{cfg.model.name} reported no validation: a search needs an iterative model"
+        )
+    client = MlflowClient(tracking_uri=cfg.mlflow.tracking_uri)
+    final = final_report(client, ids["mlflow_run_id"], rule, cfg.mlflow.tracking_uri)
+    checks = f"fails: {final['failures']}" if final["failures"] else PASSES
+    client.set_tag(ids["mlflow_run_id"], "finalist_checks", checks)
+    for name in LOCAL_COPIES:
+        shutil.rmtree(trial_dir / name, ignore_errors=True)
+    tune.report({**final, **ids})
+
+
+def search_rule(cfg: Any) -> FinalistRule:
+    """The rule a search's trials are judged by at the end, from the run's
+    config `cfg`. Refused without the final scoring (`evaluation.final`),
+    which is a trial's result."""
+    if not cfg.evaluation.final:
+        raise ValueError("a search needs evaluation.final=true: a trial's result is its scoring")
+    return FinalistRule.from_config(cfg.evaluation, cfg.data)
+
+
+def final_report(client: Any, run_id: str, rule: FinalistRule, tracking_uri: str) -> dict[str, Any]:
+    """A finished trial's last report, from its final scoring (its MLflow
+    run `run_id`'s): its `METRIC`, the selection rule as one number on its
+    pooled rollouts and skill; their usable fraction, `usable_fraction`; the
+    mean CRPS, `crps`; and why it would fail as a finalist's seed, the gate's
+    limits and the challenger condition's it misses (`failures`, empty if it
+    passes). A network whose forecasts are NaN within the skill's leads, so
+    that its run has no mean CRPS, gets the worst score there is, as
+    `selection_score` gives it: a result Optuna learns from, unlike an
+    error."""
+    metrics = client.get_run(run_id).data.metrics
+    if f"val.{CRPS}" not in metrics:
+        return {
+            METRIC: -math.inf,
+            FINAL: True,
+            "usable_fraction": metrics[f"val.{FRACTION}"],
+            "crps": math.nan,
+            "failures": f"no {CRPS}: NaN within the skill's leads",
+        }
+    checkpoint, _ = load_checkpoint(client, run_id, run_id, rule.settings, tracking_uri)
+    judgement = rule.judge_challenger(checkpoint)
+    return {
+        METRIC: judgement.score,
+        FINAL: True,
+        "usable_fraction": judgement.usable_fraction,
+        "crps": judgement.crps,
+        "failures": "; ".join(judgement.failures),
+    }
 
 
 def recording_asha(**kwargs: Any):
     """Ray Tune's `ASHAScheduler(**kwargs)`, recording the ids of the trials
     it stops in `.stopped`: Tune reports a trial ASHA stopped and one the
-    time budget stopped the same way, and only the first is pruned."""
+    time budget stopped the same way, and only the first is pruned. It
+    compares trials by their validations only: a final scoring's report,
+    whose score doesn't compare with theirs, reaches no rung, whichever
+    iteration early stopping brings it at."""
     from ray.tune.schedulers import ASHAScheduler, TrialScheduler
 
     class RecordingASHA(ASHAScheduler):
@@ -199,12 +273,35 @@ def recording_asha(**kwargs: Any):
             self.stopped: set[str] = set()
 
         def on_trial_result(self, tune_controller, trial, result):
+            if result.get(FINAL):
+                return TrialScheduler.CONTINUE
             decision = super().on_trial_result(tune_controller, trial, result)
             if decision == TrialScheduler.STOP:
                 self.stopped.add(trial.trial_id)
             return decision
 
+        def on_trial_complete(self, tune_controller, trial, result):
+            if not result.get(FINAL):
+                super().on_trial_complete(tune_controller, trial, result)
+
     return RecordingASHA(**kwargs)
+
+
+def final_score_optuna(**kwargs: Any):
+    """Ray Tune's `OptunaSearch(**kwargs)`, told a trial's result only if it
+    is its final scoring's: Ray hands a searcher the last report of a trial
+    stopped early as if it were its result, and Optuna would learn the score
+    of, say, its fourth validation as what its configuration reaches. Without
+    one the trial is Optuna's `PRUNED`, which its TPE sampler knows how to
+    read (by the validations it reported, below every finished trial)."""
+    from ray.tune.search.optuna import OptunaSearch
+
+    class FinalScoreOptuna(OptunaSearch):
+        def on_trial_complete(self, trial_id, result=None, error=False):
+            final = result if result and result.get(FINAL) else None
+            super().on_trial_complete(trial_id, result=final, error=error)
+
+    return FinalScoreOptuna(**kwargs)
 
 
 def close_stopped_runs(
@@ -240,24 +337,48 @@ def close_stopped_runs(
 
 def summary_rows(results: Sequence[Any], params: Sequence[str]) -> list[dict[str, Any]]:
     """One row per trial, best first: its sampled `params`, how many
-    validations it reported, the score and usable fraction of its best
-    validation (as of its last report), its last validation's score, and
-    whether it ended with an error. Results without a reported score
-    (failed before the first validation) come last."""
+    validations it reported, its final scoring's score, mean CRPS and usable
+    fraction, its MLflow run and its `outcome`: whether it passes what a
+    finalist's seed has to, or why not (`final_report`), "unscored" if it was
+    stopped before its final scoring, "error" if it ended with one. The
+    passing trials come first, then the other scored ones, both by their
+    score (which orders the passing ones by the CRPS), then the rest."""
     rows = []
     for result in results:
         metrics = result.metrics or {}
+        scored = bool(metrics.get(FINAL)) and result.error is None
+        if scored:
+            outcome = f"fails: {metrics['failures']}" if metrics["failures"] else PASSES
+        else:
+            outcome = "unscored" if result.error is None else "error"
         rows.append(
             {
                 **{p: (result.config or {}).get(p) for p in params},
-                "validations": metrics.get("training_iteration", 0),
-                "best_score": metrics.get(METRIC),
-                "usable_fraction": metrics.get(USABLE_FRACTION),
-                "last_score": metrics.get(SCORE),
-                "error": result.error is not None,
+                # The final scoring's report counts as an iteration too.
+                "validations": metrics.get("training_iteration", 0) - bool(metrics.get(FINAL)),
+                "score": metrics[METRIC] if scored else None,
+                "crps": metrics["crps"] if scored else None,
+                "usable_fraction": metrics["usable_fraction"] if scored else None,
+                "run_id": metrics.get("mlflow_run_id"),
+                "outcome": outcome,
             }
         )
     rows.sort(
-        key=lambda r: -float("inf") if r["best_score"] is None else r["best_score"], reverse=True
+        key=lambda r: (
+            r["outcome"] != PASSES,
+            r["score"] is None,
+            -(r["score"] if r["score"] is not None else -math.inf),
+        )
     )
     return rows
+
+
+def pick_finalists(
+    rows: Sequence[Mapping[str, Any]], first: int, extra: int
+) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+    """The trials of `summary_rows` whose recipes are trained with the
+    finalists' seeds: the `first` best of those that pass, and the next
+    `extra`, whose recipes get theirs only if none of the first ends up
+    promotable. Fewer if fewer pass: a trial that fails is never one."""
+    passing = [r for r in rows if r["outcome"] == PASSES]
+    return passing[:first], passing[first : first + extra]

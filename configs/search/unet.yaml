@@ -1,17 +1,18 @@
 # Ray Tune search over the U-Net (configs/model/unet.yaml): Optuna's TPE
-# sampler proposes configurations, ASHA stops unpromising trials early. The
-# metric is a trial's best validation selection_score so far (stable steps;
-# then, for a stable validation, stable fraction, skill horizon and CRPS at
-# lead 10; for an unstable one, peak ratio; CLAUDE.md, "Data analysis"),
-# reported after every validation (model.training.eval_every).
+# sampler proposes configurations. A trial's result is its final scoring,
+# judged by the selection rule as one number (docs/evaluation.md, "The
+# selection rule"); while it trains it reports its best validation so far,
+# judged by the same rule with its neighbours, after every validation
+# (model.training.eval_every), which is what `pruning` compares.
 num_samples: 24          # trials
 max_concurrent_trials: 1 # one GPU: concurrent trials would split it rather than add throughput
 resources_per_trial:     # Ray's scheduling budget per trial
   cpu: 4
   gpu: 1                 # 0.5 runs two trials per GPU (~2-4 GB GPU each in bf16)
   memory_gb: 10          # host RAM: ~8 GB while training and validating, ~10 GB peak
-grace_period: 4          # validations every trial gets before ASHA may stop it
-reduction_factor: 3      # ASHA keeps the top 1/3 at each rung (4, 12, 36 validations)
+pruning:                 # ASHA (null: every trial runs to its end; docs/models.md, "Hyperparameter search")
+  grace_period: 4        # validations every trial gets before ASHA may stop it
+  reduction_factor: 3    # ASHA keeps the top 1/3 at each rung (4, 12, 36 validations)
 seed: 0                  # Optuna's sampler
 evaluate_defaults: true  # the first trial is the config's own values of the searched keys
 time_budget_s: null      # wall-clock cap on the whole search, in seconds (null: none). When it runs

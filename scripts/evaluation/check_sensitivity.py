@@ -50,20 +50,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import math
 from pathlib import Path
 
-import numpy as np
 import yaml
 from hydra import compose, initialize_config_dir
 
 import mhd_surrogate.utils.hydra_resolvers  # noqa: F401  (before the config resolves)
-import mlflow
 from mhd_surrogate.evaluation.sensitivity import (
     CRPS,
     FRACTION,
-    Checkpoint,
     Finalist,
     RuleSettings,
     SeedRule,
@@ -71,7 +67,7 @@ from mhd_surrogate.evaluation.sensitivity import (
     frozen_limits,
     sensitivity,
 )
-from mhd_surrogate.evaluation.usable import UsableCheck
+from mhd_surrogate.training.finalists import FinalistRule, load_checkpoint
 from mhd_surrogate.utils.logging_config import add_log_level_arg, setup_logging
 from mlflow import MlflowClient
 
@@ -100,62 +96,6 @@ def parse_args() -> argparse.Namespace:
     )
     add_log_level_arg(parser)
     return parser.parse_args()
-
-
-def artifact(run_id: str, path: str, tracking_uri: str) -> dict:
-    local = mlflow.artifacts.download_artifacts(
-        run_id=run_id, artifact_path=path, tracking_uri=tracking_uri
-    )
-    return json.loads(Path(local).read_text())
-
-
-# The logged params of the limits a variant re-judges rollouts against:
-# every run must have scored its rollouts under the config's own.
-LIMITS = ("evaluation.stability.max_ratio", "evaluation.drift_band.max_offset")
-
-
-def check_limits(name: str, run, base: RuleSettings) -> None:
-    """Raise unless `run` scored its rollouts under the base rule's
-    stability and band limits (where it logged them)."""
-    expected = dict(zip(LIMITS, (base.max_ratio, base.max_offset), strict=True))
-    for key, value in expected.items():
-        logged = run.data.params.get(key)
-        if logged is not None and float(logged) != value:
-            raise ValueError(
-                f"{name}: run {run.info.run_id} scored under {key}={logged}, the config's is "
-                f"{value:g}: its logged rollouts don't re-judge from the base rule"
-            )
-
-
-def load_checkpoint(
-    client: MlflowClient, name: str, run_id: str, base: RuleSettings, tracking_uri: str
-) -> tuple[Checkpoint, dict[str, float]]:
-    """The checkpoint scored by `run_id` (named `name`), and what that
-    scoring logged that the base rule must reproduce."""
-    run = client.get_run(run_id)
-    check_limits(name, run, base)
-    multistart = artifact(run_id, "multistart/val.json", tracking_uri)
-    pooled = artifact(run_id, "rollouts/val.json", tracking_uri)
-    if "stability_reference" not in pooled:
-        raise ValueError(
-            f"{name}: run {run_id} judged its rollouts against the truth's 100-step blocks "
-            "counted from its first scored frame, before the reference became its largest "
-            "100-step mean (2026-12-08): re-score the checkpoint"
-        )
-    logged = {key: run.data.metrics[f"val.{key}"] for key in (FRACTION, CRPS)}
-    checkpoint = Checkpoint(
-        name=name,
-        curves=np.asarray(multistart["crps"], dtype=np.float64),
-        pooled=pooled["rollouts"],
-        steps=int(pooled["steps"]),
-        reference=pooled["stability_reference"],
-        scores={
-            key.removeprefix("val."): value
-            for key, value in run.data.metrics.items()
-            if key.startswith("val.")
-        },
-    )
-    return checkpoint, logged
 
 
 def load_finalist(
@@ -313,23 +253,9 @@ def main() -> None:
     with initialize_config_dir(config_dir=str(CONFIGS)):
         cfg = compose("config", overrides=args.override)
     evaluation = cfg.evaluation
-    base = RuleSettings(
-        evaluation.usable_threshold,
-        evaluation.stability.max_ratio,
-        evaluation.drift_band.max_offset,
-        evaluation.finalist_ties.crps_margin,
-        evaluation.finalist_ties.strict_max_ratio,
-        evaluation.finalist_ties.strict_min_gap,
-    )
+    rule = FinalistRule.from_config(evaluation, cfg.data)
+    base = rule.settings
     seeds = SeedRule(**evaluation.finalist_seeds)
-    gate_min = dict(evaluation.gate.min_scores)
-    fraction = gate_min.pop(FRACTION, None)
-    if fraction != base.usable_threshold:
-        raise ValueError(
-            f"the gate's limit on {FRACTION} ({fraction}) isn't the usable threshold "
-            f"{base.usable_threshold}, which a variant moves"
-        )
-    check = UsableCheck.from_config(evaluation, cfg.data)
     client = MlflowClient(tracking_uri=args.tracking_uri)
 
     finalists, logged = [], {}
@@ -345,11 +271,11 @@ def main() -> None:
         base,
         neighbours,
         seeds,
-        check,
-        dict(evaluation.gate.max_scores),
-        dict(evaluation.challenger.max_scores),
-        dict(evaluation.challenger.min_scores),
-        gate_min,
+        rule.check,
+        rule.gate_max,
+        rule.challenger_max,
+        rule.challenger_min,
+        rule.gate_min,
     )
     check_reproduced(report, logged)
     print(
@@ -360,8 +286,8 @@ def main() -> None:
         "CRPS); neighbours one at a "
         f"time: {neighbours}; seed rule: all {seeds.first} seeds pass, or {seeds.extend_at} "
         f"and {seeds.min_total} of {seeds.first + seeds.extra} with the extra ones; a "
-        f"challenger's seeds also within {dict(evaluation.challenger.max_scores)} and at "
-        f"least {dict(evaluation.challenger.min_scores)}"
+        f"challenger's seeds also within {rule.challenger_max} and at least "
+        f"{rule.challenger_min}"
     )
     print(
         "fraction and stable: a checkpoint's pooled rollouts' usable fraction and median "

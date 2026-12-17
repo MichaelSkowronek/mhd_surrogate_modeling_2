@@ -1,17 +1,26 @@
 import logging
+import math
 from types import SimpleNamespace
 
 import pytest
+from omegaconf import OmegaConf
 
 import mlflow
 from mhd_surrogate.training import run as run_module
+from mhd_surrogate.training import tuning
 from mhd_surrogate.training.tuning import (
+    FINAL,
+    METRIC,
     TRIAL_LOG,
     apply_overrides,
     close_stopped_runs,
     default_point,
+    final_report,
+    final_score_optuna,
+    pick_finalists,
     recording_asha,
     run_trial,
+    search_rule,
     search_space,
     setup_trial_logging,
     summary_rows,
@@ -127,71 +136,149 @@ def test_trial_logging_writes_project_debug_records_to_the_file(tmp_path):
 # -- the trial ------------------------------------------------------------------
 
 
-def test_run_trial_trains_the_overridden_config_and_reports_each_validation(tmp_path, monkeypatch):
-    from ray import tune
-
-    monkeypatch.chdir(tmp_path)  # run_trial changes directory; restore it after
-    reports, calls = [], []
-    monkeypatch.setattr(tune, "get_context", lambda: SimpleNamespace(get_trial_id=lambda: "t1"))
-    monkeypatch.setattr(tune, "report", reports.append)
-
-    def fake_run_training(cfg, output_dir, log_file, run_name, tags, on_validation):
-        calls.append((cfg, output_dir, log_file, run_name, tags))
-        on_validation({"selection_score": 2.5, "best_selection_score": 3.0}, "run-1")
-
-    monkeypatch.setattr(run_module, "run_training", fake_run_training)
-    base = {"model": {"name": "unet", "window": 4}}
-
-    try:
-        run_trial(
-            {"model.window": 2},
-            base_config=base,
-            root=str(tmp_path),
-            output_dir=str(tmp_path / "trials"),
-            tags={"sweep": "s"},
-        )
-    finally:
-        for handler in list(logging.getLogger("mhd_surrogate").handlers):
-            if isinstance(handler, logging.FileHandler):
-                logging.getLogger("mhd_surrogate").removeHandler(handler)
-                handler.close()
-
-    ((cfg, output_dir, log_file, run_name, tags),) = calls
-    assert cfg.model.window == 2
-    assert output_dir == tmp_path / "trials" / "t1"
-    assert log_file == output_dir / TRIAL_LOG
-    assert run_name == "unet model.window=2"
-    assert tags == {"sweep": "s", "trial_id": "t1"}
-    assert reports == [
-        {
-            "selection_score": 2.5,
-            "best_selection_score": 3.0,
-            "mlflow_run_id": "run-1",
-            "trial_dir": str(output_dir),
-        }
-    ]
-
-
-# -- after the search -----------------------------------------------------------
-
-
 @pytest.fixture
 def uri(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.chdir(tmp_path)  # run_trial changes directory; restore it after
     uri = f"sqlite:///{tmp_path / 'mlruns.db'}"
     mlflow.set_tracking_uri(uri)
     mlflow.set_experiment("exp")
     return uri
 
 
-def open_run(status=None):
+def open_run(status=None, metrics=None):
     run = mlflow.start_run()
+    mlflow.log_metrics(metrics or {})
     mlflow.end_run(status) if status else mlflow.end_run()
     return run.info.run_id
 
 
-def result(metrics, error=None, config=None):
-    return SimpleNamespace(metrics=metrics, error=error, config=config)
+@pytest.fixture
+def trial(tmp_path, uri, monkeypatch):
+    """Runs a trial of `run_trial` with a faked training run, which reports
+    `validations` (each its scores) and leaves a checkpoint, and a faked
+    final scoring, `final`; returns what it trained with and reported."""
+    from ray import tune
+
+    run_id = open_run()
+
+    def start(validations=({"best_selection_score": 3.0},), final=None):
+        calls, reports = [], []
+        monkeypatch.setattr(tune, "get_context", lambda: SimpleNamespace(get_trial_id=lambda: "t1"))
+        monkeypatch.setattr(tune, "report", reports.append)
+
+        def fake_run_training(cfg, output_dir, log_file, run_name, tags, on_validation):
+            calls.append((cfg, output_dir, log_file, run_name, tags))
+            for name in ("model", "training_state"):
+                (output_dir / name).mkdir()
+                (output_dir / name / "weights").write_text("w")
+            for scores in validations:
+                on_validation(scores, run_id)
+
+        def fake_final_report(client, scored_run, rule, tracking_uri):
+            assert (scored_run, rule, tracking_uri) == (run_id, "the rule", uri)
+            return {METRIC: 9.0, FINAL: True, "crps": 0.3, "usable_fraction": 1.0, **(final or {})}
+
+        monkeypatch.setattr(run_module, "run_training", fake_run_training)
+        monkeypatch.setattr(tuning, "search_rule", lambda cfg: "the rule")
+        monkeypatch.setattr(tuning, "final_report", fake_final_report)
+        try:
+            run_trial(
+                {"model.window": 2},
+                base_config={
+                    "model": {"name": "unet", "window": 4},
+                    "mlflow": {"tracking_uri": uri},
+                },
+                root=str(tmp_path),
+                output_dir=str(tmp_path / "trials"),
+                tags={"sweep": "s"},
+            )
+        finally:
+            for handler in list(logging.getLogger("mhd_surrogate").handlers):
+                if isinstance(handler, logging.FileHandler):
+                    logging.getLogger("mhd_surrogate").removeHandler(handler)
+                    handler.close()
+        return calls, reports
+
+    return SimpleNamespace(start=start, run_id=run_id, dir=tmp_path / "trials" / "t1")
+
+
+def test_run_trial_reports_each_validation_and_last_its_final_scoring(trial):
+    validations = [
+        {"selection_score": 2.5, "best_selection_score": 2.5},
+        {"selection_score": 1.0, "best_selection_score": 2.5},
+    ]
+
+    ((cfg, output_dir, log_file, run_name, tags),), reports = trial.start(
+        validations, {"failures": ""}
+    )
+
+    assert cfg.model.window == 2
+    assert output_dir == trial.dir
+    assert log_file == output_dir / TRIAL_LOG
+    assert run_name == "unet model.window=2"
+    assert tags == {"sweep": "s", "trial_id": "t1"}
+    ids = {"mlflow_run_id": trial.run_id, "trial_dir": str(output_dir)}
+    assert reports == [
+        {"selection_score": 2.5, "best_selection_score": 2.5, METRIC: 2.5, FINAL: False, **ids},
+        {"selection_score": 1.0, "best_selection_score": 2.5, METRIC: 2.5, FINAL: False, **ids},
+        {METRIC: 9.0, FINAL: True, "crps": 0.3, "usable_fraction": 1.0, "failures": "", **ids},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failures", "tag"), [("", "passes"), ("a 1 over its limit 0", "fails: a 1 over its limit 0")]
+)
+def test_a_scored_trial_keeps_its_log_and_its_verdict_not_its_weights(uri, trial, failures, tag):
+    trial.start(final={"failures": failures})
+
+    assert [p.name for p in trial.dir.iterdir()] == [TRIAL_LOG]
+    assert MlflowClient(uri).get_run(trial.run_id).data.tags["finalist_checks"] == tag
+
+
+def test_a_trial_that_reports_no_validation_is_refused(trial):
+    with pytest.raises(ValueError, match="unet reported no validation"):
+        trial.start(validations=())
+
+
+def test_a_search_needs_the_final_scoring():
+    cfg = OmegaConf.create({"evaluation": {"final": False}})
+
+    with pytest.raises(ValueError, match="evaluation.final=true"):
+        search_rule(cfg)
+
+
+def test_the_final_report_is_the_runs_scoring_judged_as_a_finalists_seed(uri, monkeypatch):
+    run_id = open_run(metrics={"val.multistart_crps_mean": 0.3, "val.usable_rollout_fraction": 1.0})
+    judgement = SimpleNamespace(score=5.0, usable_fraction=1.0, crps=0.3, failures=["a", "b"])
+    rule = SimpleNamespace(
+        settings="settings", judge_challenger=lambda c: judgement if c == "checkpoint" else None
+    )
+
+    def load(client, name, scored_run, settings, tracking_uri):
+        assert (scored_run, settings, tracking_uri) == (run_id, "settings", uri)
+        return "checkpoint", {}
+
+    monkeypatch.setattr(tuning, "load_checkpoint", load)
+
+    assert final_report(MlflowClient(uri), run_id, rule, uri) == {
+        METRIC: 5.0,
+        FINAL: True,
+        "usable_fraction": 1.0,
+        "crps": 0.3,
+        "failures": "a; b",
+    }
+
+
+def test_a_network_whose_skill_is_nan_gets_the_worst_result_not_an_error(uri):
+    run_id = open_run(metrics={"val.usable_rollout_fraction": 0.25})  # MLflow gets no NaN
+
+    report = final_report(MlflowClient(uri), run_id, None, uri)
+
+    assert report[METRIC] == -math.inf and report[FINAL] and math.isnan(report["crps"])
+    assert report["usable_fraction"] == 0.25 and "NaN" in report["failures"]
+
+
+# -- the searcher and the scheduler ---------------------------------------------
 
 
 def test_recording_asha_records_the_trials_it_stops():
@@ -209,6 +296,55 @@ def test_recording_asha_records_the_trials_it_stops():
 
     assert (first, second) == (TrialScheduler.CONTINUE, TrialScheduler.STOP)
     assert asha.stopped == {"bad"}
+
+
+def test_asha_compares_no_final_scoring_with_the_validations():
+    """Early stopping can bring a trial's final scoring at a rung, where its
+    score, weighted for other rollouts, would set the cutoff."""
+    from ray.tune.schedulers import TrialScheduler
+
+    asha = recording_asha(
+        metric="score", mode="max", time_attr="it", max_t=10, grace_period=2, reduction_factor=2
+    )
+    early, later = SimpleNamespace(trial_id="early"), SimpleNamespace(trial_id="later")
+    for trial in (early, later):
+        asha.on_trial_add(None, trial)
+    asha.on_trial_result(None, early, {"it": 1, "score": 1.0, FINAL: False})
+    final = {"it": 2, "score": 100.0, FINAL: True}
+
+    assert asha.on_trial_result(None, early, final) == TrialScheduler.CONTINUE
+    asha.on_trial_complete(None, early, final)
+
+    result = {"it": 2, "score": 1.0, FINAL: False}
+    assert asha.on_trial_result(None, later, result) == TrialScheduler.CONTINUE
+    asha.on_trial_complete(None, later, result)  # stopped as it trained: ASHA's as usual
+    assert asha.stopped == set()
+
+
+def test_optuna_learns_only_final_scorings_as_results():
+    from optuna.trial import TrialState
+    from ray import tune
+
+    search = final_score_optuna(seed=0)
+    search.set_search_properties(METRIC, "max", {"x": tune.uniform(0, 1)})
+    for trial_id in ("scored", "stopped", "failed"):
+        search.suggest(trial_id)
+        report = {METRIC: 1.0, FINAL: False, "training_iteration": 1}
+        search.on_trial_result(trial_id, report)
+    search.on_trial_complete("scored", {METRIC: 5.0, FINAL: True, "training_iteration": 2})
+    search.on_trial_complete("stopped", report)
+    search.on_trial_complete("failed", error=True)
+
+    trials = search._ot_study.trials
+    assert [t.state for t in trials] == [TrialState.COMPLETE, TrialState.PRUNED, TrialState.FAIL]
+    assert trials[0].value == 5.0
+
+
+# -- after the search -----------------------------------------------------------
+
+
+def result(metrics, error=None, config=None):
+    return SimpleNamespace(metrics=metrics, error=error, config=config)
 
 
 def test_close_stopped_runs_kills_only_unfinished_runs_of_trials_without_error(uri, tmp_path):
@@ -246,38 +382,73 @@ def test_close_stopped_runs_kills_only_unfinished_runs_of_trials_without_error(u
     assert client.get_run(errored).info.status == "FAILED"
 
 
-def test_summary_rows_are_best_first_with_unscored_trials_last():
+def finished(run_id, score, crps=0.3, fraction=1.0, failures=""):
+    """The last report of a trial that reached its final scoring after 30
+    validations."""
+    return {
+        "training_iteration": 31,
+        METRIC: score,
+        FINAL: True,
+        "crps": crps,
+        "usable_fraction": fraction,
+        "failures": failures,
+        "mlflow_run_id": run_id,
+    }
+
+
+def training(run_id, score, validations):
+    """The last report of a trial stopped while it trained."""
+    return {
+        "training_iteration": validations,
+        METRIC: score,
+        FINAL: False,
+        "mlflow_run_id": run_id,
+    }
+
+
+def test_summary_rows_put_passing_trials_first_and_unscored_ones_last():
     results = [
-        result(
-            {
-                "training_iteration": 1,
-                "selection_score": 0.5,
-                "best_selection_score": 0.5,
-                "best_usable_fraction": 0.0,
-            },
-            config={"w": 1},
-        ),
-        result({}, error="boom", config={"w": 2}),
-        result(
-            {
-                "training_iteration": 3,
-                "selection_score": 1.0,
-                "best_selection_score": 2.0,
-                "best_usable_fraction": 0.6,
-            },
-            config={"w": 4},
-        ),
+        result({}, error="boom", config={"w": 1}),
+        result(training("b", 99.0, 4), config={"w": 2}),  # its score is no result
+        result(finished("c", 3.0, fraction=0.5, failures="too few usable"), config={"w": 3}),
+        result(finished("d", 8.0, failures="too hot"), config={"w": 4}),
+        result(finished("e", 7.0, crps=0.34), config={"w": 5}),
+        result(finished("f", 7.5, crps=0.33), config={"w": 6}),
+        result(finished("g", -math.inf, crps=math.nan, failures="NaN"), config={"w": 7}),
     ]
 
     rows = summary_rows(results, ["w"])
 
-    assert [r["w"] for r in rows] == [4, 1, 2]
+    assert [r["w"] for r in rows] == [6, 5, 4, 3, 7, 1, 2]
     assert rows[0] == {
-        "w": 4,
-        "validations": 3,
-        "best_score": 2.0,
-        "usable_fraction": 0.6,
-        "last_score": 1.0,
-        "error": False,
+        "w": 6,
+        "validations": 30,
+        "score": 7.5,
+        "crps": 0.33,
+        "usable_fraction": 1.0,
+        "run_id": "f",
+        "outcome": "passes",
     }
-    assert rows[2]["best_score"] is None and rows[2]["error"] is True
+    assert rows[2]["outcome"] == "fails: too hot"
+    assert rows[5]["outcome"] == "error"
+    assert rows[6] == {
+        "w": 2,
+        "validations": 4,
+        "score": None,
+        "crps": None,
+        "usable_fraction": None,
+        "run_id": "b",
+        "outcome": "unscored",
+    }
+
+
+def test_the_finalists_are_the_best_passing_trials_and_the_next_ones_wait():
+    results = [result(finished(name, score)) for name, score in zip("abcde", (1, 5, 3, 2, 4))]
+    results.append(result(finished("f", 9.0, failures="too hot")))
+    rows = summary_rows(results, [])
+
+    first, after = pick_finalists(rows, 3, 3)
+
+    assert [r["run_id"] for r in first] == ["b", "e", "c"]
+    assert [r["run_id"] for r in after] == ["d", "a"]  # only five pass
+    assert pick_finalists(summary_rows(results[-1:], []), 3, 3) == ([], [])
