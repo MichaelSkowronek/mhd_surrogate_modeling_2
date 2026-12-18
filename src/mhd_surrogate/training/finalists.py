@@ -8,13 +8,15 @@ module's `Checkpoint` (`load_checkpoint`) and judges it under the rule as
 the config states it (`FinalistRule`). A search's trials
 (`training/tuning.py`) and the finalists' seeds
 (`scripts/evaluation/check_sensitivity.py`) are judged by the same code, so
-a trial is carried on for what its recipe's seeds then have to show.
+a trial is carried on for what its recipe's seeds then have to show. A
+recipe's runs are put in seed order by `recipe_runs`, for the decision and
+for the final evaluation (`training/final_evaluation.py`).
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -95,6 +97,23 @@ class FinalistRule:
             self.challenger_min,
             self.gate_min,
         )
+
+
+def recipe_runs(client: MlflowClient, name: str, run_ids: Sequence[str]) -> list[tuple[str, str]]:
+    """The recipe `name`'s checkpoints as (name, run id) in seed order:
+    `<name>/seed <seed>` by the runs' logged `seed`, which must be 0 to n -
+    1, or `<name>` for the one run of a closed-form model."""
+    if len(run_ids) == 1:
+        return [(name, run_ids[0])]
+    by_seed = {}
+    for run_id in run_ids:
+        seed = client.get_run(run_id).data.params.get("seed")
+        if seed is None or not seed.isdigit() or int(seed) in by_seed:
+            raise ValueError(f"{name}: run {run_id} has no seed of its own ({seed!r})")
+        by_seed[int(seed)] = run_id
+    if sorted(by_seed) != list(range(len(run_ids))):
+        raise ValueError(f"{name}: its runs are seeds {sorted(by_seed)}, not 0-{len(run_ids) - 1}")
+    return [(f"{name}/seed {seed}", by_seed[seed]) for seed in sorted(by_seed)]
 
 
 def load_checkpoint(

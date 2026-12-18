@@ -1,0 +1,29 @@
+# Root config of the final evaluation (scripts/evaluation/evaluate_finalists.py):
+# the training config (config.yaml) with the finalists to score from
+# finalists/ instead of a model to train.
+#
+# scored_dataset: what they are scored on. The test dataset (data.test_dataset)
+#   only for finalists marked frozen, from committed code, and once; any
+#   training or validation dataset is a stand-in for it, a dry run
+#   (docs/evaluation.md, "The test evaluation").
+# report_dir: where the test dataset's report goes (a stand-in's stays in
+#   the run's output directory). While it holds one, the test dataset is
+#   refused.
+# deterministic_ops: as the finalists' seeds were scored on validation, so
+#   that a stand-in reproduces their logged scores.
+defaults:
+  - config
+  - finalists: dry_run
+  - override model: null
+  - override dataset: null
+  - _self_
+
+scored_dataset: ${data.val_dataset}
+report_dir: reports/test_evaluation
+
+jax:
+  deterministic_ops: true
+
+hydra:
+  run:
+    dir: outputs/final_evaluation/${now:%Y-%m-%d}/${now:%H-%M-%S}

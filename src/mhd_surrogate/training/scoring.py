@@ -123,7 +123,7 @@ def score_and_log(
     check = UsableCheck.from_config(cfg.evaluation, cfg.data)
     references = references_from_config(cfg.evaluation, cfg.data)
     results = {
-        prefix: _score_one(
+        prefix: score_dataset(
             model,
             root[name],
             name,
@@ -145,7 +145,7 @@ def score_and_log(
     return scores
 
 
-def _score_one(
+def score_dataset(
     model,
     series,
     name: str,

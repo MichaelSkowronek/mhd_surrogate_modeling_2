@@ -367,9 +367,11 @@ question for the few canonical artifacts: exactly what produced this, and is
 it still up to date? `dvc exp run` is deliberately not used for sweeps, so
 there aren't two experiment systems to look in. The final evaluation (score
 the frozen finalists' checkpoints on test, see [The test
-evaluation](evaluation.md#the-test-evaluation)) will become stages too,
-added only once the finalists are frozen and marked `frozen: true`, so `dvc
-repro` can never re-read the test set by accident.
+evaluation](evaluation.md#the-test-evaluation)) will become a stage too,
+running `scripts/evaluation/evaluate_finalists.py`, added only once the
+finalists are frozen and marked `frozen: true`, so `dvc repro` can never
+re-read the test set by accident. (The script itself refuses a second read,
+and one from uncommitted code.)
 
 ### Reproducibility
 

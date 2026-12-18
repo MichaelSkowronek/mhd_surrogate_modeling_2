@@ -113,9 +113,12 @@ The test dataset is read once, at the end:
    validation (beside that share on validation, the prediction), and each
    score's median over the seeds, every seed's test scores listed beside
    its validation ones; a mean would be meaningless once one seed's energy
-   error is in the hundreds. No seed is picked. A generative finalist's
-   seeds are training seeds; each one's ensemble is scored as on
-   validation. Nothing is changed or chosen after seeing the table.
+   error is in the hundreds. No seed is picked: the served one is marked,
+   not chosen here. The medians are also given over the seeds that passed
+   on validation, whose median mean CRPS is the skill the finalists were
+   ranked by. A generative finalist's seeds are training seeds; each one's
+   ensemble is scored as on validation. Nothing is changed or chosen after
+   seeing the table.
 
 The test evaluation applies the validation protocol unchanged, written
 down before it exists: its starts by the rule (every 20 frames from the
@@ -129,6 +132,67 @@ own context. The test dataset's length isn't documented here and isn't
 read to plan it. Reporting every finalist's test score side by side is the
 point of step 3; what would spoil the test set is going back to iterate
 after looking at it.
+
+**What counts as a failed test.** Two questions are fixed in advance, so
+that the table can't be read to taste:
+
+- Does the served checkpoint still give usable rollouts: at least 80% of
+  its pooled rollouts on test, the gate's absolute limit?
+- Is its recipe still more skilful than the model it replaced: the median
+  mean CRPS on test over the seeds that passed on validation lower by more
+  than 0.005, the margin within which finalists tie? (Not asked if the
+  canonical model stayed.)
+
+A no to either is a failed test, reported as such here and in the README's
+status. It changes nothing: the served model stays deployed until a
+decision made on validation replaces it. Rolling back on a failure, even
+by a rule fixed in advance, would make the test dataset one more gate; the
+price of not doing so is that a model that failed can stay in service,
+labelled so. Either way the dataset is spent after the read: a later
+model's scores on it are no clean test.
+
+The gate's relative limits aren't among the questions. They are a model's
+validation scores plus margins, and another dataset shifts every model's
+scores: on `re16k_t400_3`, one of its training datasets, Hankel DMD's
+x-spectrum distance is 2.769, over its own limit of 2.741, at a lower mean
+CRPS than on validation (0.429 against 0.466). For the same reason a CRPS
+is compared between finalists on one dataset, never with its validation
+value.
+
+**The code is `scripts/evaluation/evaluate_finalists.py`**
+(`training/final_evaluation.py`), written and run before any finalist was
+frozen, so that the one read isn't the first time it runs. It takes the
+finalists from a file (`configs/finalists/`): per recipe the MLflow runs
+that scored its checkpoints on validation and the seeds that passed there,
+the served checkpoint, and the model it replaced. It finds each run's
+checkpoint and checks it against the content hash the run was tagged with
+before it opens any data, then scores them all with the function that
+scored them on validation, on the same device (the GPU, where a search's
+seeds are scored; a served generative checkpoint's own `evaluate` stage
+runs on the CPU, which draws other members of the same ensemble). It
+refuses the test dataset unless the finalists are marked `frozen`, every
+change is committed and no report of an earlier read exists. A read that
+stops before its report, say on an out-of-memory error, may be repeated
+with the same finalists. At the freeze it becomes a DVC stage marked
+`frozen: true` ([Training and evaluation
+stages](data.md#training-and-evaluation-stages)).
+
+On any other dataset it is a dry run, which fails unless every score that
+the finalists' runs logged for that dataset comes out again. The dry runs
+(2026-12-17; Hankel DMD and flow matching noise 0.03's five seeds, as if
+that recipe had been promoted):
+
+| stand-in | known beforehand | outcome |
+|---|---|---|
+| `re16k_t400_6` (validation) | every score, both references | the references equal the DVC stages' files, and all 550 logged scores come out bit for bit |
+| `re16k_t400_0` (training, 1248 frames, 47 starts) | the skill scores | all 274 logged scores bit for bit; the rollouts and the CRPS skill scores, against references without this dataset, are new |
+
+On `re16k_t400_0` both questions would be answered yes: seed 1, which
+would be served, has all 94 of its rollouts usable, and the recipe's mean
+CRPS is 0.3281 against Hankel DMD's 0.4679. The seeds come out as on
+validation, 4 of 5 usable and the same four, seed 4 at 0.11 (0.19 on
+validation). Both models trained on this dataset, so this says that the
+code runs on another length, not how test will turn out.
 
 ### No refit on train + val
 
@@ -1720,6 +1784,7 @@ On an RTX 3060, warm, with deterministic ops:
 | final scoring's pooled rollouts and skill | Hankel DMD 182 s, flow matching noise 0.03 377 s |
 | a flow-matching run with its final scoring (30 epochs, noise 0.03's seeds 0-4) | 19-21 min: 10-12 to fit, 6-7 to score on validation, 3 on the training dataset, which a search's trials skip |
 | `reference_crps`, `context_reference_crps` DVC stages | ~5 min, ~2.5 min |
+| the final evaluation's dry run on validation (6 checkpoints, [The test evaluation](#the-test-evaluation)) | ~45 min: ~9 for the references, 3 for Hankel DMD, 6.5 per flow-matching seed |
 
 What is left is mostly the forecast itself: Hankel DMD's is computed on the
 host, the U-Net's forward pass takes 5.7 ms a step, and a latent-flow
@@ -1893,6 +1958,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-16 | #135 | A challenger's seeds must also score at least 0.02 against the context climatology (`multistart_context_crpss_mean`), three standard deviations of a forecast replaying its context frames; the canonical model is a finalist in every decision (`--incumbent` required). The skill scores against both climatologies had been reported only. | Hankel DMD is worse than the context climatology (-0.104), so the only skill bar at the switch, its CRPS, admitted a forecast without dynamics: replaying the context would have replaced it. |
 | 2026-12-17 | #136 | At a switch the gate's relative limits are the median over the new canonical recipe's seeds that pass plus the larger of the margin and three standard deviations over them, the mean CRPS's (margin 0.005) among them; the challenger condition's limits move into the gate unchanged. They were the served seed's physics scores plus the margins, and the median CRPS of all the finalist seeds plus twice their sd; what became of the challenger condition was open. | Seeds of one recipe differ by more than the enstrophy's margin, so the limits would have depended on which seed is served, and the incumbent's own seeds could have failed them in the next decision. |
 | 2026-12-17 | #137 | A search's trials are ranked by their final scoring, not by their best validation, and aren't pruned on validation scores (ASHA stays an option of the search config); the 3 best that pass the gate and the challenger condition become finalists, the next 3 if none of those is promotable. Trials had been ranked by their best validation and pruned at validations 4 and 12, and how many become finalists was open. | Before a network is stable its validations say little about where it ends; the best validation flatters a run by up to 0.011 of CRPS; and one finalist would be promotable in fewer than half of the searches. |
+| 2026-12-17 | #139 | What counts as a failed test is fixed (the served checkpoint's usable rollouts under 80%, or its recipe's lead over the replaced model's mean CRPS within 0.005), and that a failure is reported and changes nothing; the report also gives the medians over the seeds that passed on validation. Neither question had been settled, and the code for the test evaluation didn't exist. | The one read would have run new code on the test dataset's behalf, with its reading left to whoever saw the scores. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all
