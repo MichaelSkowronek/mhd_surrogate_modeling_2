@@ -89,7 +89,8 @@ uv run scripts/data/explore_data.py
 ```
 
 Prints shape, dtype, value range, and NaN/Inf counts for each `.npy` file in
-`data/raw/`, and saves a preview plot per file to `reports/figures/`.
+`data/raw/` but the test dataset's, and saves a preview plot per file to
+`reports/figures/`.
 
 ## Converting to zarr
 
@@ -189,9 +190,10 @@ Design choices:
   twice; this machine's `.dvc/config.local` sets `cache.type =
   hardlink,copy` (a per-machine choice, not committed). The cache files are
   read-only, so don't edit raw files in place.
-- **The test dataset.** `re16k_t400_5.npy` is in the tracked directory, and
-  `dvc pull`/`dvc add` move its bytes around. That's versioning, not reading:
-  no stage opens it, `compute_stats` and `compute_climatology` read only
+- **The test dataset.** `re16k_t400_5.npy` is in the tracked directory:
+  `dvc pull`/`dvc add` move its bytes around, and `convert_to_zarr` copies
+  them into the store. That's versioning, not reading: no stage computes
+  anything from it, `compute_stats` and `compute_climatology` read only
   `train_datasets`, `reference_crps` those and the validation dataset, and
   `context_reference_crps` the validation dataset.
 - **Not in the container.** DVC is a dev dependency, so the runtime image has
