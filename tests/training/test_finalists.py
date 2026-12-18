@@ -8,7 +8,12 @@ from omegaconf import OmegaConf
 import mlflow
 from mhd_surrogate.data.climatology import Climatology
 from mhd_surrogate.evaluation.sensitivity import RuleSettings
-from mhd_surrogate.training.finalists import LIMITS, FinalistRule, load_checkpoint
+from mhd_surrogate.training.finalists import (
+    LIMITS,
+    FinalistRule,
+    load_checkpoint,
+    recipe_runs,
+)
 from mlflow import MlflowClient
 
 CLIMATOLOGY = Climatology(
@@ -171,3 +176,36 @@ def test_a_checkpoint_is_judged_by_the_gate_and_the_challenger_condition(
 
     assert judgement.passes == (not failures)
     assert [f.rsplit(" ", 5)[0] for f in judgement.failures] == failures
+
+
+def seeds(uri, *values):
+    ids = []
+    for seed in values:
+        with mlflow.start_run() as run:
+            if seed is not None:
+                mlflow.log_param("seed", seed)
+        ids.append(run.info.run_id)
+    return MlflowClient(uri), ids
+
+
+def test_a_recipes_runs_are_its_seeds_from_0_in_seed_order(uri):
+    client, (two, zero, one) = seeds(uri, 2, 0, 1)
+
+    assert recipe_runs(client, "flow", [two, zero, one]) == [
+        ("flow/seed 0", zero),
+        ("flow/seed 1", one),
+        ("flow/seed 2", two),
+    ]
+    # A closed-form model's one fit has no seed to its name.
+    assert recipe_runs(client, "dmd", [two]) == [("dmd", two)]
+
+
+@pytest.mark.parametrize(
+    ("values", "problem"),
+    [((0, 0), "no seed of its own"), ((0, None), "no seed of its own"), ((0, 42), r"\[0, 42\]")],
+)
+def test_runs_that_arent_seeds_0_to_n_are_refused(uri, values, problem):
+    client, ids = seeds(uri, *values)
+
+    with pytest.raises(ValueError, match=problem):
+        recipe_runs(client, "flow", ids)

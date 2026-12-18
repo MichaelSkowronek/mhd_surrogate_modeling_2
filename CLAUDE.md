@@ -68,8 +68,12 @@ there. What code and decisions must respect:
   checkpoint among them. For an iterative finalist it reports the share of
   its seeds whose pooled rollouts pass the gate's usable check on test and
   each score's median over them, every seed's test scores beside its
-  validation ones, none picked. Nothing is changed or chosen after seeing
-  test scores. There is no train + val refit (dropped 2026-12-04): the
+  validation ones, none picked. It answers two questions fixed in advance:
+  at least 80% of the served checkpoint's pooled rollouts usable, and its
+  recipe's median mean CRPS over the seeds that passed on validation below
+  the replaced model's by more than 0.005. A failed test is reported and
+  changes nothing, no rollback either: nothing is changed or chosen after
+  seeing test scores. There is no train + val refit (dropped 2026-12-04): the
   served model must be the one the gate judged on validation.
 - The test evaluation applies the validation protocol unchanged: its
   starts by the rule (the rule, not a list of frames, defines them, so the
@@ -80,7 +84,17 @@ there. What code and decisions must respect:
   the CRPS skill scores against references computed then on the test
   dataset (the same training members against the test truth, each test
   start's own context). The test dataset's length isn't documented and
-  must not be read to plan it.
+  must not be read to plan it (the retired split's manifest, in the git
+  history, has it: don't use it).
+- The test evaluation is `scripts/evaluation/evaluate_finalists.py` with
+  the frozen finalists' `configs/finalists/` file; nothing else reads
+  `re16k_t400_5`. It refuses that dataset unless the file says `frozen:
+  true`, everything is committed and `report_dir` has no report: don't
+  loosen a guard or delete a report to get past it. Any other dataset is a
+  dry run, which fails unless the finalists' logged scores come out again.
+  A change to what the final scoring or the script does is dry-run on a
+  stand-in (validation, `re16k_t400_0`) before the read, to a smoke
+  experiment.
 - The rule in short: candidates rank first by the usable fraction of
   their 3000-step rollouts against 0.8 (usable: stable over all 3000
   steps, `evaluation/usable.py`, and over their first 837 in the

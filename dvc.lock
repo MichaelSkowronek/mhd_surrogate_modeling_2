@@ -384,8 +384,8 @@ stages:
       size: 4221
     - path: src/mhd_surrogate/training/scoring.py
       hash: md5
-      md5: ac3dd74e46152e07312ca1c53ab6e688
-      size: 10656
+      md5: 3299a46fbcf73fb852c07e01b582b9fa
+      size: 10662
     - path: src/mhd_surrogate/training/startup.py
       hash: md5
       md5: 6294a36299cccb2b3df42388eea29701

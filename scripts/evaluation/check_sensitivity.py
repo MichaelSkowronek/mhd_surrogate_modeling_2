@@ -67,7 +67,7 @@ from mhd_surrogate.evaluation.sensitivity import (
     frozen_limits,
     sensitivity,
 )
-from mhd_surrogate.training.finalists import FinalistRule, load_checkpoint
+from mhd_surrogate.training.finalists import FinalistRule, load_checkpoint, recipe_runs
 from mhd_surrogate.utils.logging_config import add_log_level_arg, setup_logging
 from mlflow import MlflowClient
 
@@ -113,22 +113,8 @@ def load_finalist(
     run_ids = [run_id for run_id in ids.split(",") if run_id]
     if not sep or not name or not run_ids:
         raise ValueError(f"--finalist {spec!r} is not NAME=RUN_ID[,RUN_ID...]")
-    names = [name]
-    if len(run_ids) > 1:
-        by_seed = {}
-        for run_id in run_ids:
-            seed = client.get_run(run_id).data.params.get("seed")
-            if seed is None or not seed.isdigit() or int(seed) in by_seed:
-                raise ValueError(f"{name}: run {run_id} has no seed of its own ({seed!r})")
-            by_seed[int(seed)] = run_id
-        if sorted(by_seed) != list(range(len(run_ids))):
-            raise ValueError(
-                f"{name}: its runs are seeds {sorted(by_seed)}, not 0-{len(run_ids) - 1}"
-            )
-        run_ids = [by_seed[seed] for seed in range(len(run_ids))]
-        names = [f"{name}/seed {seed}" for seed in range(len(run_ids))]
     checkpoints, logged = [], {}
-    for checkpoint_name, run_id in zip(names, run_ids, strict=True):
+    for checkpoint_name, run_id in recipe_runs(client, name, run_ids):
         checkpoint, logged[checkpoint_name] = load_checkpoint(
             client, checkpoint_name, run_id, base, tracking_uri
         )

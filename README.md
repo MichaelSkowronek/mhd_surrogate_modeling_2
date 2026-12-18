@@ -114,8 +114,8 @@ uv run pre-commit run --all-files
 src/mhd_surrogate/   importable package, split by pipeline stage
   data/              dataset, grid, normalization, climatology, versioning, conversion
   analysis/          fields, summary, spectral
-  training/          mlflow_utils, tracking, startup, export, mlflow_model, run, scoring, gating, trainer, tuning,
-                     mlflow_codec, codec_run
+  training/          mlflow_utils, tracking, startup, export, mlflow_model, run, scoring, gating, trainer, tuning, finalists,
+                     final_evaluation, mlflow_codec, codec_run
   evaluation/        protocol, metrics, quantities, stability, usable, selection, rollout, gate, diagnostics, ensemble, pooled, evaluate,
                      bootstrap, reconstruction, reference, sensitivity
   models/            base (interface), baselines, snapshots, dmd, hankel_dmd, neural, unet, registry,
@@ -128,7 +128,7 @@ scripts/             CLI entry points, same split (plus viz/)
   viz/               make_video, make_all_videos, make_forecast_video
   training/          train, tune, train_codec
   evaluation/        check_rollout_stability, evaluate_checkpoint, gate_checkpoint, compare_multistart, compute_reference_crps,
-                     compute_context_reference_crps, check_sensitivity
+                     compute_context_reference_crps, check_sensitivity, evaluate_finalists
   serving/           promote, fetch_model, check_parity, image_tag, smoke_model, smoke_check
 tests/               mirrors src/ and scripts/ (data/, analysis/, training/, evaluation/, models/, serving/, utils/, viz/)
 deploy/              Kubernetes: kind/ (the local cluster), k8s/ (Kustomize base, overlays,
@@ -137,7 +137,9 @@ deploy/              Kubernetes: kind/ (the local cluster), k8s/ (Kustomize base
 dvc.yaml, dvc.lock  data pipeline (raw -> zarr -> stats, climatology, the references' CRPS) and its pinned hashes
 data/raw.dvc         DVC pointer to the raw .npy files (.dvc/ holds the remote config)
 docs/                the design record, one document per topic (see "Documentation")
-configs/             Hydra tree: config.yaml (tune.yaml for the search, train_codec.yaml for codecs) + data/, dataset/, normalization/, model/, codec/, evaluation/, mlflow/, search/ groups
+configs/             Hydra tree: config.yaml (tune.yaml for the search, train_codec.yaml for codecs,
+                     evaluate_finalists.yaml for the final evaluation) + data/, dataset/, normalization/, model/, codec/,
+                     evaluation/, mlflow/, search/, finalists/ groups
   analysis/          plain-YAML configs (split.yaml, grid.yaml)
 ```
 

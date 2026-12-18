@@ -1,0 +1,373 @@
+"""The final evaluation of the frozen finalists, end to end on synthetic
+datasets (src/mhd_surrogate/training/final_evaluation.py)."""
+
+import json
+import math
+from types import SimpleNamespace
+
+import pytest
+import zarr
+from hydra import compose, initialize_config_dir
+from mlflow.entities import RunStatus
+from omegaconf import OmegaConf
+from test_run import ROLLOUTS, ROOT, TRAIN, config, wave, workspace  # noqa: F401
+
+import mlflow
+from mhd_surrogate.evaluation.sensitivity import CRPS, FRACTION, SeedRule
+from mhd_surrogate.training import final_evaluation
+from mhd_surrogate.training.final_evaluation import (
+    Finalists,
+    Located,
+    Recipe,
+    build_report,
+    check_dataset,
+    check_references,
+    check_reproduced,
+    render,
+    run_final_evaluation,
+    seed_median,
+)
+from mhd_surrogate.training.run import run_training
+from mlflow import MlflowClient
+
+DATA = {"train_datasets": ["a", "b"], "val_dataset": "v", "test_dataset": "t"}
+
+
+def finalists(frozen=True, replaced="dmd", passed=(0, 1, 3)):
+    return Finalists(
+        (Recipe("dmd", ("r",), (0,)), Recipe("flow", ("r0", "r1", "r2", "r3"), passed)),
+        ("flow", 1),
+        replaced,
+        frozen,
+    )
+
+
+@pytest.fixture
+def committed(monkeypatch):
+    monkeypatch.setattr(final_evaluation, "uncommitted_changes", lambda: "")
+
+
+def test_the_finalists_must_name_a_served_seed_that_passed_and_another_replaced_model():
+    with pytest.raises(ValueError, match="flow/seed 1 isn't a seed that passed"):
+        finalists(passed=(0, 3))
+    with pytest.raises(ValueError, match=r"passed \[4\] aren't seeds"):
+        finalists(passed=(1, 4))
+    with pytest.raises(ValueError, match="isn't another finalist"):
+        finalists(replaced="flow")
+    with pytest.raises(ValueError, match="no checkpoint that passed"):
+        Finalists((Recipe("a", ("r",), (0,)), Recipe("b", ("s",), ())), ("a", 0), "b", True)
+    with pytest.raises(ValueError, match="distinct names"):
+        Finalists((Recipe("a", ("r",), (0,)),) * 2, ("a", 0), None, True)
+    with pytest.raises(ValueError, match="distinct runs"):
+        Recipe("a", ("r", "r"), (0,))
+
+
+def test_frozen_recipes_have_the_checkpoints_the_seed_rule_calls_for():
+    rule = SeedRule(first=3, extend_at=2, extra=1, min_total=3)
+    finalists().check_seeds(rule)  # 1 and 4 checkpoints
+
+    with pytest.raises(ValueError, match="flow has 4 checkpoints"):
+        finalists().check_seeds(SeedRule(first=5, extend_at=4, extra=5, min_total=8))
+
+
+def test_the_test_dataset_is_read_for_frozen_finalists_by_committed_code_and_once(
+    tmp_path, monkeypatch
+):
+    changes = []
+    monkeypatch.setattr(final_evaluation, "uncommitted_changes", lambda: "\n".join(changes))
+    check_dataset("t", DATA, finalists(), tmp_path)
+
+    with pytest.raises(ValueError, match="aren't frozen"):
+        check_dataset("t", DATA, finalists(frozen=False), tmp_path)
+    changes.append(" M src/x.py")
+    with pytest.raises(ValueError, match="commit everything first:\n M src/x.py"):
+        check_dataset("t", DATA, finalists(), tmp_path)
+    changes.clear()
+    (tmp_path / "report.json").write_text("{}")
+    with pytest.raises(ValueError, match="has its report already"):
+        check_dataset("t", DATA, finalists(), tmp_path)
+
+
+def test_a_stand_in_is_a_validation_or_training_dataset_whatever_the_state(tmp_path):
+    (tmp_path / "report.json").write_text("{}")
+    for name in ("v", "a"):
+        check_dataset(name, DATA, finalists(frozen=False), tmp_path)
+
+    with pytest.raises(ValueError, match="not a validation or training dataset"):
+        check_dataset("x", DATA, finalists(), tmp_path)
+
+
+def test_git_status_is_what_says_everything_is_committed(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init", "-q"], check=True)
+    assert final_evaluation.uncommitted_changes() == ""
+
+    (tmp_path / "new.py").write_text("")
+    assert final_evaluation.uncommitted_changes() == "?? new.py"
+
+
+def test_an_undefined_score_is_the_worst_of_its_seeds():
+    nan = math.nan
+    assert seed_median("rollout_energy_rel_error", [0.1, nan, 0.3]) == 0.3
+    assert seed_median("multistart_crpss_mean", [0.1, nan, 0.3]) == 0.1
+    assert math.isnan(seed_median("multistart_crpss_mean", [0.1, nan, nan]))
+
+
+RULE = SimpleNamespace(settings=SimpleNamespace(usable_threshold=0.8, crps_margin=0.005))
+
+
+def located(name, seed, passed, fraction, crps):
+    recipe = name.partition("/")[0]
+    validation = {FRACTION: fraction, CRPS: crps}
+    logged = {f"val.{key}": value for key, value in validation.items()}
+    return Located(name, recipe, seed, passed, f"run-{name}", "m", None, "sha", validation, logged)
+
+
+CHECKPOINTS = [
+    located("dmd", 0, True, 1.0, 0.47),
+    located("flow/seed 0", 0, True, 0.98, 0.34),
+    located("flow/seed 1", 1, True, 1.0, 0.33),
+    located("flow/seed 2", 2, False, 0.2, 0.32),
+    located("flow/seed 3", 3, True, 0.9, 0.35),
+]
+
+
+def scored(dmd=0.46, served=0.9):
+    values = [(1.0, dmd), (0.7, 0.40), (served, 0.42), (0.1, 0.30), (0.95, math.nan)]
+    return {
+        c.name: {FRACTION: fraction, CRPS: crps, "multistart_crpss_mean": 1 - crps}
+        for c, (fraction, crps) in zip(CHECKPOINTS, values, strict=True)
+    }
+
+
+def test_the_report_counts_usable_seeds_and_takes_medians_over_all_and_over_those_that_passed():
+    report = build_report(finalists(), CHECKPOINTS, scored(), RULE, "t", True)
+
+    flow = report["recipes"]["flow"]
+    assert (flow["checkpoints"], flow["passed_on_validation"]) == (4, 3)
+    assert (flow["usable_on_validation"], flow["usable"]) == (3, 2)
+    # All four seeds, then those that passed on validation: 0, 1 and 3, whose
+    # undefined CRPS counts as the worst.
+    assert flow["medians"][CRPS] == {
+        "validation": pytest.approx(0.335),
+        "scored": pytest.approx(0.41),
+    }
+    assert flow["medians_of_passed"][CRPS] == {"validation": 0.34, "scored": 0.42}
+    seed = report["checkpoints"]["flow/seed 2"]
+    assert not seed["passed_on_validation"] and seed["run"] == "run-flow/seed 2"
+    assert seed["scores"][FRACTION] == {"validation": 0.2, "scored": 0.1}
+    assert math.isnan(seed["scores"]["multistart_crpss_mean"]["validation"])  # not logged
+
+
+@pytest.mark.parametrize(
+    ("dmd", "served", "holds"),
+    [
+        (0.46, 0.9, [True, True]),
+        (0.46, 0.79, [False, True]),  # 0.42 over the seeds that passed
+        (0.424, 0.8, [True, False]),  # below the model it replaced, within the margin
+        (math.nan, 0.8, [True, False]),  # nothing to beat is no lead
+    ],
+)
+def test_the_verdicts_are_the_served_checkpoints_rollouts_and_its_recipes_lead(dmd, served, holds):
+    report = build_report(finalists(), CHECKPOINTS, scored(dmd, served), RULE, "t", True)
+
+    assert [v["holds"] for v in report["verdicts"]] == holds
+    assert report["verdicts"][0]["value"] == served
+
+
+def test_without_a_replaced_model_there_is_one_question():
+    report = build_report(finalists(replaced=None), CHECKPOINTS, scored(), RULE, "t", True)
+
+    assert len(report["verdicts"]) == 1
+
+
+def test_the_tables_show_every_recipe_and_checkpoint_as_validation_and_test():
+    text = render(build_report(finalists(), CHECKPOINTS, scored(served=0.5), RULE, "t", True))
+
+    assert "- **Fails**: share of the served checkpoint's pooled rollouts usable" in text
+    assert "- Holds: its recipe's mean CRPS below dmd's by more than 0.005: 0.04." in text
+    assert "| flow | 3 / 1 of 4 | 3 | 0.34 / 0.42 |" in text
+    assert "| mean CRPS | 0.47 / 0.46 | 0.335 / 0.41 |" in text
+    assert "| flow/seed 1 (served) | yes | 1 / 0.5 | 0.33 / 0.42 |" in text
+    assert "| flow/seed 2 | no | 0.2 / 0.1 | 0.32 / 0.3 |" in text
+    assert "stand-in" not in text and "the exploratory analysis read it" in text
+
+
+def test_a_stand_in_must_reproduce_the_logged_scores():
+    again = {c.name: {**c.validation, "new_score": 1.0} for c in CHECKPOINTS}
+    check_reproduced(CHECKPOINTS, again, "val")
+
+    again["flow/seed 2"][CRPS] *= 1 + 1e-5
+    with pytest.raises(ValueError, match="1 of 10 logged scores .* flow/seed 2 multistart_crps"):
+        check_reproduced(CHECKPOINTS, again, "val")
+    with pytest.raises(ValueError, match="0 of 0 logged"):
+        check_reproduced(CHECKPOINTS, again, "train.a")
+
+
+def test_a_stand_ins_references_must_be_the_pipelines():
+    check_references({"crpss": 1, "context_crpss": 2}, {"crpss": 1, "context_crpss": 2})
+
+    with pytest.raises(ValueError, match="the context_crpss references"):
+        check_references({"crpss": 1, "context_crpss": 2}, {"crpss": 1, "context_crpss": 3})
+
+
+# End to end: the baselines, trained and scored on validation by run_training,
+# then scored again here.
+
+
+# Persistence repeats one frame, which is far from the waves' mean: a band
+# wide enough for both baselines to be usable.
+BAND = "evaluation.drift_band.max_offset=1000"
+
+
+@pytest.fixture
+def scored_runs(workspace):  # noqa: F811
+    """The workspace with the test dataset `t`, shorter than validation, and
+    the runs that scored persistence and the mean field."""
+    store = zarr.open_group(store=str(workspace / "data.zarr"), mode="a")
+    store.create_array("t", data=wave(206, 3.0))
+    runs = {}
+    for model in ("persistence", "mean_field"):
+        run_training(config(workspace, f"model={model}", BAND), workspace / model, None, model)
+        runs[model] = mlflow.last_active_run().info.run_id
+    return workspace, runs
+
+
+def final_config(scored_runs, dataset, frozen=False, **changes):
+    space, runs = scored_runs
+    training = config(space, BAND)
+    with initialize_config_dir(config_dir=str(ROOT / "configs"), version_base=None):
+        cfg = compose("evaluate_finalists")
+    for group in ("data", "normalization", "mlflow", "evaluation"):
+        cfg[group] = training[group]
+    cfg.data.test_dataset = "t"
+    cfg.jax = {"compilation_cache_dir": None, "deterministic_ops": False}
+    cfg.scored_dataset = dataset
+    cfg.report_dir = str(space / "report")
+    OmegaConf.set_struct(cfg, False)
+    cfg.finalists = {
+        "frozen": frozen,
+        "recipes": {name: {"runs": [run], "passed": [0]} for name, run in runs.items()},
+        "served": {"recipe": "persistence", "seed": 0},
+        "replaced": "mean_field",
+        **changes,
+    }
+    return cfg
+
+
+def children(space):
+    client = MlflowClient(f"sqlite:///{space / 'mlruns.db'}")
+    experiment = client.get_experiment_by_name("test").experiment_id
+    runs = client.search_runs([experiment])
+    return client, [r for r in runs if "mlflow.parentRunId" in r.data.tags]
+
+
+def test_a_dry_run_on_validation_reproduces_every_score_and_links_none(scored_runs):
+    space, _ = scored_runs
+    before = len(MlflowClient(f"sqlite:///{space / 'mlruns.db'}").search_logged_models(["1"]))
+
+    report = run_final_evaluation(final_config(scored_runs, "v"), space / "out", None)
+
+    assert not report["test"] and not (space / "report").exists()
+    for checkpoint in report["checkpoints"].values():
+        for key, both in checkpoint["scores"].items():
+            if not math.isnan(both["validation"]):
+                assert both["scored"] == pytest.approx(both["validation"], rel=1e-6, abs=1e-9)
+    assert "a stand-in for the test dataset" in (space / "out" / "report.md").read_text()
+    client, runs = children(space)
+    assert {r.info.run_name for r in runs} == {"persistence on v", "mean_field on v"}
+    assert all("standin.v.multistart_crps_mean" in r.data.metrics for r in runs)
+    models = client.search_logged_models(["1"])
+    assert len(models) == before
+    assert not any(m.key.startswith("standin") for model in models for m in model.metrics)
+
+
+def test_a_training_stand_in_is_scored_against_the_other_training_datasets(
+    scored_runs, monkeypatch
+):
+    space, _ = scored_runs
+    built = []
+    original = final_evaluation.reference_crps
+    monkeypatch.setattr(
+        final_evaluation,
+        "reference_crps",
+        lambda *args: built.append(original(*args)) or built[-1],
+    )
+
+    report = run_final_evaluation(final_config(scored_runs, "a"), space / "out", None)
+
+    assert built[0].source_datasets == ["b"]
+    scores = report["checkpoints"]["persistence"]["scores"]
+    assert scores["rollouts"]["scored"] == 10  # rolled out, as training runs don't on it
+
+
+def test_the_test_dataset_gets_its_report_once_with_its_scores_linked(scored_runs, committed):
+    space, _ = scored_runs
+    cfg = final_config(scored_runs, "t", frozen=True)
+
+    report = run_final_evaluation(cfg, space / "out", None)
+
+    assert report["test"] and report["dataset"] == "t"
+    written = json.loads((space / "report" / "report.json").read_text())
+    assert written["served"] == "persistence" and len(written["verdicts"]) == 2
+    # 206 frames, 4 of context, 20 leads, every 20 frames: starts 4 to 184.
+    assert written["checkpoints"]["persistence"]["scores"]["multistart_starts"]["scored"] == 10
+    client, runs = children(space)
+    assert all("test.multistart_crps_mean" in r.data.metrics for r in runs)
+    linked = {m.key for model in client.search_logged_models(["1"]) for m in model.metrics}
+    assert "test.multistart_crps_mean" in linked
+    with pytest.raises(ValueError, match="has its report already"):
+        run_final_evaluation(cfg, space / "out", None)
+
+
+def test_the_test_dataset_is_refused_before_any_run_starts(scored_runs, committed):
+    space, _ = scored_runs
+    with pytest.raises(ValueError, match="aren't frozen"):
+        run_final_evaluation(final_config(scored_runs, "t"), space / "out", None)
+
+    assert children(space)[1] == []
+
+
+def test_a_changed_or_pruned_checkpoint_is_found_before_the_data_is_read(
+    scored_runs, committed, monkeypatch
+):
+    space, runs = scored_runs
+    monkeypatch.setattr(final_evaluation, "open_data", lambda cfg: pytest.fail("data read"))
+    cfg = final_config(scored_runs, "t", frozen=True)
+    client = MlflowClient(f"sqlite:///{space / 'mlruns.db'}")
+    experiment = client.get_experiment_by_name("test").experiment_id
+    (model,) = [
+        m
+        for m in client.search_logged_models([experiment])
+        if m.source_run_id == runs["mean_field"]
+    ]
+    files = mlflow.artifacts.download_artifacts(artifact_uri=model.artifact_location)
+    meta = final_evaluation.checkpoint_path(files) / "model.json"
+    meta.write_text(meta.read_text() + "\n")
+    with pytest.raises(ValueError, match="isn't the checkpoint run"):
+        run_final_evaluation(cfg, space / "out", None)
+
+    client.delete_logged_model(model.model_id)
+    with pytest.raises(ValueError, match="is in no logged model"):
+        run_final_evaluation(cfg, space / "out", None)
+    failed = [
+        r
+        for r in client.search_runs([experiment])
+        if r.data.tags.get("stage") == "final_evaluation"
+    ]
+    assert [r.info.status for r in failed] == [RunStatus.to_string(RunStatus.FAILED)] * 2
+
+
+def test_a_seed_that_isnt_usable_on_validation_cant_have_passed(scored_runs):
+    space, _ = scored_runs
+    cfg = final_config(scored_runs, "v")
+    cfg.evaluation.usable_threshold = 1.0
+    cfg.evaluation.gate.min_scores.usable_rollout_fraction = 1.0
+    client = MlflowClient(f"sqlite:///{space / 'mlruns.db'}")
+    for run_id in scored_runs[1].values():
+        client.log_metric(run_id, "val.usable_rollout_fraction", 0.9)
+
+    with pytest.raises(ValueError, match="persistence can't have passed"):
+        run_final_evaluation(cfg, space / "out", None)
