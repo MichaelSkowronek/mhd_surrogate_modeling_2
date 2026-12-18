@@ -17,11 +17,13 @@ from mhd_surrogate.evaluation.sensitivity import (
     PROMOTABLE,
     Checkpoint,
     Finalist,
+    LimitChange,
     RuleSettings,
     SeedRule,
     decide,
     frozen_limits,
     judge,
+    limit_changes,
     peak_ratio,
     rejudged,
     same_reference,
@@ -1112,6 +1114,58 @@ def test_no_gate_is_frozen_from_a_recipe_that_isnt_promotable():
 
     with pytest.raises(ValueError, match=r"flow isn't promotable \(needs its extra seeds\)"):
         frozen(recipe)
+
+
+def test_each_frozen_limit_is_shown_beside_the_one_it_replaces():
+    """At the first switch: the relative limits tighten, the CRPS gets its
+    first, and the challenger condition's move into the gate unchanged."""
+    steps = np.arange(-2, 3)
+    upper, lower = frozen(recipe_of(0.12 + 0.02 * steps, 0.3 + 0.001 * steps))
+
+    changes = limit_changes(upper, lower, GATE_MAX, GATE_MIN, CHALLENGER, CONTEXT)
+
+    energy, enstrophy = "rollout_energy_rel_error", "rollout_enstrophy_rel_error"
+    later_energy, later_enstrophy = CHALLENGER
+    assert changes == [
+        LimitChange(energy, True, 0.26, "gate", pytest.approx(0.07)),
+        LimitChange(enstrophy, True, 0.72, "gate", pytest.approx(0.2149)),
+        LimitChange(CRPS, True, None, None, pytest.approx(0.305)),
+        LimitChange(later_energy, True, 0.12, "challenger", 0.12),
+        LimitChange(later_enstrophy, True, 0.23, "challenger", 0.23),
+        LimitChange(FRACTION, False, 0.8, "gate", 0.8),
+        LimitChange("multistart_context_crpss_mean", False, 0.02, "challenger", 0.02),
+    ]
+    assert not any(change.looser for change in changes)
+
+
+def test_a_limit_from_seeds_that_spread_more_comes_out_looser():
+    """At a switch between two iterative models: the challenger's seeds all
+    pass the enstrophy limit frozen from the incumbent's, but spread more,
+    so the limit frozen from them is looser (not capped at the present
+    one); its other limits are the same."""
+    upper, lower = frozen(recipe_of([0.10] * 5, [0.3] * 5))
+    wide = recipe_of([0.08, 0.09, 0.10, 0.11, 0.12], [0.3] * 5, name="wide")
+
+    new_upper, new_lower = frozen(wide, upper, lower, challenger={})
+    changes = limit_changes(new_upper, new_lower, upper, lower)
+
+    assert upper["rollout_enstrophy_rel_error"] == pytest.approx(0.13)
+    assert new_upper["rollout_enstrophy_rel_error"] == pytest.approx(0.1475)  # 0.14743
+    assert [change.key for change in changes if change.looser] == ["rollout_enstrophy_rel_error"]
+    assert {change.source for change in changes} == {"gate"}
+
+
+def test_a_lower_limit_lowered_or_a_limit_lost_is_looser_a_first_one_isnt():
+    changes = limit_changes(
+        {"same": 1.0, "first": 3.0}, {"lowered": 0.5}, {"same": 1.0, "lost": 2.0}, {"lowered": 0.6}
+    )
+
+    assert [(c.key, c.present, c.frozen, c.looser) for c in changes] == [
+        ("same", 1.0, 1.0, False),
+        ("first", None, 3.0, False),
+        ("lowered", 0.6, 0.5, True),
+        ("lost", 2.0, None, True),
+    ]
 
 
 def test_the_gates_limits_on_logged_scores_hold_the_incumbent_too():

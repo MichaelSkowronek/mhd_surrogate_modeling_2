@@ -1,6 +1,6 @@
 """The probabilistic climatology: the reference forecast of the CRPS skill
-score (CRPSS), reported, not ranked (CLAUDE.md, "Data analysis";
-docs/evaluation.md, "Against a probabilistic climatology").
+score (CRPSS), reported, not ranked (docs/evaluation.md, "Against a
+probabilistic climatology").
 
 A CRPS says how far a forecast is from the truth; whether that is good
 depends on what a forecast that knows nothing of the context would score.

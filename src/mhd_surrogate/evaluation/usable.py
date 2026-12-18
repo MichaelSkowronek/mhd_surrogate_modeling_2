@@ -1,5 +1,6 @@
-"""Whether a rollout is usable (CLAUDE.md, "Data analysis"): stable over its
-whole length and, over its first `window_steps` steps, in the
+"""Whether a rollout is usable (docs/evaluation.md, "The selection rule",
+and why, "Usable rollouts and the climatological drift band"): stable over
+its whole length and, over its first `window_steps` steps, in the
 climatological drift band.
 
 - Stable: no `block_steps`-step block whose mean energy or enstrophy
@@ -8,10 +9,12 @@ climatological drift band.
   threshold, now over a rollout longer than the truth).
 - In the band: each channel's domain-mean velocity
   (`quantities.device_domain_mean`) over the rollout's first
-  `window_steps` steps is at most `max_offset` units from the real flow's
-  level and its std over time at most `max_std_ratio` units, the
+  `window_steps` steps has a mean at most `max_offset` units from the real
+  flow's level and a std over time at most `max_std_ratio` units, the
   climatology's (`data.climatology.Climatology`, from the training
-  datasets' windows of that length).
+  datasets' windows of that length). The mean, not every step: the real
+  flow's own windows wander about a unit about theirs (their std over
+  time, 0.85-1.19 units), which is what `max_std_ratio` bounds.
 
 The reference is the climatology rather than the validation truth because
 the truth covers frames 80-916 only: a rollout from the end of the context

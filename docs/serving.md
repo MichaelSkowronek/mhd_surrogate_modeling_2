@@ -141,13 +141,17 @@ forecast.seeds  # [its seed], derived from the context
   them (extra leading frames are ignored, as under the forecast protocol),
   at most 80 (the protocol's context length), finite. A refusal says why
   (400, 413, 415, 422). `.npy` records holding pickles are refused both ways.
-- **The gate sets the horizon.** `max_steps` is the number of steps the
-  model's gate validated its rollouts stable for, the median over the
-  pooled rollouts (`gate.rollout_stable_steps`, which promotion logs on the
-  model; 3000 for Hankel DMD): the service
-  doesn't forecast further than the model was shown to stay bounded.
-  `MHD_SERVE_MAX_STEPS` overrides it, and is required for a model that was
-  never gated.
+- **The gate sets the horizon.** `max_steps` is the length of the pooled
+  rollouts the model's gate judged (`gate.rollout_steps`, which promotion
+  logs on the model; 3000): the service doesn't forecast further than the
+  gate looked. Within it, how often a forecast stays usable is the gate's
+  to say (at least 80% of those rollouts), and a blow-up in service fires
+  `ForecastBlowUp` ([Monitoring](#monitoring)). Until 2026-12-18 it was
+  their median stable steps, which reads like a measured horizon but is
+  the rollouts' length for any model that passes (at least 80% of them
+  stable over all of it); a low quantile instead would add a stability
+  number no decision rests on. `MHD_SERVE_MAX_STEPS` overrides it, and is
+  required for a model that was never gated.
 - **Ensembles.** `seeds` are a stochastic model's members
   (`evaluation/protocol.py`'s `ensemble_size`); a deterministic model
   forecasts one member whatever the seeds, and says so (`X-Members: 1`).
@@ -211,11 +215,12 @@ the canonical checkpoint's forecast from the validation dataset's context
 through the service in process -- the app with the deployment's defaults,
 the `.npy` stream, the client reading it back -- for every step a request
 may ask for, the gate's 3000 (`evaluation.rollouts.steps`; the service's
-limit is the horizon the gate validated), and compares it, block by block as
-it streams, with the model's forecast of those steps in one call, seed 0
-(`parity.offline_forecast`): the forecast its streamed ones must equal, the
-served one and the gate's first pooled rollout, from the same context with
-seed 0 ([Pooled rollouts](evaluation.md#pooled-rollouts)). Until 2026-12-08
+limit is the length of the rollouts the gate judged), and compares it,
+block by block as it streams, with the model's forecast of those steps in
+one call, seed 0 (`parity.offline_forecast`): the forecast its streamed
+ones must equal, the served one and the gate's first pooled rollout, from
+the same context with seed 0
+([Pooled rollouts](evaluation.md#pooled-rollouts)). Until 2026-12-08
 it compared the 837 steps the validation truth covers, so the last 2163
 steps a request may ask for went unchecked.
 

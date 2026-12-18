@@ -1,7 +1,7 @@
 """The real flow's climatology: of its domain-mean velocity, the reference
-of the climatological drift band (CLAUDE.md, "Data analysis";
-`evaluation/usable.py`), and of its energy and enstrophy, what a rollout's
-are reported against.
+of the climatological drift band (`evaluation/usable.py`; docs/evaluation.md,
+"Usable rollouts and the climatological drift band"), and of its energy
+and enstrophy, what a rollout's are reported against.
 
 A rollout from any start of a dataset runs past the frames its truth
 covers, so its bulk flow (each channel's domain-mean velocity) can't be

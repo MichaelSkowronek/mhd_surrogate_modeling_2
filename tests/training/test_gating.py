@@ -59,8 +59,19 @@ def test_the_verdict_records_the_horizon_the_server_caps_forecasts_at(export):
 
     run_gate(config(export))
 
-    assert verdict(export)["val"]["rollout_stable_steps"] == 3000.0
-    assert VALIDATED_STEPS_METRIC == "gate.rollout_stable_steps"
+    # The rollouts' length, not their median stable steps (that length for
+    # any model that passes); promotion logs it as `gate.rollout_steps`.
+    assert verdict(export)["val"] == {"passed": 1.0, "rollout_steps": 3000.0}
+    assert VALIDATED_STEPS_METRIC == "gate.rollout_steps"
+
+
+def test_the_gates_usable_fraction_is_the_rules_threshold(export):
+    """The 0.8 is stated twice in the config, as the rule's threshold and as
+    the gate's limit: they must agree (`FinalistRule` refuses otherwise, but
+    the gate stage and training read one each)."""
+    evaluation = config(export).evaluation
+
+    assert evaluation.gate.min_scores.usable_rollout_fraction == evaluation.usable_threshold
 
 
 def test_a_score_over_its_frozen_limit_fails_and_still_writes_the_verdict(export):

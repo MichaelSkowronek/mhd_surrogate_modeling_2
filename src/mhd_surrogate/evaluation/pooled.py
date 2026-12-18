@@ -1,6 +1,6 @@
-"""The final scoring's pooled rollouts (CLAUDE.md, "Data analysis"): long
-rollouts from every multi-start start, what the absolute guardrails and the
-relative physics scores are judged on.
+"""The final scoring's pooled rollouts (docs/evaluation.md, "Pooled
+rollouts"): long rollouts from every multi-start start, what the absolute
+guardrails and the relative physics scores are judged on.
 
 Every start of the multi-start skill (`protocol.skill_starts`) is rolled out
 for `check.steps` steps, past the data, by its first members' scoring seeds

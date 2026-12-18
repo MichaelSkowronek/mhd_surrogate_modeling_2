@@ -189,9 +189,9 @@ def test_a_source_copy_that_isnt_the_checkpoint_is_refused_and_nothing_registere
 
 def test_gate_passed_reads_the_verdict(tmp_path):
     path = tmp_path / "gate.json"
-    path.write_text(json.dumps({"val": {"passed": 1.0, "rollout_stable_steps": 3000.0}}))
+    path.write_text(json.dumps({"val": {"passed": 1.0, "rollout_steps": 3000.0}}))
     assert gate_passed(path)
-    path.write_text(json.dumps({"val": {"passed": 0.0, "rollout_stable_steps": 1200.0}}))
+    path.write_text(json.dumps({"val": {"passed": 0.0, "rollout_steps": 3000.0}}))
     assert not gate_passed(path)
 
 

@@ -71,7 +71,7 @@ def main() -> None:
             args.name,
             f"{args.name}-promotions",
             alias="champion",
-            scores={"gate.rollout_stable_steps": float(args.steps)},
+            scores={"gate.rollout_steps": float(args.steps)},
             checkpoint_md5=args.checkpoint_md5,
         )
     print(f"{promotion.name} version {promotion.version} ({promotion.model_id}) is @champion")
