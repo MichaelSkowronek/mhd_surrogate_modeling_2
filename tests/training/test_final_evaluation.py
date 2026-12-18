@@ -3,6 +3,8 @@ datasets (src/mhd_surrogate/training/final_evaluation.py)."""
 
 import json
 import math
+import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -97,15 +99,21 @@ def test_a_stand_in_is_a_validation_or_training_dataset_whatever_the_state(tmp_p
         check_dataset("x", DATA, finalists(), tmp_path)
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="the image has no git")
 def test_git_status_is_what_says_everything_is_committed(tmp_path, monkeypatch):
-    import subprocess
-
     monkeypatch.chdir(tmp_path)
     subprocess.run(["git", "init", "-q"], check=True)
     assert final_evaluation.uncommitted_changes() == ""
 
     (tmp_path / "new.py").write_text("")
     assert final_evaluation.uncommitted_changes() == "?? new.py"
+
+
+def test_without_git_the_test_dataset_isnt_read(monkeypatch):
+    monkeypatch.setenv("PATH", "")
+
+    with pytest.raises(ValueError, match="read from a git checkout"):
+        final_evaluation.uncommitted_changes()
 
 
 def test_an_undefined_score_is_the_worst_of_its_seeds():

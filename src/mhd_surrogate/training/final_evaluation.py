@@ -233,10 +233,16 @@ def locate(
 
 
 def uncommitted_changes() -> str:
-    """`git status` of the working directory, empty if all is committed."""
-    return subprocess.run(
-        ["git", "status", "--porcelain"], capture_output=True, text=True, check=True
-    ).stdout.strip()
+    """`git status` of the working directory, empty if all is committed.
+    Without git (the image has none) nothing shows what is committed, so
+    the test dataset isn't read there."""
+    try:
+        status = subprocess.run(
+            ["git", "status", "--porcelain"], capture_output=True, text=True, check=True
+        )
+    except FileNotFoundError as error:
+        raise ValueError("the test dataset is read from a git checkout: no git here") from error
+    return status.stdout.strip()
 
 
 def check_dataset(name: str, data: Mapping, finalists: Finalists, report_dir: Path) -> None:
