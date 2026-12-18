@@ -17,7 +17,9 @@ the dataset level (`configs/data/re16k.yaml`): 7 datasets for training
 out in full as the final test set -- see [Train / val / test split](docs/evaluation.md#train--val--test-split).
 The analysis suite (`configs/analysis/split.yaml`) runs across the 8
 non-test datasets; `re16k_t400_5` is excluded from it entirely and must
-never be read by any script, analysis included.
+never be read by any script, analysis included, until the one test
+evaluation ([what the EDA saw of it](docs/evaluation.md#what-the-eda-saw-of-the-test-dataset)
+before it became the test set).
 
 ## Status
 

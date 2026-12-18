@@ -9,6 +9,10 @@ The color scale is fixed across the whole video (from the 1st/99th
 percentile of a strided subsample of frames) so brightness is comparable
 frame to frame; it is not tied to the train/test split.
 
+The test dataset is refused (as is any name that isn't a validation or
+training dataset of configs/data/re16k.yaml): only the final evaluation
+reads it.
+
 Requires no system ffmpeg install: encoding uses the static binary bundled
 by the imageio-ffmpeg package.
 
@@ -30,23 +34,27 @@ matplotlib.rcParams["animation.ffmpeg_path"] = imageio_ffmpeg.get_ffmpeg_exe()
 
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+import yaml  # noqa: E402
 import zarr  # noqa: E402
 from matplotlib.animation import FFMpegWriter  # noqa: E402
 
 from mhd_surrogate.analysis.fields import FIELDS, compute_field  # noqa: E402
 from mhd_surrogate.data.grid import grid_spacing  # noqa: E402
+from mhd_surrogate.evaluation.protocol import check_readable  # noqa: E402
 from mhd_surrogate.utils.logging_config import add_log_level_arg, setup_logging  # noqa: E402
 
 log = logging.getLogger(__name__)
 
 DEFAULT_STORE = Path("data/processed/re16k_t400.zarr")
 DEFAULT_OUT_DIR = Path("reports/videos")
+DEFAULT_DATA_CONFIG = Path("configs/data/re16k.yaml")
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--store", type=Path, default=DEFAULT_STORE)
     parser.add_argument("--dataset", required=True, help="Array name in the zarr store")
+    parser.add_argument("--data-config", type=Path, default=DEFAULT_DATA_CONFIG)
     parser.add_argument("--field", choices=sorted(FIELDS), default="vorticity")
     parser.add_argument(
         "--out",
@@ -90,6 +98,7 @@ def color_limits(arr, steps: np.ndarray, field: str, dx: float, dy: float) -> tu
 def main() -> None:
     args = parse_args()
     setup_logging(args.log_level)
+    check_readable(args.dataset, yaml.safe_load(args.data_config.read_text()))
     root = zarr.open_group(store=str(args.store), mode="r")
     arr = root[args.dataset]
     if arr.ndim != 4 or arr.shape[1] != 2:

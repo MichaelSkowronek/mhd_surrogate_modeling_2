@@ -1,7 +1,10 @@
 """Inspect raw .npy simulation files: shape, dtype, value ranges, and a preview plot.
 
+The test dataset (configs/data/re16k.yaml's `test_dataset`) is left out, and
+refused by name: only the final evaluation reads it.
+
 Usage:
-    uv run scripts/data/explore_data.py                       # explore all files in data/raw
+    uv run scripts/data/explore_data.py                       # explore the files in data/raw
     uv run scripts/data/explore_data.py --file re16k_t400_0.npy
     uv run scripts/data/explore_data.py --no-plot
 """
@@ -10,10 +13,12 @@ from __future__ import annotations
 
 import argparse
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+import yaml
 
 from mhd_surrogate.utils.logging_config import add_log_level_arg, setup_logging
 
@@ -21,6 +26,7 @@ log = logging.getLogger(__name__)
 
 DEFAULT_DATA_DIR = Path("data/raw")
 DEFAULT_FIGURE_DIR = Path("reports/figures")
+DEFAULT_DATA_CONFIG = Path("configs/data/re16k.yaml")
 
 # Known channel semantics for the re16k_t400_*.npy dataset: (T, 2, H, W)
 # with velocity components u_x, u_y along axis 1.
@@ -39,8 +45,10 @@ def parse_args() -> argparse.Namespace:
         "--file",
         type=str,
         default=None,
-        help="Explore a single file by name instead of every .npy file in --data-dir",
+        help="Explore a single file by name instead of every .npy file in --data-dir "
+        "but the test dataset's",
     )
+    parser.add_argument("--data-config", type=Path, default=DEFAULT_DATA_CONFIG)
     parser.add_argument(
         "--out-dir",
         type=Path,
@@ -54,6 +62,11 @@ def parse_args() -> argparse.Namespace:
     )
     add_log_level_arg(parser)
     return parser.parse_args()
+
+
+def without_test_dataset(paths: Sequence[Path], test_dataset: str) -> list[Path]:
+    """`paths` without the test dataset's file (`<test_dataset>.npy`)."""
+    return [path for path in paths if path.stem != test_dataset]
 
 
 def summarize(array: np.ndarray, name: str) -> None:
@@ -124,14 +137,17 @@ def plot_preview(array: np.ndarray, name: str, out_dir: Path) -> None:
 def main() -> None:
     args = parse_args()
     setup_logging(args.log_level)
+    test_dataset = yaml.safe_load(args.data_config.read_text())["test_dataset"]
 
     if args.file:
         file_path = Path(args.file)
+        if not without_test_dataset([file_path], test_dataset):
+            raise SystemExit(f"{args.file} is the test dataset: only the final evaluation reads it")
         if not file_path.exists():
             file_path = args.data_dir / file_path.name
         paths = [file_path]
     else:
-        paths = sorted(args.data_dir.glob("*.npy"))
+        paths = without_test_dataset(sorted(args.data_dir.glob("*.npy")), test_dataset)
 
     if not paths:
         log.warning("No .npy files found in %s. Copy your data there first.", args.data_dir)

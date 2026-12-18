@@ -24,10 +24,13 @@ cherry-picked. The per-dataset time split this replaced is described in
 [the EDA document](eda.md#earlier-a-per-dataset-time-split-retired).
 
 **`re16k_t400_5` (the test set) must never be read by any script, for any
-purpose, including this project's own analysis suite.** It's excluded from
+purpose, including this project's own analysis suite**, until the one
+[test evaluation](#the-test-evaluation). It's excluded from
 `configs/analysis/split.yaml`'s `datasets` list for exactly this reason --
-don't add it back. `re16k_t400_6` (validation) stays in that list:
-validation data is fair game during development, test data isn't.
+don't add it back -- and the scripts that take a dataset by name refuse it.
+`re16k_t400_6` (validation) stays in that list: validation data is fair
+game during development, test data isn't. It wasn't always so: [What the
+EDA saw of the test dataset](#what-the-eda-saw-of-the-test-dataset).
 
 Every decision is made on validation: hyperparameters, early stopping, and
 comparisons *between* models (architecture, window length, ...). Choosing
@@ -49,6 +52,39 @@ instead ([Does the decision survive its
 numbers?](#does-the-decision-survive-its-numbers)). A second validation
 dataset would cost a seventh of the training data and reset every
 comparison.
+
+### What the EDA saw of the test dataset
+
+The rule dates from the draw, 2026-09-30. Until then `re16k_t400_5` was a
+dataset like the others, and the exploratory analysis read it:
+
+- From 2026-09-24 to 2026-09-29, in full: five checks (split statistics,
+  divergence, vorticity, spatial spectrum, autocorrelation), which compared
+  each dataset's trailing fifth with the rest, the data contract test, and
+  a vorticity video of the whole series.
+- From 2026-09-29 to the draw, the first 54-66% of every dataset, the part
+  before the test region of the [split of that
+  time](eda.md#earlier-a-per-dataset-time-split-retired): the same checks
+  again, and the later ones (temporal and space-time spectra,
+  stationarity, POD).
+
+The draw was seeded and over all 9 datasets, so nothing seen in this one
+made it the test set, and its figures, summaries and video were deleted
+then. Since the draw no analysis, training or evaluation has read it; the
+`convert_to_zarr` stage copies it into the store with the others.
+`explore_data.py` and `make_video.py` didn't refuse it until 2026-12-17,
+but there is no output of either for it. No model had been trained before
+the draw, so no model choice has seen it.
+
+What the analysis did shape is the protocol: the 80-frame context (about
+twice the longest oscillation, ~40 frames), the lead time of 40 among the
+reported ones and the climatology's members 10 frames apart rest on ranges
+measured over all 9 datasets. The other 8 alone support the same numbers:
+their dominant periods are 25-36 frames, their fields decorrelate within
+7-10. The numbers in the [EDA document](eda.md) that cover "all 9
+datasets" include this one, and the retired split's manifest, in the git
+history, records its length, which isn't used to plan the test
+evaluation.
 
 ### The test evaluation
 
@@ -1777,7 +1813,9 @@ Where it departs from them, and why:
 One criticism from that literature applies here. The rule grew pull request
 by pull request ([decision log](#decision-log)), each change a response to
 what some model did on the same validation trajectory. Every change was
-tested and the test dataset was never read, so the test scores stay
+tested and none was made with the test dataset, which only the EDA read,
+before it was the test set ([What the EDA saw of the test
+dataset](#what-the-eda-saw-of-the-test-dataset)), so the test scores stay
 unbiased by it, but it is the kind of researcher degree of freedom that
 McGreivy & Hakim (2024) name, with weak baselines, as behind overoptimistic
 results in machine learning for fluid PDEs: of the 76 papers they found

@@ -250,8 +250,8 @@ there. What code and decisions must respect:
   `re16k_t400_5`, `compute_stats` and `compute_climatology` read
   `train_datasets` only, `reference_crps` those and the validation
   dataset, and `context_reference_crps` the validation dataset. DVC moving
-  the raw directory's bytes (it includes that file) is versioning, not
-  reading.
+  the raw directory's bytes (it includes that file) and `convert_to_zarr`
+  copying them into the store are versioning, not reading.
 - Training entry points log the data version they were started against
   (`data_provenance`'s `dvc.lock` hashes as MLflow params, plus `dvc.lock`
   and the stats file as artifacts), as `train.py` does. They don't verify it

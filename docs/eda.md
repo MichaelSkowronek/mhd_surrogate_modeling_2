@@ -78,7 +78,9 @@ qualitative conclusions aren't expected to change -- the stationarity
 check below already found no meaningful shift between a dataset's first
 and second half, which is direct evidence the extra data wouldn't shift
 things much -- but the exact numbers throughout predate this change and
-haven't all been individually re-verified against it.
+haven't all been individually re-verified against it. What that analysis
+saw of the test dataset, and what rests on it, is in [What the EDA saw of
+the test dataset](evaluation.md#what-the-eda-saw-of-the-test-dataset).
 
 ## Incompressibility check
 
