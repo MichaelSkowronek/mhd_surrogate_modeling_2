@@ -81,17 +81,17 @@ def selection_scores(
     Every forecast is scored on the device as it streams, `chunk_t` lead
     times at a time, so its frames never reach the host.
 
-    The skill comes from many starts (CLAUDE.md, "Data analysis"): every
-    `stride` frames from the context's end, as many as fit `leads` lead
-    times (`protocol.skill_starts`), each forecast for those leads and
-    scored against the truth at the same frames (`start_ensembles`). Its
-    CRPS averaged over the starts and the leads, `multistart_crps_mean`, is
-    what the rule ranks by; averaged per lead over the starts it gives the
-    reported `multistart_crps_skill_horizon` (at most `skill_threshold`,
-    capped at `leads`) and `multistart_crps_lead_<n>` at the
-    `report_leads` among the leads. The first start is the context's end:
-    its own skill is reported under the old names (`crps_skill_horizon`,
-    `crps_lead_<n>`).
+    The skill comes from many starts (docs/evaluation.md, "Skill from many
+    starts"): every `stride` frames from the context's end, as many as fit
+    `leads` lead times (`protocol.skill_starts`), each forecast for those
+    leads and scored against the truth at the same frames
+    (`start_ensembles`). Its CRPS averaged over the starts and the leads,
+    `multistart_crps_mean`, is what the rule ranks by; averaged per lead
+    over the starts it gives the reported `multistart_crps_skill_horizon`
+    (at most `skill_threshold`, capped at `leads`) and
+    `multistart_crps_lead_<n>` at the `report_leads` among the leads. The
+    first start is the context's end: its own skill is reported under the
+    old names (`crps_skill_horizon`, `crps_lead_<n>`).
 
     The stability comes from rollouts of `check.steps` steps
     (`monitor_rollouts`), one from each of `rollout_starts` frames after
@@ -266,13 +266,15 @@ def start_ensembles(
 
 class RunSelection:
     """The selection rule over one training run's validations: which one's
-    network early stopping keeps, and the run's score in the search.
+    network early stopping keeps, and a search's trial's score while it
+    trains (which ASHA prunes on where a search prunes; a trial's result is
+    its final scoring, `training/tuning.py`).
 
     A validation's own rollouts are few (`evaluation.rollouts`'
     `monitor_starts`: 8), drawn anew at every validation, and early
-    stopping and the search keep a run's best validation, the best of many
-    draws: judged by its own 8 alone, a recipe whose rollouts are usable 52%
-    of the time has at least 7 of them usable at some validation in 3 of 4
+    stopping keeps a run's best validation, the best of many draws: judged
+    by its own 8 alone, a recipe whose rollouts are usable 52% of the time
+    has at least 7 of them usable at some validation in 3 of 4
     30-validation runs, and its best validation would then rank on skill
     like a stable one. So a validation is judged with the
     `2 * neighbors + 1` validations nearest it (itself included), shifted

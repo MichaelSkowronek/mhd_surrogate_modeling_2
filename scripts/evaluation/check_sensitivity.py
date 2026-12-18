@@ -30,7 +30,9 @@ refused as a challenger: re-score its checkpoint. If a challenger wins
 and no flip calls for extra seeds, the report ends with the limits the
 gate gets if it becomes canonical, from its seeds that pass
 (`evaluation.gate_freeze`, `sensitivity.frozen_limits`), as the config's
-`gate` and `challenger`.
+`gate` and `challenger`, then each beside the one it replaces
+(`sensitivity.limit_changes`), those that got looser named: the
+promotion's pull request names them too.
 
 Every run must have been scored under the config's stability and band
 limits (its logged params), its rollouts judged against the same stability
@@ -61,10 +63,12 @@ from mhd_surrogate.evaluation.sensitivity import (
     CRPS,
     FRACTION,
     Finalist,
+    LimitChange,
     RuleSettings,
     SeedRule,
     SensitivityReport,
     frozen_limits,
+    limit_changes,
     sensitivity,
 )
 from mhd_surrogate.training.finalists import FinalistRule, load_checkpoint, recipe_runs
@@ -231,6 +235,37 @@ def print_frozen_limits(
         f"\nif {name} becomes canonical, the evaluation config's limits (frozen from its "
         f"{recipe.passing} checkpoints that pass):\n{yaml.safe_dump(frozen, sort_keys=False)}"
     )
+    changes = limit_changes(
+        upper,
+        lower,
+        dict(evaluation.gate.max_scores),
+        dict(evaluation.gate.min_scores),
+        dict(evaluation.challenger.max_scores),
+        dict(evaluation.challenger.min_scores),
+    )
+    print(format_limit_changes(changes))
+
+
+def format_limit_changes(changes: list[LimitChange]) -> str:
+    """Each frozen limit beside the one it replaces, the looser ones
+    marked and named at the end: the promotion's pull request names them."""
+    width = max(len(c.key) for c in changes)
+    lines = ["against the present limits:"]
+    for c in changes:
+        bound = "at most" if c.upper else "at least"
+        before = "none" if c.present is None else f"{c.present:g}"
+        if c.source == "challenger":
+            before += " (challenger condition)"
+        after = "none" if c.frozen is None else f"{c.frozen:g}"
+        mark = "  LOOSER" if c.looser else "  new" if c.present is None else ""
+        lines.append(f"  {c.key:<{width}}  {bound:<8}  {before} -> {after}{mark}")
+    looser = [c.key for c in changes if c.looser]
+    lines.append(
+        f"looser: {', '.join(looser)} (name each in the promotion's pull request)"
+        if looser
+        else "looser: none"
+    )
+    return "\n".join(lines)
 
 
 def main() -> None:

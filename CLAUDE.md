@@ -156,13 +156,15 @@ there. What code and decisions must respect:
   The challenger condition's limits (below) move into the gate unchanged,
   leaving `evaluation.challenger` empty. `check_sensitivity.py` prints
   them all for a winning challenger: copy them, don't work them out by
-  hand. They change only with the next switch or when what a
-  score measures changes (re-frozen from the same model's scores under the
-  new definition), never to match a retrain: a retrain that fails the gate
-  is a bad draw to investigate (or answer with several seeds selected on
-  validation), not a reason to loosen the limits or to retry until it
-  passes. The same pull request promotes and pins the model (see "Serving
-  and deployment").
+  hand. It also prints each beside the one it replaces: a relative limit
+  can come out looser (a recipe whose seeds spread more) and isn't capped,
+  and the promotion's pull request names every one that did. They change
+  only with the next switch or when what a score measures changes
+  (re-frozen from the same model's scores under the new definition), never
+  to match a retrain: a retrain that fails the gate is a bad draw to
+  investigate (or answer with several seeds selected on validation), not a
+  reason to loosen the limits or to retry until it passes. The same pull
+  request promotes and pins the model (see "Serving and deployment").
 - The challenger condition (`evaluation.challenger`, checked in the
   finalist decision, `evaluation/sensitivity.py`): a challenger's seed
   passes only if, besides the gate, the median over its pooled rollouts

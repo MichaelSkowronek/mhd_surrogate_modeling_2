@@ -8,11 +8,14 @@ validation scores against `cfg.evaluation.gate` and writes the verdict to
 numbers behind for a look. The scores are the gate's only input: neither
 the checkpoint nor the data is read.
 
-The verdict also records the horizon it validated: the pooled rollouts'
-length and their median stable steps (`rollout_steps`,
-`rollout_stable_steps`). Promotion logs it with the registered version, and
-the server refuses forecasts longer than its stable steps
-(`serving/fetch.py`'s `VALIDATED_STEPS_METRIC`).
+The verdict also records the horizon it validated: the length of the
+pooled rollouts it judged (`rollout_steps`). Promotion logs it with the
+registered version, and the server refuses forecasts longer than that
+(`serving/fetch.py`'s `VALIDATED_STEPS_METRIC`): the gate looked no
+further. Their median stable steps isn't the horizon: a model that passes
+has at least 80% of them stable over their whole length, so the median is
+that length by construction (until 2026-12-18 the verdict recorded it,
+and the server read it, as if it were more).
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from mhd_surrogate.training.export import write_metrics
 log = logging.getLogger(__name__)
 
 # The validation scores the verdict records: the horizon the gate validated.
-VALIDATED = ("rollout_steps", "rollout_stable_steps")
+VALIDATED = ("rollout_steps",)
 
 
 @dataclass(frozen=True)

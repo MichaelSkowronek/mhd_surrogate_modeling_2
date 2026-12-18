@@ -98,8 +98,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/data/climatology.py
       hash: md5
-      md5: eec297f0ed541de752c96048c9a15b7b
-      size: 9896
+      md5: f6ebc2149252b9313d0d06ad92748a77
+      size: 9941
     - path: src/mhd_surrogate/data/grid.py
       hash: md5
       md5: 838dd3ea41d2816c0b63e6b6187b0729
@@ -118,28 +118,28 @@ stages:
       size: 0
     - path: src/mhd_surrogate/evaluation/metrics.py
       hash: md5
-      md5: 4421f8dd38a948c6af62cb219d4aae79
-      size: 20613
+      md5: 6bad58a119e56be31e98e258860587c9
+      size: 20631
     - path: src/mhd_surrogate/evaluation/protocol.py
       hash: md5
-      md5: b00ba49e2c5b27917bab0dadd928bebf
-      size: 25462
+      md5: 58363e97fcfd376e754cdf6b7cdf9816
+      size: 25481
     - path: src/mhd_surrogate/evaluation/quantities.py
       hash: md5
       md5: ffb60fe7565c4c71933d71956da33c31
       size: 3769
     - path: src/mhd_surrogate/evaluation/selection.py
       hash: md5
-      md5: 158ad4a3d065cbb0d43fea565ee88591
-      size: 17440
+      md5: f75c4c1cc020b2fc74fd1e6ebbea5ae0
+      size: 17569
     - path: src/mhd_surrogate/evaluation/stability.py
       hash: md5
       md5: ed08c94d3220e317c17e0dfbe16a91dd
       size: 7144
     - path: src/mhd_surrogate/evaluation/usable.py
       hash: md5
-      md5: 0758cbc2c4288f9261fc99bb224fd1c0
-      size: 12862
+      md5: cbf9705634fc6f91649acffb36e409bd
+      size: 13113
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -327,8 +327,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/data/climatology.py
       hash: md5
-      md5: eec297f0ed541de752c96048c9a15b7b
-      size: 9896
+      md5: f6ebc2149252b9313d0d06ad92748a77
+      size: 9941
     - path: src/mhd_surrogate/data/grid.py
       hash: md5
       md5: 838dd3ea41d2816c0b63e6b6187b0729
@@ -343,8 +343,8 @@ stages:
       size: 1480
     - path: src/mhd_surrogate/evaluation
       hash: md5
-      md5: 0b255a014b4857fd94d9d3152d5ca032.dir
-      size: 217052
+      md5: 886a5fcb8a6ce1698d837c1990591bec.dir
+      size: 220557
       nfiles: 17
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5
@@ -478,8 +478,8 @@ stages:
       size: 4691
     - path: scripts/evaluation/gate_checkpoint.py
       hash: md5
-      md5: 950e7da8f9d8471f25670fcfb752ff92
-      size: 1733
+      md5: 8726fbf2ca8f8c26c7871fb44a29d431
+      size: 1777
     - path: src/mhd_surrogate/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -490,8 +490,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/evaluation/gate.py
       hash: md5
-      md5: b0afe5bf3e1200dfed41469939664d87
-      size: 4512
+      md5: b94629ebad04251bed9be791c4a16a89
+      size: 4526
     - path: src/mhd_surrogate/training/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -502,8 +502,8 @@ stages:
       size: 1929
     - path: src/mhd_surrogate/training/gating.py
       hash: md5
-      md5: 792801e8890f80925cfee406b23d34f9
-      size: 2286
+      md5: 2c6e7ea4c895fce6c600ca67e48dd92f
+      size: 2496
     - path: src/mhd_surrogate/utils/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -525,8 +525,8 @@ stages:
     outs:
     - path: models/hankel_dmd/gate.json
       hash: md5
-      md5: 6c2939f8072792097b5d1486b989a854
-      size: 102
+      md5: 0e4a894e2cb8a9ec716ba0f0ae7a496e
+      size: 66
   serve_parity:
     cmd: JAX_PLATFORMS=cpu uv run scripts/serving/serve_parity.py 
       checkpoint=models/hankel_dmd/model export.dir=models/hankel_dmd
@@ -575,8 +575,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/evaluation/protocol.py
       hash: md5
-      md5: b00ba49e2c5b27917bab0dadd928bebf
-      size: 25462
+      md5: 58363e97fcfd376e754cdf6b7cdf9816
+      size: 25481
     - path: src/mhd_surrogate/evaluation/quantities.py
       hash: md5
       md5: ffb60fe7565c4c71933d71956da33c31
@@ -615,8 +615,8 @@ stages:
       size: 6419
     - path: src/mhd_surrogate/serving
       hash: md5
-      md5: 710b8fc6ad11a2d07e37424bcf58253c.dir
-      size: 62883
+      md5: 22232009a2b93d304ec06323f1f529cb.dir
+      size: 62990
       nfiles: 9
     - path: src/mhd_surrogate/training/__init__.py
       hash: md5
@@ -698,8 +698,8 @@ stages:
       size: 1627
     - path: src/mhd_surrogate/data/climatology.py
       hash: md5
-      md5: eec297f0ed541de752c96048c9a15b7b
-      size: 9896
+      md5: f6ebc2149252b9313d0d06ad92748a77
+      size: 9941
     - path: src/mhd_surrogate/data/grid.py
       hash: md5
       md5: 838dd3ea41d2816c0b63e6b6187b0729
@@ -762,8 +762,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/evaluation/reference.py
       hash: md5
-      md5: 6e2dcc3aede517764ee6cfc3d1bcc3a1
-      size: 23155
+      md5: 209dae17c8d92db6b1d7f0643e4d49a8
+      size: 23127
     - path: src/mhd_surrogate/utils/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -841,16 +841,16 @@ stages:
       size: 0
     - path: src/mhd_surrogate/evaluation/protocol.py
       hash: md5
-      md5: b00ba49e2c5b27917bab0dadd928bebf
-      size: 25462
+      md5: 58363e97fcfd376e754cdf6b7cdf9816
+      size: 25481
     - path: src/mhd_surrogate/evaluation/quantities.py
       hash: md5
       md5: ffb60fe7565c4c71933d71956da33c31
       size: 3769
     - path: src/mhd_surrogate/evaluation/reference.py
       hash: md5
-      md5: 6e2dcc3aede517764ee6cfc3d1bcc3a1
-      size: 23155
+      md5: 209dae17c8d92db6b1d7f0643e4d49a8
+      size: 23127
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e

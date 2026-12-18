@@ -305,18 +305,19 @@ def selection_score(
     n_forecasts: int = 1,
     own_fraction: float | None = None,
 ) -> float:
-    """One number that ranks candidates like the selection rule (CLAUDE.md,
-    "Data analysis"): first by whether the `usable_fraction` of the rollouts
-    a candidate is judged with reaches `threshold` -- every one that does
-    above every one that doesn't, these by their fraction; a candidate
-    judged with others' rollouts too counts as reaching it only if its own
-    rollouts' usable fraction, `own_fraction`, does as well -- then by those
-    rollouts' stable steps (how long they stay bounded, `evaluation.usable`)
-    and, for a stable candidate, by its skill, the `crps` of its multi-start
-    skill averaged over the starts and the leads, lower first (`crps_term`),
-    for an unstable one by its peak ratio, lower first. A higher score is a
-    better candidate under the rule; early stopping and the hyperparameter
-    search maximize it.
+    """One number that ranks candidates like the selection rule
+    (docs/evaluation.md, "The selection rule"): first by whether the
+    `usable_fraction` of the rollouts a candidate is judged with reaches
+    `threshold` -- every one that does above every one that doesn't, these
+    by their fraction; a candidate judged with others' rollouts too counts
+    as reaching it only if its own rollouts' usable fraction,
+    `own_fraction`, does as well -- then by those rollouts' stable steps
+    (how long they stay bounded, `evaluation.usable`) and, for a stable
+    candidate, by its skill, the `crps` of its multi-start skill averaged
+    over the starts and the leads, lower first (`crps_term`), for an
+    unstable one by its peak ratio, lower first. A higher score is a better
+    candidate under the rule; early stopping and the hyperparameter search
+    maximize it.
 
     `stable_steps` and `peak_ratio` are the median over the rollouts the
     candidate is judged with (`selection.RunSelection`: those of the

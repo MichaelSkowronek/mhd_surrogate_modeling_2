@@ -1,10 +1,12 @@
 # Evaluation and model selection
 
 How the data is split, how a forecast is scored, how candidates are ranked
-and gated, and how the test dataset will be read. The rule is stated once,
-in [The selection rule](#the-selection-rule). The sections after it say why
-each part is there, with the measurements behind it, and the
-[decision log](#decision-log) lists what each part replaced and when.
+and gated, and how the test dataset will be read. The rule is stated in
+[The selection rule](#the-selection-rule), and the code cites it there.
+The sections after it say why each part is there, with the measurements
+behind it, and the [decision log](#decision-log) lists what each part
+replaced and when. CLAUDE.md's "Data analysis" restates the rule in short,
+as instructions for working in the repository.
 
 ## Train / val / test split
 
@@ -600,11 +602,11 @@ margin.
 **Usable rollouts.** A rollout runs 3000 steps from a multi-start start.
 It is *stable* if none of its 100-step blocks exceeds 2x the truth's
 largest 100-frame mean of energy or enstrophy ([Metrics](#metrics)), *in
-band* if over its first 837 steps each channel's domain-mean velocity
-stays within 1 unit of the training records' level and its std over time
-at most 2 units (the *climatological drift band*), and *usable* if both.
-The unit is the median std over time of the training records' 837-frame
-windows (u_x: 0.36% of the bulk flow; `data/climatology.py`, the
+band* if over its first 837 steps each channel's domain-mean velocity has
+a mean within 1 unit of the training records' level and a std over time
+of at most 2 units (the *climatological drift band*), and *usable* if
+both. The unit is the median std over time of the training records'
+837-frame windows (u_x: 0.36% of the bulk flow; `data/climatology.py`, the
 `compute_climatology` DVC stage, from the training datasets only).
 
 **Ranking.** Candidates are ordered by:
@@ -1657,6 +1659,39 @@ large, the rule's 4% would be 6% and its 97% about 92%. The numbers aren't
 sensitivity knobs, since they set the gate after a decision, not the
 decision.
 
+**No cap at the present limits** (2026-12-18). A recipe whose seeds spread
+more gets looser limits than the ones it replaces: at twice noise 0.03's
+spread, an enstrophy limit of about 0.21 instead of 0.173. Holding each
+limit to at most its predecessor was considered and declined. Simulated as
+above, with the later-window limits fixed (re-run on 2026-12-18; it gives
+the table's 97% and 54%, and 3.4% for its 4%):
+
+- At the first switch a cap can't bind. The limits it replaces are Hankel
+  DMD's (enstrophy 0.715), and even at three times noise 0.03's spread no
+  frozen limit came out above them. A cap tight enough to bind there, such
+  as noise 0.03's own 0.173, could fail the winner's own seeds, which only
+  had to pass 0.715: what the three standard deviations are there to
+  prevent.
+- Between two flow-matching models it keeps the lowest of noisy limits.
+  An equally good retrain fails the gate 3.4% of the time without it, and
+  5.5, 7 and 8.5% after one, two and three switches where it applied; an
+  equally good recipe is promotable 97% of the time without it, and 94.5,
+  92 and 90% with it.
+- What it would guard against is drift over several switches. With each
+  recipe 0.015 worse on the enstrophy than the one it replaces, 85% are
+  promotable at the first switch between flow-matching models either way
+  (a cap applies only from the limits that switch freezes); at the next
+  three, 81, 79 and 79% without a cap and 54, 27 and 11% with one, each
+  given the switches before. Without it the later-window limits still
+  don't move (the spectrum distances have none), a challenger still has to
+  win on the CRPS, and one switch is planned.
+
+Instead the loosening is shown: `check_sensitivity.py` prints each frozen
+limit beside the one it replaces (`sensitivity.limit_changes`) and names
+those that got looser, and the promotion's pull request names them too. A
+second switch between flow-matching models is the time to reconsider a
+cap.
+
 ### Does the decision survive its numbers?
 
 The rule's numbers were each set by a judgement on the data at hand. The
@@ -1770,6 +1805,14 @@ band), so the seed-42 noise 0.03 run isn't a sixth seed of the table in
 mixes the seed with the rule. Ranked by the mean CRPS, noise 0.03 comes
 first against run 1 in 90% of the paired resamples (60% by the horizon and
 its tie-break).
+
+Run 1's scoring logged 32 of 62 usable (0.516, the 52% of the
+measurements above from before 2026-12-08). It ran on 2026-12-01, before
+the stability reference became the truth's largest 100-frame mean (#120);
+against that reference one of its rollouts (from frame 100, seed 1001)
+peaks at 2.06 times the enstrophy's instead of 1.96 and isn't stable. The
+table re-judges it from its logged peak ratios; seed 43's and noise 0.03's
+counts come out the same either way.
 
 ## What it costs
 
@@ -1959,6 +2002,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-17 | #136 | At a switch the gate's relative limits are the median over the new canonical recipe's seeds that pass plus the larger of the margin and three standard deviations over them, the mean CRPS's (margin 0.005) among them; the challenger condition's limits move into the gate unchanged. They were the served seed's physics scores plus the margins, and the median CRPS of all the finalist seeds plus twice their sd; what became of the challenger condition was open. | Seeds of one recipe differ by more than the enstrophy's margin, so the limits would have depended on which seed is served, and the incumbent's own seeds could have failed them in the next decision. |
 | 2026-12-17 | #137 | A search's trials are ranked by their final scoring, not by their best validation, and aren't pruned on validation scores (ASHA stays an option of the search config); the 3 best that pass the gate and the challenger condition become finalists, the next 3 if none of those is promotable. Trials had been ranked by their best validation and pruned at validations 4 and 12, and how many become finalists was open. | Before a network is stable its validations say little about where it ends; the best validation flatters a run by up to 0.011 of CRPS; and one finalist would be promotable in fewer than half of the searches. |
 | 2026-12-17 | #139 | What counts as a failed test is fixed (the served checkpoint's usable rollouts under 80%, or its recipe's lead over the replaced model's mean CRPS within 0.005), and that a failure is reported and changes nothing; the report also gives the medians over the seeds that passed on validation. Neither question had been settled, and the code for the test evaluation didn't exist. | The one read would have run new code on the test dataset's behalf, with its reading left to whoever saw the scores. |
+| 2026-12-18 | #140 | At a switch `check_sensitivity.py` shows each frozen limit beside the one it replaces, and the promotion's pull request names every one that got looser; no limit is capped at its predecessor. A looser limit had gone unremarked. | A recipe whose seeds spread more loosens the gate; a cap can't bind at the first switch, would fail the winner's own seeds where it could, and keeps the lowest of noisy limits between flow-matching models. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all

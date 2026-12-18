@@ -280,7 +280,7 @@ def test_the_slot_is_freed_after_a_forecast_and_after_one_that_fails(caplog):
 
 
 def test_app_from_env_serves_the_fetched_model(stores, promoted, tmp_path, monkeypatch):
-    model, _ = promoted(scores={"gate.rollout_stable_steps": 300.0})
+    model, _ = promoted(scores={"gate.rollout_steps": 300.0})
     fetch("models:/surrogate@champion", stores[1], tmp_path / "served")
     caches = []
     monkeypatch.setattr(app_module, "enable_compilation_cache", caches.append)

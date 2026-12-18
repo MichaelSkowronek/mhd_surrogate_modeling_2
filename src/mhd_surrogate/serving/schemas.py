@@ -77,7 +77,7 @@ def context_seeds(frames: np.ndarray, n: int) -> list[int]:
 
 class Limits(BaseModel):
     """What one request may ask for: `max_steps` forecast steps (by default
-    the steps the model's gate validated a rollout stable for),
+    the length of the rollouts the model's gate judged),
     `max_members` seeds, `max_context_frames` context frames (extra leading
     frames are ignored, as under the forecast protocol), `max_block_steps`
     frames per streamed record (`default_block_steps` if not asked)."""

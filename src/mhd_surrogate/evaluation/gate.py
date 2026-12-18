@@ -5,7 +5,7 @@ change, and a retrain is a new draw: the same recipe can come out unstable
 (a deterministic retrain of the noise-0.1 U-Net did, 2026-10-08). The `gate`
 stage (`scripts/evaluation/gate_checkpoint.py`, after `evaluate`) fails
 `dvc repro` unless the stored checkpoint's scores (`metrics.json`'s `val`)
-still pass what made it canonical (CLAUDE.md, "Data analysis"):
+still pass what made it canonical (docs/evaluation.md, "The selection rule"):
 
 - every score in `min_scores` at or above its limit: the absolute check,
   the share of the final scoring's pooled rollouts usable

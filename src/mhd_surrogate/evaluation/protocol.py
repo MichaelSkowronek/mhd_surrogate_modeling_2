@@ -24,14 +24,14 @@ copies them to the host) and otherwise from its `predict` calls, copied to
 the device a block at a time.
 
 The skill is measured from many starts of a dataset, not only from the end
-of its context (`skill_starts`, CLAUDE.md "Data analysis"): every 20 frames
-from there, each forecast for the same number of lead times and scored
-against the truth at the same frames. `StartBlocks` streams those
-forecasts like `MemberBlocks`, a start's members advancing together; a
-model with `predict_device_batch` forecasts several starts in one call,
-for throughput during training. Every start's members have seeds of their
-own (`start_seeds`), and the validations during training other seeds than
-the scoring.
+of its context (`skill_starts`; docs/evaluation.md, "Skill from many
+starts"): every 20 frames from there, each forecast for the same number of
+lead times and scored against the truth at the same frames. `StartBlocks`
+streams those forecasts like `MemberBlocks`, a start's members advancing
+together; a model with `predict_device_batch` forecasts several starts in
+one call, for throughput during training. Every start's members have seeds
+of their own (`start_seeds`), and the validations during training other
+seeds than the scoring.
 """
 
 from __future__ import annotations

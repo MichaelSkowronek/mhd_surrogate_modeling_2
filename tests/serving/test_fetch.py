@@ -18,7 +18,7 @@ from mhd_surrogate.training.export import checkpoint_digest
 from mhd_surrogate.training.mlflow_model import log_surrogate
 
 FRAME = (2, 5, 4)
-GATE = {"gate.rollout_stable_steps": 3000.0, "gate.passed": 1.0}
+GATE = {"gate.rollout_steps": 3000.0, "gate.passed": 1.0}
 
 
 def test_fetch_downloads_the_aliased_version_and_records_what_it_is(stores, promoted, tmp_path):

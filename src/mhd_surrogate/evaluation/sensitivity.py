@@ -1,7 +1,7 @@
-"""The finalists' sensitivity check (CLAUDE.md, "Data analysis";
-docs/evaluation.md, "Does the decision survive its numbers?"): does the decision between a
-search's finalists hold when one of the rule's numbers moves to a
-neighbouring value?
+"""The finalists' sensitivity check (docs/evaluation.md, "Does the
+decision survive its numbers?"): does the decision between a search's
+finalists hold when one of the rule's numbers moves to a neighbouring
+value?
 
 The rule's numbers -- the usable fraction's threshold, the stability limit,
 the drift band's offset limit and the CRPS margin within which finalists
@@ -142,7 +142,14 @@ promotable, and no value of five to eight lies three standard deviations
 above their median. A failing checkpoint's scores don't enter: a blown-up
 one's would make the spread meaningless. The challenger condition's
 limits move into the gate as they are, absolute: the winner doesn't set
-its own bar on them, and as the incumbent it is no longer exempt.
+its own bar on them, and as the incumbent it is no longer exempt. A
+relative limit can come out looser than the one it replaces, from a recipe
+whose seeds spread more: `limit_changes` puts each limit beside the one it
+replaces, so that the promotion names those that got looser. They aren't
+capped at their predecessors (since 2026-12-18): at the first switch those
+are Hankel DMD's, far above any flow-matching seed, and a cap that binds
+would fail the winner's own seeds, which the three standard deviations are
+there to prevent.
 
 The base rule decides. A different winning recipe under a neighbouring
 setting (or none, a recipe pending there) says the finalists are
@@ -825,6 +832,70 @@ def frozen_limits(
     absolute = {**max_scores, **(challenger_max_scores or {})}
     upper.update({key: limit for key, limit in absolute.items() if key not in margins})
     return upper, {**min_scores, **(challenger_min_scores or {})}
+
+
+@dataclass(frozen=True)
+class LimitChange:
+    """One of the gate's limits at a switch (`limit_changes`): on `key`,
+    an upper limit (`upper`) or a lower one, the `present` one it replaces
+    (None if the score has none yet) and where that one is (`source`:
+    "gate" or "challenger", None if there is none), and the `frozen` one
+    (None if the score loses its limit)."""
+
+    key: str
+    upper: bool
+    present: float | None
+    source: str | None
+    frozen: float | None
+
+    @property
+    def looser(self) -> bool:
+        """Whether the frozen limit lets through a score the present one
+        doesn't: a higher upper limit, a lower lower one, or none at all
+        where there was one. A score that gets its first limit isn't."""
+        if self.present is None:
+            return False
+        if self.frozen is None:
+            return True
+        return self.frozen > self.present if self.upper else self.frozen < self.present
+
+
+def limit_changes(
+    frozen_max: Mapping[str, float],
+    frozen_min: Mapping[str, float],
+    max_scores: Mapping[str, float],
+    min_scores: Mapping[str, float],
+    challenger_max_scores: Mapping[str, float] | None = None,
+    challenger_min_scores: Mapping[str, float] | None = None,
+) -> list[LimitChange]:
+    """The gate's limits frozen at a switch (`frozen_limits`' `frozen_max`
+    and `frozen_min`) beside the ones they replace: the present gate's
+    (`max_scores`, `min_scores`), or else the challenger condition's, which
+    moves into the gate. A present limit with no frozen one comes last, as
+    one the score loses. Upper limits first, each in the frozen limits'
+    order."""
+    present = {
+        True: (max_scores, challenger_max_scores or {}),
+        False: (min_scores, challenger_min_scores or {}),
+    }
+    changes = []
+    for upper, frozen in ((True, frozen_max), (False, frozen_min)):
+        gate, challenger = present[upper]
+        for key, limit in frozen.items():
+            if key in gate:
+                changes.append(LimitChange(key, upper, gate[key], "gate", limit))
+            elif key in challenger:
+                changes.append(LimitChange(key, upper, challenger[key], "challenger", limit))
+            else:
+                changes.append(LimitChange(key, upper, None, None, limit))
+    for upper, frozen in ((True, frozen_max), (False, frozen_min)):
+        for source, limits in zip(("gate", "challenger"), present[upper], strict=True):
+            changes.extend(
+                LimitChange(key, upper, limit, source, None)
+                for key, limit in limits.items()
+                if key not in frozen
+            )
+    return changes
 
 
 def _round_up(limit: float) -> float:

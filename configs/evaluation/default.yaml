@@ -64,8 +64,8 @@
 #
 # drift_band: the climatological drift band (evaluation/usable.py). Over a
 #   rollout's first `window_steps` steps, each channel's domain-mean
-#   velocity stays within `max_offset` units of the real flow's level, and
-#   its std over time at most `max_std_ratio` units. The level and the
+#   velocity has a mean within `max_offset` units of the real flow's level
+#   and a std over time of at most `max_std_ratio` units. The level and the
 #   unit are those of `climatology` (data/climatology.py, the
 #   compute_climatology DVC stage: the training datasets'
 #   `window_steps`-frame windows every `stride` frames, the unit their

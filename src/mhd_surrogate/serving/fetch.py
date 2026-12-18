@@ -49,19 +49,20 @@ log = logging.getLogger(__name__)
 
 SERVING_JSON = "serving.json"
 MODEL_DIR = "model"
-# The validated horizon: how many steps the gate's rollouts stayed stable
-# for, the median over the final scoring's pooled rollouts
+# The validated horizon: the length of the pooled rollouts the gate judged
 # (`training/gating.py`; `serving/promotion.py` logs the gate's verdict as
-# `gate.*` metrics).
-VALIDATED_STEPS_METRIC = "gate.rollout_stable_steps"
+# `gate.*` metrics). Every registered version has it: until 2026-12-18 the
+# server read their median stable steps, which the verdict recorded beside
+# it and which is that length for any model that passes.
+VALIDATED_STEPS_METRIC = "gate.rollout_steps"
 COMMIT_TAG = "mlflow.source.git.commit"
 
 
 class FetchedModel(BaseModel):
     """What was fetched: the registered `name` and `version` (the logged
     model's name and None for a bare logged model), the logged model, its
-    checkpoint's content hash, the commit it was trained at, the steps its
-    gate validated a rollout stable for (None if it wasn't gated), the
+    checkpoint's content hash, the commit it was trained at, the length of
+    the rollouts its gate judged (None if it wasn't gated), the
     frame shape (C, Nx, Ny) of its signature, and the training data's
     per-channel statistics, the reference for input drift (None if the
     registered version has none, `serving/metrics.py`)."""

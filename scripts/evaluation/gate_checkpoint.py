@@ -3,12 +3,13 @@
 Runs after the `evaluate` stage and fails (exit status 1, so `dvc repro`
 stops and leaves the stage stale) unless the checkpoint's validation scores
 in `<export.dir>/metrics.json` still meet the bar that made it canonical:
-`evaluation.gate.min_scores` (the share of the pooled rollouts usable and
-the selection rule's usable fraction) and `evaluation.gate.max_scores` (the
-relative physics scores, medians over the pooled rollouts; see
-src/mhd_surrogate/evaluation/gate.py). Writes the verdict to
-`<export.dir>/gate.json` either way. Reads nothing but the scores: the
-`evaluate` stage rolled the model out.
+`evaluation.gate.min_scores` (the absolute limits: the share of the
+pooled rollouts usable) and `evaluation.gate.max_scores` (the relative
+physics scores, medians over the pooled rollouts; see
+src/mhd_surrogate/evaluation/gate.py). Writes the verdict, with the length
+of the rollouts it judged, the server's limit, to `<export.dir>/gate.json`
+either way. Reads nothing but the scores: the `evaluate` stage rolled the
+model out.
 
 Usage:
     uv run dvc repro gate

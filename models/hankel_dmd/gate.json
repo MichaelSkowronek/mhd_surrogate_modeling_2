@@ -1,7 +1,6 @@
 {
   "val": {
     "passed": 1.0,
-    "rollout_stable_steps": 3000.0,
     "rollout_steps": 3000.0
   }
 }
