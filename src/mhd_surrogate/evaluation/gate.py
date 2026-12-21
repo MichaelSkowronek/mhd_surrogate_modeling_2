@@ -20,7 +20,8 @@ still pass what made it canonical (docs/evaluation.md, "The selection rule"):
 
 Once an iterative model is canonical, `max_scores` also limit its mean CRPS
 and the absolute limits it met as a challenger join both (the later
-windows' energy and enstrophy errors, the skill score against the context).
+windows' energy and enstrophy errors, the bulk flow's largest window
+offset, the skill score against the context).
 
 The gate reads `metrics.json` alone: the `evaluate` stage's rollouts are
 what it judges, so it neither loads the model nor reads the data.

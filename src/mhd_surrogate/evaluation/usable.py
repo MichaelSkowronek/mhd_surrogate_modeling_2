@@ -26,11 +26,19 @@ The first `window_steps` steps only, because they cover times since the
 records' start that the records still span; whether the decline goes on
 past 1248 frames can't be checked.
 
-Also scored, logged but neither ranked nor gated (decided at the canonical
-switch): the band over the windows that cover the whole rollout, the
+Also scored, and not part of `usable`: the band over the windows that
+cover the whole rollout, with each channel's largest offset over them, the
 slow-variability ratio (how much the bulk flow wanders on slow time scales
 against the real flow) and the energy and enstrophy errors over the first
-window against the validation truth.
+window against the validation truth (pooled, the gate's relative scores).
+The band over the later windows and the slow-variability ratio are logged
+only, and not gated at a switch either (decided 2026-12-21): the real bulk
+flow declines through every record, so a band on the later windows would
+reject a forecast that kept declining, and flow matching's slow
+variability lies within the real windows' range. A challenger's median
+largest offset is held to a loose limit above any continuation of that
+decline instead, in the decision between finalists (`sensitivity.py`;
+docs/evaluation.md, "The challenger condition").
 
 And, reported (2026-12-09), the energy and the enstrophy against the
 real flow's level (the climatology's `quantity_level`): over the first
@@ -233,7 +241,8 @@ def rollout_scores(
     - The `band_scores` of its first window and `in_band`, then `usable`
       (stable over all `check.steps` and in the band), 1.0 or 0.0.
     - Logged only: `windows_in_band`, the share of the `covering_windows`
-      in the band; `<channel>_largest_clim_offset` over them; the
+      in the band; `<channel>_largest_clim_offset` over them (a
+      challenger's pooled median is limited, `sensitivity.py`); the
       `slow_std_ratios`; `energy_rel_error` and `enstrophy_rel_error` of
       the first window's mean against the truth's; `<quantity>_clim_ratio`,
       the first window's mean over the climatology's level, and

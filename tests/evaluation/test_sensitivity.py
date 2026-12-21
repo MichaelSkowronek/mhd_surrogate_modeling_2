@@ -851,6 +851,34 @@ def test_the_challenger_condition_reads_the_median_rollout_not_the_worst():
     ]
 
 
+def test_a_challenger_whose_bulk_flow_drifts_after_its_first_window_fails():
+    """Every rollout is usable, its first window in the band, and keeps the
+    real energy level later, but its bulk flow ends 6 units off: only the
+    challenger condition's limit on the largest window offset sees it. One
+    whose bulk flow ends as far off as the records' decline, continued,
+    would take it passes, and so does the exempt incumbent."""
+    limits = {
+        **CHALLENGER,
+        "rollout_u_x_largest_clim_offset": 5.0,
+        "rollout_u_y_largest_clim_offset": 5.0,
+    }
+
+    def drifting(largest):
+        return {**later(), "u_x_largest_clim_offset": largest, "u_y_largest_clim_offset": 0.5}
+
+    far = judge(checkpoint("far", [drifting(6.0)] * 5), BASE, CHECK, MAX_SCORES, 5, limits)
+    declining = judge(
+        checkpoint("declining", [drifting(4.5)] * 5), BASE, CHECK, MAX_SCORES, 5, limits
+    )
+    exempt = judge(checkpoint("far", [drifting(6.0)] * 5), BASE, CHECK, MAX_SCORES, 5)
+
+    assert far.usable_fraction == 1.0
+    assert far.failures == [
+        "challenger condition: rollout_u_x_largest_clim_offset 6 over its limit 5"
+    ]
+    assert declining.passes and exempt.passes
+
+
 def test_a_seed_failing_the_challenger_condition_counts_against_its_recipe_and_isnt_served():
     """Seed 0 is the most skilful and runs hot later: 4 of 5 pass, so the
     recipe waits for seeds 5-9; with them it wins, served by another seed."""

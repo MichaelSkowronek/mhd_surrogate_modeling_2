@@ -23,10 +23,11 @@ to beat, and tied with a challenger whose strict fraction leads by less
 than the gap, it stays (`evaluation.finalist_ties`). Every other finalist
 is a challenger, whose seeds must meet the challenger condition besides
 the gate (`evaluation.challenger`: their pooled rollouts' later-window
-energy and enstrophy errors against the real flow's level, and their
-multi-start skill score against the context climatology, as their
-scoring logged it); a run scored before those were logged (2026-12-09) is
-refused as a challenger: re-score its checkpoint. If a challenger wins
+energy and enstrophy errors against the real flow's level and largest
+bulk-flow offset over all windows, and their multi-start skill score
+against the context climatology, as their scoring logged it); a run
+scored before those were logged (2026-12-09) is refused as a challenger:
+re-score its checkpoint. If a challenger wins
 and no flip calls for extra seeds, the report ends with the limits the
 gate gets if it becomes canonical, from its seeds that pass
 (`evaluation.gate_freeze`, `sensitivity.frozen_limits`), as the config's

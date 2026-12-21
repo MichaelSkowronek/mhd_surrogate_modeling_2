@@ -696,6 +696,11 @@ finalist but the incumbent, passes only if, besides the gate:
   level - 1| over the 837-step windows after its first), from flow
   matching noise 0.03's seeds that pass the gate: the median of their
   medians plus 0.03;
+- the median over its pooled rollouts of each channel's largest bulk-flow
+  offset from the training records' level over the 4 windows covering a
+  rollout is at most 5 units (`rollout_u_x_largest_clim_offset`,
+  `rollout_u_y_largest_clim_offset`), from the real records: above any
+  continuation of the bulk flow's decline through them;
 - its multi-start skill score against the context climatology
   (`multistart_context_crpss_mean`) is at least 0.02, three standard
   deviations of the score of a forecast that only replays its context
@@ -709,7 +714,8 @@ exempt, and they aren't the gate's limits: Hankel DMD's rollouts decay to
 0.70 of the energy level and 0.22 of the enstrophy's (0.298 and 0.776),
 and its damped forecast is worse than the context climatology's (-0.104),
 as every closed-form model's are (latent_linear: 0.30, 0.78 and -0.065),
-so it would fail them, and no closed-form challenger can replace it.
+so it would fail them (all but the bulk flow's: 0.05 units), and no
+closed-form challenger can replace it.
 
 **From trials to finalists** (`training/tuning.py`'s `pick_finalists`). A
 search trains each configuration once, at a seed that isn't one of a
@@ -781,7 +787,10 @@ a flip that remains is recorded in the promotion's pull request.
   against the real flow](#energy-and-enstrophy-against-the-real-flow));
 - the pooled rollouts' time spectra (`val.rollout_temporal_*`,
   `val.rollout_u_y_*`), the drift band over the 4 windows covering a
-  rollout, the slow-variability ratio, the CRPS to the end of the data
+  rollout and the slow-variability ratio (at a switch too: [Usable
+  rollouts and the climatological drift
+  band](#usable-rollouts-and-the-climatological-drift-band)), the CRPS to
+  the end of the data
   (`val.rollout_crps`), each rollout's scores (the artifact
   `rollouts/val.json`) and their signed offset from the climatology's level
   (`<channel>_clim_signed_offset`);
@@ -1057,12 +1066,47 @@ where no real window passes 0.38; a band around the validation truth hid
 that, the validation trajectory's own level being 0.30 above the
 climatology. The U-Net's 7% loss of bulk flow is ~46 units.
 
-Logged, neither ranked nor gated, to be decided at the canonical switch:
-the band over the 4 windows covering a rollout (all 4 in it for the stable
-rollouts: run 1 97%, seed 43 49%, noise 0.03 75%), and the slow-variability
-ratio (the std of the bulk flow's 100-step block means within 837-step
-windows from step 300, over the real windows': flow matching 1.35-1.54,
-the real validation windows 0.76-1.57, so at the top of the real range).
+**The later windows and slow variability** (decided 2026-12-21). Two more
+of a rollout's scores are logged, neither ranked nor gated, at a switch
+either: the band over the 4 windows covering a rollout
+(`windows_in_band`), and the slow-variability ratio
+(`<channel>_slow_std_ratio`: the std of the bulk flow's 100-step block
+means within 837-step windows from step 300, over the real windows'). They
+had been left to be decided at the canonical switch, which would have
+taken their numbers from the winner, as a guardrail on the later energy
+would have ([The challenger condition](#the-challenger-condition)).
+Neither can be gated on what the records show:
+
+- **The band over the later windows** holds the bulk flow to a level the
+  records contradict. It declines in all 8 readable records, at rates
+  that depend on the fit over records of 907-1248 frames (0.02-1.27 units
+  per 1000 frames above; by least squares over each record's frames
+  0.03-1.50, validation 1.15). A forecast that went on declining at the
+  validation record's least-squares rate would end its largest window
+  2.2-2.9 units off from the 31 starts, none of its rollouts with all 4
+  windows in the band, while flow matching's rollouts return to the
+  training level (the pooled median of their largest offset is 0.32-1.01
+  for every network measured but noise 0.03's seed 4, whose rollouts blow
+  up). The band would reject the forecast the records point to. And the share of the usable rollouts
+  with all 4 windows in it spreads over noise 0.03's own networks (seeds
+  0-3: 0.90, 1.00, 0.98 and 1.00; the October seed-42 network 0.77), so a
+  threshold would sit inside one recipe's seed spread.
+- **The slow-variability ratio** of the real training windows spans
+  0.42-1.62 (the validation record's 0.76-1.56). Flow matching's pooled
+  medians, 1.07-1.55, lie inside it (but noise 0.03's seed 4, whose
+  rollouts blow up: 1.72), three of them within 0.1 of the top: a limit
+  from the records would sit at the models' own level, where seed noise
+  decides. A lower one would only repeat the challenger condition's
+  verdict on damped models (Hankel DMD: 0.01). And the wandering it
+  measures is small: the real windows' block means spread by 0.13% of the
+  bulk flow, flow matching's by up to about 0.2%.
+
+What the band over the later windows was there to catch, a bulk flow that
+drifts away after its first window, is held instead to a looser limit,
+one the records don't contradict ([The challenger
+condition](#the-challenger-condition)). The two are revisited only if a
+record longer than a rollout shows whether the decline goes on, not at a
+switch.
 
 ### Energy and enstrophy against the real flow
 
@@ -1430,9 +1474,9 @@ have served seed 2. The test evaluation lists every seed beside it.
 
 ### The challenger condition
 
-The condition has two parts, both frozen before the search: the energy
-and enstrophy of a challenger's rollouts in their later windows, and its
-skill over the context.
+The condition has three parts, all frozen before the search: the energy
+and enstrophy of a challenger's rollouts in their later windows, its skill
+over the context, and its bulk flow over all its windows.
 
 The gate's relative limits are the incumbent's scores plus margins, and
 Hankel DMD's are no bar for flow matching: noise 0.03's passing seeds'
@@ -1578,6 +1622,55 @@ iterative incumbent's skill limit (0.347 for noise 0.03, a skill score of
 0.18 against the context climatology) and its CRPS in the ranking lie far
 beyond it.
 
+**The bulk flow in the later windows** (2026-12-21). The band judges a
+rollout's bulk flow over its first 837 steps only, and after them the
+energy barely sees it: the mean flow carries about half the energy (0.5
+of 0.92), so a u_x drift moves the energy by about as much as it moves
+the bulk flow, and the later-window energy limit notices one of roughly
+10% of it (~30 units) in a typical rollout; a u_y drift it doesn't see at
+all (40 units move the energy by 2.6%). A drift that starts inside the
+band, or a mean mode that grows slowly after the first window, would pass
+every other check up to that size. So a challenger's seed also needs the
+median over its pooled rollouts of each channel's largest offset from the
+training records' level over the 4 windows covering a rollout
+(`rollout_u_x_largest_clim_offset`, `rollout_u_y_largest_clim_offset`, in
+the band's units, the first window's included) to be at most 5 units (for
+u_x, 1.8% of the bulk flow):
+
+| | u_x | u_y |
+|---|---|---|
+| the validation record, its decline continued at its own rate (1.15 units per 1000 frames), from the 31 starts | 2.2-2.9 (median 2.5) | 0.10-0.15 |
+| the same at the steepest rate a record's fit gives (re16k_t400_4: 1.50 by least squares over its frames, 1.87 by the difference of its halves) | 2.8-3.7 and 3.4-4.6 (medians 3.2 and 4.0) | |
+| **the limit** | **5** | **5** |
+| noise 0.03 seeds 0-3, each one's pooled median | 0.60, 0.32, 0.45, 0.42 | 0.065-0.080 |
+| noise 0.03 seed 4 (12 of 62 rollouts usable) | 1.96 | 0.52 |
+| the October noise-0.03 network, seed 43, run 1 | 0.82, 1.01, 0.68 | 0.065, 0.065, 0.34 |
+| Hankel DMD, the incumbent (exempt); latent_linear | 0.054; 0.045 | 0.044; 0.042 |
+| U-Net baseline | 54 | 5.5 |
+
+- **The anchor.** The records, not a model. The bulk flow declines
+  through all of them, and whether it goes on past 1248 frames can't be
+  checked, so the limit lies above any continuation of the decline from
+  any start, the steepest fit's included, and fails only a drift beyond
+  what the records explain. Anchored on noise 0.03's seeds, as the later
+  energy is (their median plus a margin, about 0.6), it would reject a
+  forecast that went on declining at the validation record's own rate.
+  u_y moves in no record (at most 0.2 units per 1000 frames by either
+  fit), so there the limit is loose: one number for both channels, as the
+  band has.
+- **The statistic.** The median over a seed's pooled rollouts, a blown-up
+  one counting as the worst, as for the later energy and enstrophy
+  (logged since 2026-11-27, `val.rollout_<channel>_largest_clim_offset`;
+  every reference run has it). A limit on each rollout, making one that
+  drifts unusable, would change the usable fraction, the rule's first
+  key, under its name, for a check that flips none of the logged
+  rollouts: of the 35 runs that logged them, no usable rollout's largest
+  offset exceeds 1.59 units.
+- **What it binds on.** Nothing measured: flow matching's networks lie
+  2.5-15 times below it, and the only model beyond it, the U-Net baseline,
+  has no usable rollout. Like the condition's other limits it isn't a
+  sensitivity knob, and it moves into the gate at a switch.
+
 ### The gate's limits at a switch
 
 When a challenger becomes canonical, the gate's limits are re-frozen from
@@ -1632,12 +1725,13 @@ median over 62 rollouts already has a noise of about 0.010.
 - **The larger of it and the margin.** Five seeds estimate an sd to about
   a third, and seeds that happen to agree would set a limit no retrain
   meets. On the CRPS the floor is the margin finalists tie within.
-- **The challenger condition as it is.** The later-window limits and the
-  skill over the context become limits of the gate unchanged, as the
-  usable fraction is: absolute, so that the winner doesn't set its own bar
-  on them. The seed rule has just shown how often its recipe meets them,
-  and they no longer need to spare an incumbent that can't. The skill over
-  the context is then implied by the skill limit and kept for simplicity.
+- **The challenger condition as it is.** The later-window limits, the bulk
+  flow's and the skill over the context become limits of the gate
+  unchanged, as the usable fraction is: absolute, so that the winner
+  doesn't set its own bar on them. The seed rule has just shown how often
+  its recipe meets them, and they no longer need to spare an incumbent
+  that can't. The skill over the context is then implied by the skill
+  limit and kept for simplicity.
 
 What each way of setting the limits does, simulated with normal scores of
 the sds above (200,000 recipes, the limits from 5 passing seeds unless
@@ -1857,7 +1951,7 @@ grew them with:
 | CRPS skill score against every 10th training frame | CRPSS against a probabilistic climatology (WeatherBench 2: the same date of 30 past years) |
 | a challenger's CRPS skill score against its own context frames at least 0.02 | a skill score against a reference forecast without dynamics, climatology or persistence, positive only for a forecast better than it; here the stronger of the two measured, with a margin over what the reference reaches by chance |
 | energy, enstrophy and spectrum distances | physical-consistency checks; WeatherBench 2 uses spectra to expose blurring |
-| usable 3000-step rollouts, climatological drift band; a challenger's energy and enstrophy in the later windows | long-run stability, as climate emulators are judged (ACE, Watt-Meyer et al. 2023); ACE also scores the bias of the whole run's time-mean fields, which here only the bulk flow's band (the first 837 steps) and the challenger condition (the energy and enstrophy levels later) approach |
+| usable 3000-step rollouts, climatological drift band; a challenger's energy, enstrophy and bulk flow in the later windows | long-run stability, as climate emulators are judged (ACE, Watt-Meyer et al. 2023); ACE also scores the bias of the whole run's time-mean fields, which here only the bulk flow's band (the first 837 steps) and the challenger condition (the energy and enstrophy levels later, the bulk flow loosely) approach |
 | bootstrap interval over the starts | circular block bootstrap (Künsch 1989; Politis & Romano 1992) |
 | decide on validation, read test once, report every seed | selection bias in model evaluation (Cawley & Talbot 2010); variance in ML benchmarks (Bouthillier et al. 2021) |
 | the gate against the incumbent, with margins | a champion/challenger comparison with non-inferiority margins |
@@ -2003,6 +2097,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-17 | #137 | A search's trials are ranked by their final scoring, not by their best validation, and aren't pruned on validation scores (ASHA stays an option of the search config); the 3 best that pass the gate and the challenger condition become finalists, the next 3 if none of those is promotable. Trials had been ranked by their best validation and pruned at validations 4 and 12, and how many become finalists was open. | Before a network is stable its validations say little about where it ends; the best validation flatters a run by up to 0.011 of CRPS; and one finalist would be promotable in fewer than half of the searches. |
 | 2026-12-17 | #139 | What counts as a failed test is fixed (the served checkpoint's usable rollouts under 80%, or its recipe's lead over the replaced model's mean CRPS within 0.005), and that a failure is reported and changes nothing; the report also gives the medians over the seeds that passed on validation. Neither question had been settled, and the code for the test evaluation didn't exist. | The one read would have run new code on the test dataset's behalf, with its reading left to whoever saw the scores. |
 | 2026-12-18 | #140 | At a switch `check_sensitivity.py` shows each frozen limit beside the one it replaces, and the promotion's pull request names every one that got looser; no limit is capped at its predecessor. A looser limit had gone unremarked. | A recipe whose seeds spread more loosens the gate; a cap can't bind at the first switch, would fail the winner's own seeds where it could, and keeps the lowest of noisy limits between flow-matching models. |
+| 2026-12-21 | #141 | A challenger's seeds must also keep the median over their pooled rollouts of each channel's largest bulk-flow offset over the windows covering a rollout within 5 units, above any continuation of the records' decline; the band over the later windows and the slow-variability ratio stay reported only, at a switch too. Both had been left to be decided at the canonical switch, and nothing limited the bulk flow after a rollout's first 837 steps. | Decided at the switch, their numbers would have come from the winner; neither can be gated on what the records show (the bulk flow declines through every record, and flow matching's slow variability lies within the real windows'), while a drift after the first window passed every check up to about 10% of the bulk flow. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all
