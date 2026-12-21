@@ -118,8 +118,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/evaluation/metrics.py
       hash: md5
-      md5: 6bad58a119e56be31e98e258860587c9
-      size: 20631
+      md5: 65793a8cbac72e71d2b06044b58824ef
+      size: 21501
     - path: src/mhd_surrogate/evaluation/protocol.py
       hash: md5
       md5: 58363e97fcfd376e754cdf6b7cdf9816
@@ -130,8 +130,8 @@ stages:
       size: 3769
     - path: src/mhd_surrogate/evaluation/selection.py
       hash: md5
-      md5: f75c4c1cc020b2fc74fd1e6ebbea5ae0
-      size: 17569
+      md5: 40df32c814481217aba47025b2250e36
+      size: 22443
     - path: src/mhd_surrogate/evaluation/stability.py
       hash: md5
       md5: ed08c94d3220e317c17e0dfbe16a91dd
@@ -146,8 +146,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/models/base.py
       hash: md5
-      md5: a2454972a25406c46c829008deecdbd5
-      size: 8081
+      md5: 064cdb662300cc41718b575674c7cc93
+      size: 8325
     - path: src/mhd_surrogate/models/dmd.py
       hash: md5
       md5: 9264ddb4fa9088b140d3dad6b523a6a9
@@ -182,8 +182,8 @@ stages:
       size: 4221
     - path: src/mhd_surrogate/training/run.py
       hash: md5
-      md5: 7db1690dc04b111e4cf324d60c6527eb
-      size: 8728
+      md5: e705f8921d95e9d98812f1e65816f059
+      size: 9000
     - path: src/mhd_surrogate/training/startup.py
       hash: md5
       md5: 6294a36299cccb2b3df42388eea29701
@@ -226,6 +226,11 @@ stages:
         val_dataset: re16k_t400_6
         zarr_store: data/processed/re16k_t400.zarr
       configs/evaluation/default.yaml:
+        challenger.max_scores:
+          rollout_energy_later_clim_error: 0.118
+          rollout_enstrophy_later_clim_error: 0.234
+          rollout_u_x_largest_clim_offset: 5.0
+          rollout_u_y_largest_clim_offset: 5.0
         drift_band:
           climatology: data/processed/climatology.json
           window_steps: 837
@@ -234,6 +239,11 @@ stages:
           slow_from: 300
           max_offset: 1.0
           max_std_ratio: 2.0
+        gate.max_scores:
+          rollout_energy_rel_error: 0.258
+          rollout_enstrophy_rel_error: 0.715
+          rollout_spectrum_x_lsd: 2.741
+          rollout_spectrum_y_lsd: 2.197
         multistart.leads: 237
         multistart.stride: 20
         rollouts:
@@ -343,8 +353,8 @@ stages:
       size: 1480
     - path: src/mhd_surrogate/evaluation
       hash: md5
-      md5: 3e1facccad519bc66da341434d92d827.dir
-      size: 221702
+      md5: 61f0e26d41cc6500abb0990f0c98da37.dir
+      size: 227701
       nfiles: 17
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5
@@ -352,8 +362,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/models/base.py
       hash: md5
-      md5: a2454972a25406c46c829008deecdbd5
-      size: 8081
+      md5: 064cdb662300cc41718b575674c7cc93
+      size: 8325
     - path: src/mhd_surrogate/models/dmd.py
       hash: md5
       md5: 9264ddb4fa9088b140d3dad6b523a6a9
@@ -595,8 +605,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/models/base.py
       hash: md5
-      md5: a2454972a25406c46c829008deecdbd5
-      size: 8081
+      md5: 064cdb662300cc41718b575674c7cc93
+      size: 8325
     - path: src/mhd_surrogate/models/dmd.py
       hash: md5
       md5: 9264ddb4fa9088b140d3dad6b523a6a9
@@ -857,8 +867,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/models/base.py
       hash: md5
-      md5: a2454972a25406c46c829008deecdbd5
-      size: 8081
+      md5: 064cdb662300cc41718b575674c7cc93
+      size: 8325
     - path: src/mhd_surrogate/utils/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e

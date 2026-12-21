@@ -67,7 +67,7 @@ usually doesn't. `training/run.py` logs it with every fitted model.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, Self
 
@@ -152,12 +152,15 @@ class FitHooks:
       also `rollout_stable_steps` and `rollout_steps`
       (`evaluation.selection.selection_scores` gives them). Early stopping
       keeps the validation `evaluation.selection.RunSelection` ranks best,
-      each judged with its `neighbors` nearest validations either side and
-      the usable fraction of their rollouts against `usable_threshold`.
-      None: no early stopping, the last state is kept.
+      each judged with its `neighbors` nearest validations either side, the
+      usable fraction of their rollouts against `usable_threshold` and their
+      medians against the `limits` (`evaluation.selection.monitored_limits`;
+      `validate` must keep each rollout's scores they name). None: no early
+      stopping, the last state is kept.
     - `report(scores)`: called after every validation with its scores plus
       the run's best so far (`best_selection_score`, `best_epoch` and, with
-      `neighbors` above 0, `best_usable_fraction`), e.g. for Ray Tune.
+      `neighbors` above 0, `best_usable_fraction` and `best_within_limits`),
+      e.g. for Ray Tune.
     - `log_metrics(metrics, step)`: training curves (loss, learning rate,
       validation scores during training), e.g. `mlflow.log_metrics`.
     - `state_dir`: where resumable training state is kept; a `fit` that finds
@@ -167,6 +170,7 @@ class FitHooks:
     validate: Callable[[Any, int], dict[str, float]] | None = None
     neighbors: int = 0
     usable_threshold: float = 0.8
+    limits: Mapping[str, float] = field(default_factory=dict)
     report: Callable[[dict[str, float]], None] = _ignore
     log_metrics: Callable[[dict[str, float], int], None] = _discard
     state_dir: Path | None = None

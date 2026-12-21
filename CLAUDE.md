@@ -99,20 +99,25 @@ there. What code and decisions must respect:
   their 3000-step rollouts against 0.8 (usable: stable over all 3000
   steps, `evaluation/usable.py`, and over their first 837 in the
   climatological drift band, `data/climatology.py`, a DVC output from the
-  training datasets only), then by those rollouts' median stable steps,
-  then a stable candidate by its multi-start mean CRPS
-  (`multistart_crps_mean`, lower first; `evaluation.multistart`,
-  `protocol.skill_starts`), an unstable one by its peak ratio.
-  `evaluation.metrics.selection_score` is the rule as one number; the
-  choice between finalists adds the challenger condition, the seed rule
-  and the CRPS margin (below).
+  training datasets only), then, of those reaching it, by whether they are
+  within the gate's and the challenger condition's limits (below), then by
+  those rollouts' median stable steps, then a stable candidate by its
+  multi-start mean CRPS (`multistart_crps_mean`, lower first;
+  `evaluation.multistart`, `protocol.skill_starts`), an unstable one by
+  its peak ratio. `evaluation.metrics.selection_score` is the rule as one
+  number, at every level the rule ranks (an epoch, a trial, a seed); the
+  choice between finalists requires the limits and adds the seed rule and
+  the CRPS margin (below).
 - During training each validation rolls out 8 times with new seeds
   (`evaluation.rollouts`, `protocol.rollout_seed`) and is judged with the
   rollouts of the validations nearest its epoch pooled
   (`evaluation/selection.py`'s `RunSelection`), since a run's best
   validation is the best of many draws; an epoch whose own rollouts fall
   short of the threshold doesn't count as reaching it
-  (`metrics.usable_fraction_bonus`).
+  (`metrics.usable_fraction_bonus`). The window's pooled medians are held
+  to the gate's and the challenger condition's upper limits on pooled
+  rollout scores, all but the spectra's, which a validation doesn't score
+  (`selection.monitored_limits`): the train stage's params include them.
 - A generative model is judged as an ensemble: 8 members per start when
   scored, 4 at each validation, each start's members with seeds of their
   own and a validation's never the scored ones (`protocol.start_seeds`): a
@@ -193,15 +198,17 @@ there. What code and decisions must respect:
   `--incumbent`): while the gate has no skill limit, its CRPS is the skill
   a challenger has to beat.
 - A search's trials (`training/tuning.py`) are ranked by their final
-  scoring, never by their best validation, and the flow-matching search
-  doesn't prune on validation scores (`search.pruning: null`): before a
-  network is stable they say little about where it ends. Of the trials
-  that pass the gate and the challenger condition, the 3 with the lowest
-  mean CRPS become finalists (`evaluation.finalist_trials`); only if none of
-  their recipes ends up promotable, the next 3 do, once, and after that the
-  incumbent stays. One seed per trial, the config's (42), which isn't one of
-  a finalist's: the trial's own run is never counted among its recipe's
-  seeds.
+  scoring, never by their best validation, a trial that fails the gate or
+  the challenger condition below every one that passes, and a search that
+  picks finalists doesn't prune on validation scores (`search.pruning:
+  null`): before a network is stable they say little about where it ends.
+  A search that prunes (ASHA) is exploratory and picks no finalists. Of
+  the trials that pass the gate and the challenger condition, the 3 with
+  the lowest mean CRPS become finalists (`evaluation.finalist_trials`);
+  only if none of their recipes ends up promotable, the next 3 do, once,
+  and after that the incumbent stays. One seed per trial, the config's
+  (42), which isn't one of a finalist's: the trial's own run is never
+  counted among its recipe's seeds.
 - A finalist is a recipe, not a checkpoint: an iterative model's seed
   runs, a closed-form model's one fit. Each seed is judged on its pooled
   rollouts (its network's own; no training window, no guard on an epoch's

@@ -10,9 +10,10 @@ resources_per_trial:     # Ray's scheduling budget per trial
   cpu: 4
   gpu: 1                 # 0.5 runs two trials per GPU (~2-4 GB GPU each in bf16)
   memory_gb: 10          # host RAM: ~8 GB while training and validating, ~10 GB peak
-pruning:                 # ASHA (null: every trial runs to its end; docs/models.md, "Hyperparameter search")
-  grace_period: 4        # validations every trial gets before ASHA may stop it
-  reduction_factor: 3    # ASHA keeps the top 1/3 at each rung (4, 12, 36 validations)
+pruning: null            # every trial runs to its end. ASHA, e.g. {grace_period: 4, reduction_factor: 3}
+                         # (rungs at 4, 12, 36 validations, the top 1/3 kept at each), makes the
+                         # search exploratory: it picks no finalists (docs/models.md, "Hyperparameter
+                         # search")
 seed: 0                  # Optuna's sampler
 evaluate_defaults: true  # the first trial is the config's own values of the searched keys
 time_budget_s: null      # wall-clock cap on the whole search, in seconds (null: none). When it runs

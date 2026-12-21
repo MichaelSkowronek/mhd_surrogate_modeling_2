@@ -3,15 +3,18 @@
 Each trial is a full training run (`training/run.py`, as train.py does it)
 with hyperparameters sampled from `configs/search/<name>.yaml`'s space by
 Optuna's TPE sampler. Its result is its final scoring, what a finalist's
-seeds are judged by; if the search config asks for pruning, ASHA stops the
-trials whose best validation so far falls behind (see `training/tuning.py`).
-Everything is decided on the validation dataset; the test dataset is never
-read.
+seeds are judged by. Everything is decided on the validation dataset; the
+test dataset is never read.
 
 At the end it prints the trials, best first, and the finalists: the trials
 whose recipes get seeds 0-4 next (`evaluation.finalist_trials`;
 docs/evaluation.md, "Which trials become finalists"). A trial's own run
 isn't one of its recipe's seeds.
+
+If the search config asks for pruning (`search.pruning`), ASHA stops the
+trials whose best validation so far falls behind (see
+`training/tuning.py`), and the search is exploratory: it picks no
+finalists, since early validations say little about where a network ends.
 
 MLflow: the search is a parent run (`<model> search`, holding the search
 config and, at the end, the best trial's values and scores, the table of the
@@ -74,6 +77,8 @@ def main(cfg: DictConfig) -> None:
     search = cfg.search
     # Every trial builds the rule too: fail here, not in each of them.
     search_rule(cfg)
+    if search.pruning:
+        log.warning("ASHA prunes this search's trials: it is exploratory and picks no finalists")
     resolved = OmegaConf.to_container(cfg, resolve=True)
     resolved.pop("resume")
     # What each trial trains from: the training config without the search.
@@ -117,6 +122,9 @@ def main(cfg: DictConfig) -> None:
             }
         )
         mlflow.set_tag("best_run_id", best["run_id"])
+        if search.pruning:
+            print("\nno finalists: a pruned search is exploratory")
+            return
         _report_finalists(rows, params, cfg.evaluation.finalist_trials)
 
 

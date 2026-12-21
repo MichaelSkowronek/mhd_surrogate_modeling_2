@@ -486,8 +486,12 @@ of the domain.
   Training stops once the best validation so far is `patience` validations
   old, and the best one's network is the result. These are the same scores
   models are compared by, so early stopping is another decision made on
-  validation. The physics guardrails are left out because they're too slow
-  to run every epoch; the final model is scored in full like every model.
+  validation. Of the windows that reach the usable threshold, those whose
+  pooled rollouts are within the gate's and the challenger condition's
+  limits rank first ([The limits in the
+  ranking](evaluation.md#the-limits-in-the-ranking)); the spectra are left
+  out because they're too slow to score every epoch. The final model is
+  scored in full like every model.
 - *Divergence:* a non-finite loss, or one above `max_loss`, raises
   `DivergenceError`, so the run is tagged `diverged`.
 - *Speed:* `compute_dtype: bfloat16` runs the network in bf16 (parameters,
@@ -634,7 +638,11 @@ Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
   kept network's final scoring (`training/tuning.py:final_report`), read
   back from MLflow by the code that judges the finalists' seeds
   (`training/finalists.py`), and the trials are ranked by it ([Which trials
-  become finalists](evaluation.md#which-trials-become-finalists)). While it
+  become finalists](evaluation.md#which-trials-become-finalists)). A trial
+  that fails the gate or the challenger condition scores below every one
+  that passes, as the result table and the pick order them, so the sampler
+  learns where finalists can come from ([The limits in the
+  ranking](evaluation.md#the-limits-in-the-ranking)). While it
   trains, it reports its best validation so far as early stopping ranks it.
   Until then that was its result: the best of ~30 draws, judged by other
   rollouts than a finalist. A trial stopped or ended by an error before its
@@ -650,10 +658,11 @@ Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
   rung: a bad learning rate is dropped after 4 epochs, not 30. A trial's best
   so far, not its latest score: a trial keeps its best epoch, and the score
   flips between epochs (trial 5 of the first search, below, was pruned at a
-  dip). With `pruning: null` every trial runs to its end, which is what the
-  flow-matching search is to use: before a network is stable, its
-  validations say little about where it ends ([the
-  measurement](evaluation.md#which-trials-become-finalists)). Ray hands
+  dip). With `pruning: null`, the default, every trial runs to its end:
+  before a network is stable, its validations say little about where it
+  ends ([the measurement](evaluation.md#which-trials-become-finalists)). A
+  search that prunes is exploratory: it picks no finalists, and `tune.py`
+  says so when it starts. Ray hands
   Optuna the last report of a pruned trial as if it were its result;
   `training/tuning.py:final_score_optuna` drops it, so that Optuna gets the
   trial as pruned, which TPE ranks below every finished one. (Not HyperOpt:
@@ -662,7 +671,8 @@ Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
 - **It ends with the finalists.** The result table lists the trials best
   first, the ones that pass the gate and the challenger condition before the
   others, and below it the 3 trials whose recipes get seeds 0-4 and the 3
-  that follow if none of those is promotable (`evaluation.finalist_trials`).
+  that follow if none of those is promotable (`evaluation.finalist_trials`),
+  unless the search pruned.
 - **The defaults are the first trial.** With `search.evaluate_defaults`
   (on by default), Optuna's first proposal is the config's own values of
   the searched keys (`training/tuning.py:default_point`, passed as

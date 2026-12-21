@@ -18,7 +18,8 @@ from the seed and the step count, so a resumed run draws the same ones.
   epochs, and the validations are ranked by the selection rule, each judged
   with its `hooks.neighbors` nearest validations either side
   (`evaluation.selection.RunSelection`: a network stable at one epoch and
-  not at the next is a lucky draw). Training stops once the best validation
+  not at the next is a lucky draw) and held to the `hooks.limits` a
+  finalist's seed has to meet. Training stops once the best validation
   so far is `patience` validations old, and the best one's network is
   returned, not the last. Until `neighbors` more validations follow a
   validation its score can still change, so its network is kept until then,
@@ -221,18 +222,20 @@ def train(
     `validate` (None: no early stopping) scores a network, given the
     validation's index in the run (0 for the first; a resumed run goes on
     from its count, so a validation that draws seeds from it draws the same
-    ones); `hooks` gives the neighbors and the usable-fraction threshold
-    early stopping judges a validation with, where to report each
-    validation, the metrics sink and the state directory. `fingerprint`
-    (e.g. the model's hyperparameters) is saved with the state, and a resume
-    is refused if it, `config` or the neighbors differ: the saved weights
-    would belong to another run.
+    ones); `hooks` gives the neighbors, the usable-fraction threshold and
+    the limits early stopping judges a validation with, where to report
+    each validation, the metrics sink and the state directory.
+    `fingerprint` (e.g. the model's hyperparameters) is saved with the
+    state, and a resume is refused if it, `config` or the rule (neighbors,
+    threshold, limits) differ: the saved weights would belong to another
+    run.
     """
     fingerprint = {
         "trainer": asdict(config),
         "model": fingerprint or {},
         "neighbors": hooks.neighbors,
         "usable_threshold": hooks.usable_threshold,
+        "limits": dict(hooks.limits),
     }
     steps_per_epoch = sampler.steps_per_epoch(config.batch_size, config.samples_per_epoch)
     if steps_per_epoch == 0:
@@ -264,7 +267,9 @@ def train(
             state.best_epoch,
         )
     resumed_at = state.epoch
-    selection = RunSelection(hooks.neighbors, state.validations, hooks.usable_threshold)
+    selection = RunSelection(
+        hooks.neighbors, state.validations, hooks.usable_threshold, hooks.limits
+    )
 
     base_key = jax.random.key(config.seed)
 
@@ -379,6 +384,7 @@ def _run_best(selection: RunSelection, best: int) -> dict[str, float]:
     }
     if selection.neighbors > 0:
         out["best_usable_fraction"] = selection.usable_fraction(best)
+        out["best_within_limits"] = float(selection.meets_limits(best))
     return out
 
 

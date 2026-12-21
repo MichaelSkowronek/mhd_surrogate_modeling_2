@@ -304,6 +304,7 @@ def selection_score(
     threshold: float = 0.8,
     n_forecasts: int = 1,
     own_fraction: float | None = None,
+    within_limits: bool = True,
 ) -> float:
     """One number that ranks candidates like the selection rule
     (docs/evaluation.md, "The selection rule"): first by whether the
@@ -311,8 +312,11 @@ def selection_score(
     `threshold` -- every one that does above every one that doesn't, these
     by their fraction; a candidate judged with others' rollouts too counts
     as reaching it only if its own rollouts' usable fraction,
-    `own_fraction`, does as well -- then by those rollouts' stable steps
-    (how long they stay bounded, `evaluation.usable`) and, for a stable
+    `own_fraction`, does as well -- and, among those that reach it, by
+    whether they are `within_limits`, the gate's and the challenger
+    condition's, which a finalist's seed has to meet too: every one that is
+    above every one that isn't. Then by those rollouts' stable steps (how
+    long they stay bounded, `evaluation.usable`) and, for a stable
     candidate, by its skill, the `crps` of its multi-start skill averaged
     over the starts and the leads, lower first (`crps_term`), for an
     unstable one by its peak ratio, lower first. A higher score is a better
@@ -352,9 +356,11 @@ def selection_score(
     too, and only under the same rule: the score follows the rule as it
     changes (the stable fraction, the peak ratio, the CRPS, the multi-start
     skill, the usable fraction and its guard on a candidate's own rollouts,
-    the mean CRPS in place of the skill horizon each changed it), so runs
-    scored before a change don't compare with runs after."""
-    tier = usable_fraction_bonus(usable_fraction, threshold, n_steps, n_forecasts, own_fraction)
+    the mean CRPS in place of the skill horizon, the limits each changed
+    it), so runs scored before a change don't compare with runs after."""
+    tier = usable_fraction_bonus(
+        usable_fraction, threshold, n_steps, n_forecasts, own_fraction, within_limits
+    )
     if math.isnan(crps):
         return float("-inf")
     if stable_steps < n_steps:
@@ -368,7 +374,7 @@ def crps_term(crps: float, n_steps: int) -> float:
     crps), in [0, n_steps] and decreasing as the CRPS grows (a CRPS rounded
     a hair below 0 counts as 0); 0 for an infinite one. Only its order
     matters, not its shape; spread over n_steps, it keeps CRPS differences
-    of ~1e-8 apart in a score as large as the fraction's tier makes it."""
+    of ~2e-8 apart in a score as large as the fraction's tier makes it."""
     if math.isinf(crps):
         return 0.0
     return n_steps / (1.0 + max(crps, 0.0))
@@ -390,16 +396,21 @@ def usable_fraction_bonus(
     n_steps: int,
     n_forecasts: int,
     own_fraction: float | None = None,
+    within_limits: bool = True,
 ) -> float:
-    """What `selection_score` adds for a usable fraction, its first key:
-    W = (n_steps + 1)^2 n_forecasts^2 if the fraction reaches `threshold`,
-    whatever it is, so such candidates rank by stability and skill alone;
-    the fraction times W if it doesn't. Distinct fractions of at most
-    `n_forecasts` rollouts differ by at least 1 / n_forecasts^2 and a
+    """What `selection_score` adds for a usable fraction, its first key, and
+    for the limits, its second: W = 2 (n_steps + 1)^2 n_forecasts^2 if the
+    fraction reaches `threshold`, whatever it is, and the candidate is
+    `within_limits`, so such candidates rank by stability and skill alone;
+    W - (n_steps + 1)^2 if it reaches the threshold but isn't within them;
+    the fraction times W if it doesn't reach it. Distinct fractions of at
+    most `n_forecasts` rollouts differ by at least 1 / n_forecasts^2 and a
     fraction below 1 is at most 1 - 1 / n_forecasts, so the bonus orders
-    candidates below the threshold by fraction and puts every one that
-    reaches it above them, either way by more than the stability and skill
-    terms span, (n_steps + 1)^2.
+    candidates below the threshold by fraction, at least 2 (n_steps + 1)^2
+    apart, and the highest of them lies at least 2 (n_steps + 1)^2
+    n_forecasts below W: every candidate that reaches the threshold ranks
+    above them, the ones within the limits above the others, each time by
+    more than the stability and skill terms span, (n_steps + 1)^2.
 
     A candidate judged with its neighbors' rollouts too
     (`selection.RunSelection`'s window) whose own rollouts' usable fraction
@@ -412,7 +423,10 @@ def usable_fraction_bonus(
     is kept only if no candidate reaches the threshold with its own
     rollouts too. (Its own falling short, its window's fraction is below
     1.) `own_fraction` None: the candidate is judged by its own rollouts
-    alone, `usable_fraction`."""
+    alone, `usable_fraction`.
+
+    Below the threshold the limits don't count: the fraction already ranks
+    such a candidate below every one that could become a finalist."""
     if not 0.0 <= usable_fraction <= 1.0:
         raise ValueError(f"usable_fraction must be in [0, 1], got {usable_fraction}")
     if not 0.0 < threshold <= 1.0:
@@ -424,5 +438,8 @@ def usable_fraction_bonus(
         raise ValueError(f"own_fraction must be in [0, 1], got {own}")
     if usable_fraction == 1.0 and own < 1.0:
         raise ValueError("a usable fraction of 1 includes all of the candidate's own rollouts")
-    weight = float((n_steps + 1) ** 2 * n_forecasts**2)
-    return weight if usable_fraction >= threshold and own >= threshold else usable_fraction * weight
+    span = float((n_steps + 1) ** 2)
+    weight = 2.0 * span * n_forecasts**2
+    if usable_fraction >= threshold and own >= threshold:
+        return weight if within_limits else weight - span
+    return usable_fraction * weight

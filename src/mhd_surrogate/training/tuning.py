@@ -14,7 +14,10 @@ around it.
   report is the selection rule as one number (`evaluation.metrics.
   selection_score`) on its kept network's pooled rollouts and multi-start
   skill, drawn with other seeds than the validations' (`final_report`): what
-  a finalist's seeds are judged by. The best validation's score, the best of
+  a finalist's seeds are judged by. A trial that reaches the usable
+  threshold but fails the gate's other limits or the challenger condition
+  scores below every one that passes them, so the sampler learns the order
+  the finalists are picked in. The best validation's score, the best of
   many draws, is the metric only while the trial trains. A trial without a
   final scoring (stopped, or ended by an error) has no result: Optuna
   doesn't learn its last validation as one (`final_score_optuna`), and it
@@ -29,7 +32,9 @@ around it.
   the top 1/`reduction_factor` of the trials that got to `grace_period`,
   `grace_period * reduction_factor`, ... validations. The run's best, not
   the latest validation's score: a trial keeps its best epoch, and its
-  stable steps flip between epochs.
+  stable steps flip between epochs. A pruned search is exploratory: it
+  picks no finalists (`scripts/training/tune.py`), which only a search
+  whose trials all ran to their final scoring can.
 - The search can be capped in wall-clock time (`time_budget_s`, Ray Tune's
   own): when it runs out, Tune stops the running trials and starts no new
   ones.
@@ -234,7 +239,9 @@ def final_report(client: Any, run_id: str, rule: FinalistRule, tracking_uri: str
     pooled rollouts and skill; their usable fraction, `usable_fraction`; the
     mean CRPS, `crps`; and why it would fail as a finalist's seed, the gate's
     limits and the challenger condition's it misses (`failures`, empty if it
-    passes). A network whose forecasts are NaN within the skill's leads, so
+    passes; a trial that misses one scores below every trial that passes,
+    `metrics.selection_score`'s limits). A network whose forecasts are NaN
+    within the skill's leads, so
     that its run has no mean CRPS, gets the worst score there is, as
     `selection_score` gives it: a result Optuna learns from, unlike an
     error."""

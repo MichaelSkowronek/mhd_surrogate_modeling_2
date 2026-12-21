@@ -284,6 +284,36 @@ def test_a_candidate_whose_own_rollouts_fall_short_does_not_reach_the_threshold(
     assert score(0.8, 0.3) == score(0.8, 0.3, own=0.8)
 
 
+@pytest.mark.parametrize("n_forecasts", [1, 2, 5, 40, 62])
+def test_outside_the_limits_a_candidate_ranks_below_every_one_within_them(n_forecasts):
+    """Between the candidates that pass the threshold and those that don't,
+    whatever their stability and skill, for any count of rollouts."""
+    n_steps, threshold = 20, 1.0
+
+    def score(fraction, stable, crps, within=True, peak=WITHIN):
+        return selection_score(
+            crps, stable, n_steps, peak, fraction, threshold, n_forecasts, within_limits=within
+        )
+
+    best_outside = score(1.0, n_steps, 0.0, within=False)
+    worst_within = score(1.0, n_steps, math.inf)
+    worst_outside = score(1.0, 0, 0.0, within=False, peak=math.inf)
+    best_short = score(1 - 1 / n_forecasts, n_steps, 0.0)
+    assert worst_within > best_outside > worst_outside > best_short
+    # Outside them, skill orders them as before.
+    assert score(1.0, n_steps, 0.3, within=False) > score(1.0, n_steps, 0.4, within=False)
+
+
+def test_short_of_the_threshold_the_limits_dont_count():
+    def score(fraction, within, own=None):
+        return selection_score(0.3, 20, 20, WITHIN, fraction, 0.8, 40, own, within_limits=within)
+
+    assert score(0.7, within=False) == score(0.7, within=True)
+    # A window reaching it whose own rollouts don't is short of it too.
+    assert score(0.8, within=False, own=6 / 8) == score(0.8, within=True, own=6 / 8)
+    assert score(0.8, within=False) < score(0.8, within=True)
+
+
 def test_a_fraction_of_one_includes_all_of_the_candidates_own_rollouts():
     with pytest.raises(ValueError, match="all of the candidate's own rollouts"):
         selection_score(0.5, 20, 20, WITHIN, 1.0, 0.8, 10, own_fraction=0.5)

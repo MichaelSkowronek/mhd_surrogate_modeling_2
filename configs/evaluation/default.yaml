@@ -83,8 +83,12 @@
 #   validation whose window's pooled rollouts are usable at least this often
 #   ranks above every one whose aren't, and these rank by their fraction; a
 #   validation whose own rollouts fall short doesn't count as reaching it.
-#   The same threshold judges the pooled rollouts (`gate`) and the
-#   finalists.
+#   Of those that reach it, the ones whose pooled rollouts' medians are
+#   within the `gate`'s and the `challenger` condition's `max_scores` rank
+#   above the others (selection.py's monitored_limits: all but the
+#   spectra's, which a validation doesn't score), and a search's trial
+#   whose final scoring passes both ranks above one that doesn't. The same
+#   threshold judges the pooled rollouts (`gate`) and the finalists.
 #
 # finalist_trials: which of a search's trials become finalists
 #   (training/tuning.py's pick_finalists). Of the trials whose final scoring
@@ -153,7 +157,9 @@
 #   canonical (`gate_freeze`) and change only with the next switch or when
 #   what a score measures changes. Current: Hankel DMD's pooled medians
 #   0.2276, 0.6854, 2.691 and 2.147 plus the margins. There is no skill
-#   limit while the canonical model is closed-form.
+#   limit while the canonical model is closed-form. Early stopping holds a
+#   validation's window to `max_scores` too (`usable_threshold`), so they
+#   are params of the train stage as well.
 #
 # gate_freeze: how a switch sets the gate's limits
 #   (evaluation/sensitivity.py's frozen_limits; check_sensitivity.py
@@ -194,7 +200,9 @@
 #   The incumbent is exempt (Hankel DMD: 0.298, 0.776, 0.05, 0.04 and
 #   -0.104), so they aren't the gate's limits until a challenger that met
 #   them is canonical (`gate_freeze`). Not a `sensitivity` knob ("The
-#   challenger condition"). Not read by training or the scoring.
+#   challenger condition"). Early stopping holds a validation's window to
+#   `max_scores` too (`usable_threshold`), so they are params of the train
+#   stage; not read by the scoring.
 #
 # reference: the probabilistic climatology, the reference of the CRPS skill
 #   scores (`multistart_crpss_*`, reported; evaluation/reference.py). Its

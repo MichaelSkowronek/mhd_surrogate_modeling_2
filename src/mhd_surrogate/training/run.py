@@ -22,7 +22,7 @@ from omegaconf import DictConfig, OmegaConf
 
 import mlflow
 from mhd_surrogate.data.grid import grid_spacing
-from mhd_surrogate.evaluation.selection import selection_scores
+from mhd_surrogate.evaluation.selection import monitored_limits, selection_scores
 from mhd_surrogate.evaluation.usable import UsableCheck
 from mhd_surrogate.models.base import FitHooks, fit_model
 from mhd_surrogate.models.registry import build_model
@@ -95,6 +95,7 @@ def run_training(
                 validate=ValidationMonitor(root[cfg.data.val_dataset], scale, cfg),
                 neighbors=cfg.evaluation.stability.neighbors,
                 usable_threshold=cfg.evaluation.usable_threshold,
+                limits=monitored_limits(cfg.evaluation),
                 log_metrics=lambda metrics, step: mlflow.log_metrics(metrics, step=step),
                 state_dir=state_dir,
                 **report,
@@ -149,11 +150,13 @@ class ValidationMonitor:
     `evaluation.monitor_members` members per start; the rollouts of
     `evaluation.rollouts` from `monitor_starts`, judged against the
     stability threshold and the climatological drift band of
-    `evaluation.drift_band`), sampled up to `evaluation.monitor_batch` per
-    call. The validation dataset is read into memory on first use (~1 GB)
-    instead of from zarr at every evaluation; the climatology is loaded
-    once, and refused unless it was computed from exactly the training
-    datasets with the band's window (a stale one: `dvc repro`)."""
+    `evaluation.drift_band`, their medians against the gate's and the
+    challenger condition's limits, `selection.monitored_limits`), sampled
+    up to `evaluation.monitor_batch` per call. The validation dataset is
+    read into memory on first use (~1 GB) instead of from zarr at every
+    evaluation; the climatology is loaded once, and refused unless it was
+    computed from exactly the training datasets with the band's window (a
+    stale one: `dvc repro`)."""
 
     def __init__(self, series, scale: np.ndarray, cfg: DictConfig) -> None:
         self.series = series
@@ -169,6 +172,7 @@ class ValidationMonitor:
         self.threshold = cfg.evaluation.usable_threshold
         self.rollout_starts = list(cfg.evaluation.rollouts.monitor_starts)
         self.check = UsableCheck.from_config(cfg.evaluation, cfg.data)
+        self.limits = monitored_limits(cfg.evaluation)
 
     def __call__(self, model, index: int) -> dict[str, float]:
         if self.frames is None:
@@ -190,4 +194,5 @@ class ValidationMonitor:
             threshold=self.threshold,
             members=self.members,
             member_batch=self.monitor_batch,
+            limits=self.limits,
         )
