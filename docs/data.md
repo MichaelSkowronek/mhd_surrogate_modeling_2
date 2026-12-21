@@ -272,7 +272,10 @@ for a neural network), and the `metrics.json` diff then shows the change's
 effect on the *same* model. What early stopping needs from the evaluation
 code (`evaluation/selection.py`: the selection score, the stability check
 and the rollouts' drift band, with the climatology it reads) is a `train`
-dep; the rest (diagnostics, ensemble scores, the full `evaluate`) is only
+dep, and so are the gate's and the challenger condition's upper limits it
+holds a validation to (`gate.max_scores` and `challenger.max_scores` are
+`train` params too; [The limits in the
+ranking](evaluation.md#the-limits-in-the-ranking)); the rest (diagnostics, ensemble scores, the full `evaluate`) is only
 `evaluate`'s, because `run.py` imports the final scoring
 (`training/scoring.py`) by name and only when a run scores itself, which the
 `train` stage doesn't. Both stages still log to MLflow like any run: the

@@ -2,8 +2,10 @@
 
 Early stopping and the hyperparameter search score a model in training by
 `selection_scores`, and choose between a run's validations with
-`RunSelection`; `evaluate.evaluate` scores the final model in full, its
-multi-start skill by the same `start_ensembles`. In a module of its own
+`RunSelection`, held to the gate's and the challenger condition's limits
+that a validation can judge (`monitored_limits`); `evaluate.evaluate`
+scores the final model in full, its multi-start skill by the same
+`start_ensembles`. In a module of its own
 (with `metrics`, `protocol`, `stability`, `usable` and `quantities`), so
 that training -- and the DVC `train` stage's dependencies -- reach only
 this part of the evaluation code: a change to the diagnostics or the
@@ -14,6 +16,7 @@ instead of retraining the model.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -50,6 +53,52 @@ _WINDOW_KEYS = (
     "rollouts",
     "usable_rollouts",
 )
+# The pooled scores the gate limits that a validation doesn't compute: the
+# final scoring's spatial spectra (`evaluation/pooled.py`). Their limits are
+# judged at the final scoring only.
+FINAL_ONLY = ("rollout_spectrum_x_lsd", "rollout_spectrum_y_lsd")
+POOLED = "rollout_"
+
+
+def monitored_limits(evaluation: Any) -> dict[str, float]:
+    """The limits early stopping holds a validation to, from the
+    `evaluation` config: the upper limits of the gate
+    (`gate.max_scores`) and of the challenger condition
+    (`challenger.max_scores`) on the median of a score over the rollouts
+    (`rollout_<score>`), the lower one where both limit a score -- what a
+    finalist's seed has to meet, as far as a validation's rollouts measure
+    it. Not the spectra's (`FINAL_ONLY`), nor a limit on another score (the
+    multi-start skill's, the context skill score's lower one), which the
+    final scoring alone judges: a validation scores no spectra, and its
+    skill is a smaller ensemble's from other seeds. While a closed-form
+    model is canonical the challenger condition's limits bind, after a
+    switch the gate's, into which they move."""
+    limits: dict[str, float] = {}
+    for section in (evaluation.gate, evaluation.challenger):
+        for key, limit in (section.get("max_scores") or {}).items():
+            if key.startswith(POOLED) and key not in FINAL_ONLY:
+                limits[key] = min(float(limit), limits.get(key, float("inf")))
+    return limits
+
+
+def within_limits(
+    rollouts: Sequence[Mapping[str, float]], limits: Mapping[str, float], name: str = "pooled"
+) -> bool:
+    """Whether the median over `rollouts` (each a rollout's scores, as
+    `usable.rollout_scores` gives them) of every score `limits` names
+    (`rollout_<score>`) is at most its limit, a NaN counting as the worst
+    (`metrics.member_median`). Refused if a rollout lacks one of them."""
+    for key, limit in limits.items():
+        score = key.removeprefix(POOLED)
+        missing = sum(score not in r for r in rollouts)
+        if missing:
+            raise ValueError(
+                f"{name}: {missing} of {len(rollouts)} rollouts don't score {score}, "
+                f"which {key} limits"
+            )
+        if not member_median([r[score] for r in rollouts]) <= limit:
+            return False
+    return True
 
 
 def selection_scores(
@@ -70,14 +119,17 @@ def selection_scores(
     members: int = 1,
     member_batch: int = 1,
     chunk_t: int = DEFAULT_CHUNK_T,
+    limits: Mapping[str, float] | None = None,
 ) -> dict[str, float]:
-    """The scores the selection rule ranks by, without the relative physics
-    guardrails: the multi-start skill, the rollouts' stability and drift
-    band, their combination `selection_score` (of this validation judged
-    alone, by its own rollouts' usable fraction against `threshold`;
-    `RunSelection` judges it with its neighbors' rollouts too) and what
-    `RunSelection` needs. Cheap enough to run during training (early stopping, the
-    hyperparameter search); `evaluate` scores the final model in full.
+    """The scores the selection rule ranks by: the multi-start skill, the
+    rollouts' stability and drift band, whether they are within the
+    `limits` (`monitored_limits`; `within_limits`, 1.0 or 0.0), their
+    combination `selection_score` (of this validation judged alone, by its
+    own rollouts' usable fraction against `threshold` and their medians
+    against the limits; `RunSelection` judges it with its neighbors'
+    rollouts too) and what `RunSelection` needs. Cheap enough to run during
+    training (early stopping, the hyperparameter search); `evaluate` scores
+    the final model in full.
     Every forecast is scored on the device as it streams, `chunk_t` lead
     times at a time, so its frames never reach the host.
 
@@ -102,9 +154,11 @@ def selection_scores(
     `rollout_<name>` medians, and `rollouts`, `usable_rollouts` and
     `in_band_rollouts` count them; each one's `rollout_<k>_stable_steps`
     and `rollout_<k>_peak_ratio` are kept for `RunSelection`, which pools
-    them over a window, and its band scores (`rollout_<k>_<channel>_clim_
-    offset` and `_clim_std_ratio`, `usable.band_scores`), so that a run's
-    rollouts can be re-judged under another band.
+    them over a window, as are its scores the `limits` name
+    (`rollout_<k>_<score>`), and its band scores (`rollout_<k>_<channel>_
+    clim_offset` and `_clim_std_ratio`, `usable.band_scores`), so that a
+    run's rollouts can be re-judged under another band. A limit on a score
+    the rollouts don't have is refused.
 
     A stochastic model is scored as an ensemble of `members` at every start
     (the validations' seeds, `protocol.start_seeds`: each start's own, never
@@ -138,6 +192,9 @@ def selection_scores(
         member_batch,
         chunk_t,
     )
+    limits = dict(limits or {})
+    within = within_limits(rollouts, limits, "a validation")
+    limited = [key.removeprefix(POOLED) for key in limits]
     peaks = [float(np.max([r["energy_peak_ratio"], r["enstrophy_peak_ratio"]])) for r in rollouts]
     stable = member_median([r["stable_steps"] for r in rollouts])
     peak = member_median(peaks)
@@ -163,11 +220,12 @@ def selection_scores(
         **{
             f"rollout_{k}_{key}": r[key]
             for k, r in enumerate(rollouts)
-            for key in band_keys(check.climatology.channel_names)
+            for key in [*band_keys(check.climatology.channel_names), *limited]
         },
         "rollouts": float(len(rollouts)),
         "in_band_rollouts": float(sum(r["in_band"] for r in rollouts)),
         "usable_rollouts": float(usable),
+        "within_limits": float(within),
         "selection_score": selection_score(
             crps,
             stable,
@@ -176,6 +234,7 @@ def selection_scores(
             usable / len(rollouts),
             threshold,
             n_forecasts=len(rollouts),
+            within_limits=within,
         ),
         "members": float(size),
     }
@@ -299,11 +358,21 @@ class RunSelection:
     It is kept only if no validation reaches the threshold with its own
     rollouts too.
 
+    Of the validations that reach the threshold, those whose window's
+    pooled rollouts are within the `limits` (`monitored_limits`: the
+    median of each limited score over them at most its limit) rank above
+    those that aren't, whatever their skill: what the final scoring holds a
+    finalist's seed to, early stopping holds the kept network to, as far as
+    a validation measures it, and the window's 40 rollouts estimate those
+    medians far better than a validation's own 8 (no guard on its own
+    here: a median isn't a share a lucky epoch reaches).
+
     Each validation's scores need `selection_score` and, to be judged with
     a window (`neighbors` above 0), `multistart_crps_mean`, `rollout_steps`,
     `rollouts`, `usable_rollouts` and every rollout's
-    `rollout_<k>_stable_steps` and `rollout_<k>_peak_ratio`
-    (`selection_scores` gives them all). With
+    `rollout_<k>_stable_steps`, `rollout_<k>_peak_ratio` and
+    `rollout_<k>_<score>` of each score the limits name
+    (`selection_scores` gives them all, given the same limits). With
     `neighbors` 0 a validation is judged alone: its `selection_score`.
 
     Validations with the same window (the first and the last `neighbors +
@@ -320,6 +389,7 @@ class RunSelection:
         neighbors: int,
         history: Iterable[Mapping[str, float]] = (),
         threshold: float = 0.8,
+        limits: Mapping[str, float] | None = None,
     ) -> None:
         if neighbors < 0:
             raise ValueError(f"neighbors must be >= 0, got {neighbors}")
@@ -327,6 +397,7 @@ class RunSelection:
             raise ValueError(f"threshold must be in (0, 1], got {threshold}")
         self.neighbors = neighbors
         self.threshold = threshold
+        self.limits = dict(limits or {})
         self.history = [dict(scores) for scores in history]
 
     def __len__(self) -> int:
@@ -360,6 +431,32 @@ class RunSelection:
         counts = [self.rollouts(i) for i in self.window(index)]
         return sum(usable for usable, _ in counts) / sum(total for _, total in counts)
 
+    def pooled(self, index: int) -> list[dict[str, float]]:
+        """The rollouts of validation `index`'s window, each as the scores
+        its validation kept of it: `stable_steps`, `peak_ratio` and those
+        the limits name."""
+        scores = ["stable_steps", "peak_ratio", *(k.removeprefix(POOLED) for k in self.limits)]
+        rollouts = []
+        for i in self.window(index):
+            other = self.history[i]
+            for k in range(int(other["rollouts"])):
+                missing = [s for s in scores if f"rollout_{k}_{s}" not in other]
+                if missing:
+                    raise ValueError(
+                        f"validation {i} kept no {missing} of its rollout {k} to be judged "
+                        "with its window"
+                    )
+                rollouts.append({s: other[f"rollout_{k}_{s}"] for s in scores})
+        return rollouts
+
+    def meets_limits(self, index: int) -> bool:
+        """Whether validation `index`'s window's pooled rollouts are within
+        the limits (always, without limits); judged alone (`neighbors` 0),
+        its own."""
+        if self.neighbors == 0:
+            return bool(self.history[index].get("within_limits", 1.0))
+        return within_limits(self.pooled(index), self.limits, f"validation {index}'s window")
+
     def score(self, index: int) -> float:
         """The validation's `selection_score`, judged with its window."""
         scores = self.history[index]
@@ -368,24 +465,19 @@ class RunSelection:
         missing = [k for k in _WINDOW_KEYS if k not in scores]
         if missing:
             raise ValueError(f"validation {index} lacks {missing} to be judged with its window")
-        window = self.window(index)
-        stable, peaks = [], []
-        for i in window:
-            other = self.history[i]
-            for k in range(int(other["rollouts"])):
-                stable.append(other[f"rollout_{k}_stable_steps"])
-                peaks.append(other[f"rollout_{k}_peak_ratio"])
+        pooled = self.pooled(index)
         return selection_score(
             scores["multistart_crps_mean"],
-            member_median(stable),
+            member_median([r["stable_steps"] for r in pooled]),
             int(scores["rollout_steps"]),
-            member_median(peaks),
+            member_median([r["peak_ratio"] for r in pooled]),
             self.usable_fraction(index),
             self.threshold,
             # Rollouts in a full window: the run's rollouts per validation
             # are fixed.
             n_forecasts=self.size * int(scores["rollouts"]),
             own_fraction=scores["usable_rollouts"] / scores["rollouts"],
+            within_limits=within_limits(pooled, self.limits, f"validation {index}'s window"),
         )
 
     def rank(self, index: int) -> tuple[float, float]:

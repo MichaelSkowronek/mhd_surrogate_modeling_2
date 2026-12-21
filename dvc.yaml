@@ -197,8 +197,10 @@ stages:
     # The keys that change the fitted model: its own, the data it's fitted
     # on, and what early stopping scores on (the validation dataset and the
     # selection rule: the multi-start skill's starts and leads, the
-    # rollouts, the drift band -- with the climatology file above -- and
-    # the usable fraction's threshold) for a model trained iteratively. Performance knobs (chunk sizes) are left out
+    # rollouts, the drift band -- with the climatology file above -- the
+    # usable fraction's threshold, and the gate's and the challenger
+    # condition's upper limits it holds a validation to) for a model
+    # trained iteratively. Performance knobs (chunk sizes) are left out
     # so tuning them doesn't retrain, and so are monitor_members,
     # member_batch and monitor_batch while the canonical model is
     # deterministic (they can't change its fit). The skill threshold and
@@ -224,6 +226,8 @@ stages:
           - rollouts
           - drift_band
           - usable_threshold
+          - gate.max_scores
+          - challenger.max_scores
     outs:
       - models/hankel_dmd/model
 

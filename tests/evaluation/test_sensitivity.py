@@ -1216,3 +1216,37 @@ def test_the_gates_limits_on_logged_scores_hold_the_incumbent_too():
 def test_the_usable_fractions_limit_is_the_settings_threshold_alone():
     with pytest.raises(ValueError, match="usable_rollout_fraction's limit is the setting's"):
         decide([closed("a", [rollout()] * 4)], BASE, SEEDS, CHECK, {}, min_scores={FRACTION: 0.9})
+
+
+def test_a_checkpoint_failing_a_limit_scores_below_every_one_that_passes():
+    """Both reach the usable threshold; the more skilful one runs hot in its
+    later windows, so it scores below the other, but above one short of
+    the threshold. Short of it, the limits don't move the score."""
+    hot = judge(
+        checkpoint("hot", [later(energy=0.2)] * 5, rising(0.05)), BASE, CHECK, {}, 5, CHALLENGER
+    )
+    cool = judge(checkpoint("cool", [later()] * 5), BASE, CHECK, {}, 5, CHALLENGER)
+    short = judge(
+        checkpoint("short", [later()] * 3 + [later(stable=10)] * 2, rising(0.05)),
+        BASE,
+        CHECK,
+        {},
+        5,
+        CHALLENGER,
+    )
+    short_hot = judge(
+        checkpoint("short", [later(energy=0.2)] * 3 + [later(stable=10)] * 2, rising(0.05)),
+        BASE,
+        CHECK,
+        {},
+        5,
+        CHALLENGER,
+    )
+
+    assert hot.usable_fraction == cool.usable_fraction == 1.0 and hot.crps < cool.crps
+    assert cool.score > hot.score > short.score
+    assert short_hot.score == short.score
+    assert short_hot.failures == [
+        "usable_rollout_fraction 0.6 under its limit 0.8",
+        "challenger condition: rollout_energy_later_clim_error 0.2 over its limit 0.12",
+    ]

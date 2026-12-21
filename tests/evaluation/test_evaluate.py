@@ -583,6 +583,36 @@ def test_a_stable_rollout_outside_the_drift_band_is_not_usable():
         assert shifted[f"rollout_0_{key}"] == shifted[f"rollout_{key}"]
 
 
+def test_a_validation_outside_the_limits_ranks_below_one_within_them():
+    series = make_series()
+    model = Oracle(series)
+    offset = "rollout_u_x_largest_clim_offset"
+
+    within = select(model, series, rollout_starts=(0, 5), limits={offset: 100.0})
+    outside = select(model, series, rollout_starts=(0, 5), limits={offset: 0.0})
+
+    assert within["usable_rollouts"] == outside["usable_rollouts"] == 2
+    assert within["within_limits"] == 1.0 and outside["within_limits"] == 0.0
+    assert outside["selection_score"] == pytest.approx(within["selection_score"] - 21**2)
+    # Each rollout's limited score, for RunSelection's windows.
+    pooled = [
+        within["rollout_0_u_x_largest_clim_offset"],
+        within["rollout_1_u_x_largest_clim_offset"],
+    ]
+    assert within[offset] == pytest.approx(np.median(pooled))
+    # Without limits nothing is held, and nothing extra kept.
+    plain = select(model, series, rollout_starts=(0, 5))
+    assert plain["within_limits"] == 1.0 and "rollout_0_u_x_largest_clim_offset" not in plain
+    assert plain["selection_score"] == within["selection_score"]
+
+
+def test_a_validation_refuses_a_limit_on_a_score_it_doesnt_have():
+    series = make_series()
+
+    with pytest.raises(ValueError, match="don't score spectrum_x_lsd"):
+        select(Oracle(series), series, limits={"rollout_spectrum_x_lsd": 1.0})
+
+
 def test_a_validations_rollouts_draw_new_seeds_and_start_at_multistart_starts():
     series = make_series()
     model = NoisyOracle(series, noise=0.3)

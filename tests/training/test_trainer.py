@@ -176,6 +176,7 @@ def run(
     loss=one_step_loss,
     neighbors=0,
     report=None,
+    limits=None,
     **kwargs,
 ):
     log = Recorder()
@@ -183,6 +184,7 @@ def run(
         log_metrics=log,
         state_dir=tmp_path,
         neighbors=neighbors,
+        limits=limits or {},
         **({"report": report} if report else {}),
     )
     result = train(
@@ -259,6 +261,20 @@ class ScriptedStability:
 
 # A lone stable epoch with the most skill (2), then a stable stretch (4-6).
 STRETCH = [(False, 1), (True, 9), (False, 1), (True, 2), (True, 2), (True, 3)]
+DRIFT = "u_x_largest_clim_offset"
+
+
+class ScriptedDrift(ScriptedStability):
+    """`ScriptedStability` whose rollout's bulk flow drifts `drifts[k]`
+    units at the k-th call."""
+
+    def __init__(self, script, drifts):
+        super().__init__(script)
+        self.drifts = list(drifts)
+
+    def __call__(self, network, index=0):
+        scores = super().__call__(network, index)
+        return {**scores, f"rollout_0_{DRIFT}": self.drifts[len(self.gains) - 1]}
 
 
 def test_early_stopping_returns_the_best_network_after_patience_runs_out():
@@ -289,6 +305,26 @@ def test_early_stopping_keeps_a_stable_stretch_over_a_lone_stable_epoch():
     assert judged.info["usable_fraction"] == 1.0
     assert float(judged.network.gain) == validate.gains[5]
     assert {"best_selection_score", "best_epoch", "best_usable_fraction"} <= log.keys()
+
+
+def test_early_stopping_keeps_a_network_within_the_limits_over_a_more_skilful_one():
+    script = [(True, 2), (True, 3), (True, 2), (True, 9), (True, 9), (True, 9)]
+    drifts = [1.0, 1.0, 1.0, 9.0, 9.0, 9.0]
+    limits = {f"rollout_{DRIFT}": 5.0}
+
+    held, log = run(
+        validate=ScriptedDrift(script, drifts),
+        max_epochs=6,
+        patience=10,
+        neighbors=1,
+        limits=limits,
+    )
+    free, _ = run(validate=ScriptedDrift(script, drifts), max_epochs=6, patience=10, neighbors=1)
+
+    # Epochs 4-6 are more skilful, but their windows' bulk flow drifts 9
+    # units: held to the limit, epoch 2 is kept.
+    assert held.info["best_epoch"] == 2 and free.info["best_epoch"] == 4
+    assert [m["best_within_limits"] for _, m in log.records if "best_within_limits" in m][-1] == 1
 
 
 def test_every_validation_is_reported_with_the_runs_best_so_far():
@@ -535,6 +571,13 @@ def test_resume_refuses_different_neighbors(tmp_path):
 
     with pytest.raises(ValueError, match="different configuration"):
         run(tmp_path, max_epochs=1, neighbors=1)
+
+
+def test_resume_refuses_different_limits(tmp_path):
+    run(tmp_path, max_epochs=1)
+
+    with pytest.raises(ValueError, match="different configuration"):
+        run(tmp_path, max_epochs=1, limits={f"rollout_{DRIFT}": 5.0})
 
 
 def test_resume_refuses_a_different_configuration(tmp_path):

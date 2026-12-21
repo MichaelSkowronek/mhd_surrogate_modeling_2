@@ -594,10 +594,10 @@ condition](#the-challenger-condition)).
 ## The selection rule
 
 This is the rule early stopping, the search, the choice between finalists
-and the gate apply. `metrics.selection_score` is the rule as one number;
-the choice between finalists adds the challenger condition and what no one
-checkpoint's score can carry, the seed rule and the ties within the CRPS
-margin.
+and the gate apply. `metrics.selection_score` is the rule as one number,
+the gate's and the challenger condition's limits a key of it; the choice
+between finalists requires them and adds what no one checkpoint's score
+can carry, the seed rule and the ties within the CRPS margin.
 
 **Usable rollouts.** A rollout runs 3000 steps from a multi-start start.
 It is *stable* if none of its 100-step blocks exceeds 2x the truth's
@@ -614,8 +614,11 @@ both. The unit is the median std over time of the training records'
 1. the usable fraction of their rollouts against 0.8: every candidate
    reaching it ranks above every one that doesn't, these by their
    fraction;
-2. their rollouts' median stable steps (3000 for a stable candidate);
-3. a stable candidate by its skill, the multi-start mean CRPS, lower
+2. of those reaching it, whether they are within the limits a finalist's
+   seed has to meet, the gate's and the challenger condition's (below):
+   every one within them above every one that isn't;
+3. their rollouts' median stable steps (3000 for a stable candidate);
+4. a stable candidate by its skill, the multi-start mean CRPS, lower
    first; an unstable one by its peak ratio (the rollouts' largest
    100-step block mean of energy or enstrophy over the truth's largest
    100-frame mean), lower first.
@@ -630,8 +633,8 @@ validation during training (`evaluation.monitor_members`), each start's
 members with seeds of their own and a validation's never the scored ones
 (`protocol.start_seeds`).
 
-**During training** (early stopping, and the pruning of a search that
-uses it). Each validation rolls the model out 8 times, every 80 frames
+**During training** (early stopping, and the pruning of an exploratory
+search). Each validation rolls the model out 8 times, every 80 frames
 from frame 80 (`evaluation.rollouts`), with new seeds at every validation
 (`protocol.rollout_seed`). It is judged by:
 
@@ -639,6 +642,11 @@ from frame 80 (`evaluation.rollouts`), with new seeds at every validation
   5 validations nearest its epoch (2 either side, shifted inward at the
   ends of the run; `evaluation.stability.neighbors`), all 40 pooled
   (`evaluation/selection.py`'s `RunSelection`);
+- whether those 40 rollouts' medians are within the gate's and the
+  challenger condition's upper limits on pooled rollout scores, all of
+  them but the spectra's, which a validation doesn't score
+  (`selection.monitored_limits`; [The limits in the
+  ranking](#the-limits-in-the-ranking));
 - its own skill;
 - its own rollouts: an epoch fewer than 7 of whose own 8 are usable (short
   of 0.8) ranks by its window's fraction as if below the threshold, still
@@ -720,13 +728,15 @@ closed-form challenger can replace it.
 **From trials to finalists** (`training/tuning.py`'s `pick_finalists`). A
 search trains each configuration once, at a seed that isn't one of a
 finalist's, and a trial's result is its final scoring: the ranking above on
-its pooled rollouts, which its sampler learns from too. Of the trials that
-pass what a finalist's seed has to, the gate and the challenger condition,
-the 3 with the lowest mean CRPS become finalists. If none of their recipes
-ends up promotable (below), the next 3 trials that pass do too, once; if
-none of those does either, the incumbent stays
-(`evaluation.finalist_trials`). Trials are not pruned on their validation
-scores ([Which trials become finalists](#which-trials-become-finalists)).
+its pooled rollouts, the gate's and the challenger condition's limits
+included, which its sampler learns from too. Of the trials that pass what a
+finalist's seed has to, the gate and the challenger condition, the 3 with
+the lowest mean CRPS become finalists. If none of their recipes ends up
+promotable (below), the next 3 trials that pass do too, once; if none of
+those does either, the incumbent stays (`evaluation.finalist_trials`).
+Trials are not pruned on their validation scores: a search that prunes
+(`search.pruning`) is exploratory and picks no finalists ([Which trials
+become finalists](#which-trials-become-finalists)).
 
 **Finalists are recipes** (`evaluation/sensitivity.py`). An iterative
 model's finalist is its recipe trained with seeds 0-4; a closed-form
@@ -1262,6 +1272,87 @@ but not used to decide: on a single validation realization their noise
 (period error 0.15-0.19 for perfect dynamics) is as large as the
 differences between models so far.
 
+### The limits in the ranking
+
+A finalist's seed has to pass the gate and the challenger condition as
+well as reach 0.8 usable. Until 2026-12-21 only the final scoring checked
+them: early stopping kept the most skilful epoch of those reaching the
+threshold, and a search's sampler learned the same order, while the
+result table and the pick put the trials that fail them last. Early
+stopping could keep a network that fails where another epoch of its run
+passes, and the sampler could spend its trials around a configuration
+none of whose trials can become a finalist. Now the ranking holds every
+candidate to them, an epoch, a trial or a seed: of those reaching the
+threshold, the ones within the limits come first.
+
+It matters because of where the limits sit. The usable check lets a
+rollout run up to 2x the truth's level, while the challenger condition's
+later-window limits lie just above the recipe they were frozen from:
+noise 0.03's passing seeds' pooled medians are 0.075-0.091 and
+0.188-0.215 against 0.118 and 0.234. A recipe a little hotter stays usable
+and fails, and its skill, over the first 237 leads, can't see its later
+windows. The other limits leave flow matching room: energy and enstrophy
+errors 0.04-0.05 and 0.11-0.15 against 0.258 and 0.715, bulk-flow offsets
+at most 0.6 against 5, the context skill score about 0.20 against 0.02,
+the spectra about 0.78 against 2.7.
+
+**Early stopping** judges the limits as it judges the usable fraction, on
+the pooled rollouts of an epoch's window: their medians over 40 rollouts,
+where an epoch's own 8 swing (the later-window enstrophy error of noise
+0.03's seeds ranges over 0.12-0.23 between their epochs at the threshold,
+their windows' over 0.17-0.21). There is no guard on an epoch's own
+rollouts. The fraction's guard answers a measured trade, the most skilful window
+reaching the threshold being where a less stable network wins; skill and
+the later-window errors don't trade that way (across those epochs of
+seeds 0-3 their correlation is +0.14, the more skilful epochs if anything
+cooler). A validation scores everything the limits read except the
+spectra, too slow to score every epoch, and the scores that aren't
+medians over rollouts (the context skill score; once an iterative model
+is canonical, its CRPS limit): the final scoring judges those alone
+(`selection.monitored_limits`). They leave flow matching ~3.5x and ~10x
+room now. After a switch to flow matching the spectra's limits would be
+frozen near its own (about 0.84), and whether validations should then
+score them is that switch's question.
+
+A switch also re-freezes limits early stopping reads: noise 0.03's seeds
+would set the energy and enstrophy errors' at about 0.075 and 0.17, from
+0.258 and 0.715. The served seed was early-stopped under the limits before
+the switch (every run logs them, in its `config.json`), so a `train` stage
+that retrains it under the new ones could keep another epoch. For noise
+0.03 it wouldn't: every window of seeds 0-3 at the threshold is within
+them (the kept ones at 0.042-0.048 and 0.113-0.143), so each keeps its
+epoch. A kept window would have to lie above its own seed's final score by
+more than the 0.03 margin to fail. How the switch's `train` stage gets the
+served seed, and what happens if it keeps another epoch, the switch has to
+settle.
+
+The final scoring stays an independent check: its 62 rollouts start
+elsewhere and draw other seeds, so choosing the epoch on the validations'
+rollouts doesn't flatter it, just as for the usable fraction. And a limit
+stays pass/fail: within it nothing rewards a lower error, so no guardrail
+turns into an objective ([The guardrails](#the-guardrails)).
+
+On noise 0.03's seeds 0-4 it changes nothing (their logged validations,
+a window's medians taken as the median of its validations' medians):
+every epoch reaching the threshold is within every limit, the closest the
+later-window enstrophy error at 0.211 and energy error at 0.108, so seeds
+0-3 keep epochs 28, 24, 17 and 25, and seed 4 has none at the threshold.
+Their runs stand as the recipe's seeds.
+
+**The search** learns the same order. A trial that reaches the threshold
+but fails the gate or the challenger condition scores below every one that
+passes and above every one short of the threshold, the order the result
+table and the pick already used (`metrics.usable_fraction_bonus`). Optuna's
+TPE sampler ranks the finished trials by their result and models the best
+tenth apart from the rest, 1-3 of 24 trials: a usable trial running hot
+in its later windows, the most skilful, would be that tenth, and the next
+proposals would cluster around a configuration none of whose trials can
+become finalists. Optuna's own constraint handling
+(`Trial.set_constraint`) was the alternative, but it ranks a trial that
+violates a constraint below even an unscored one, orders such trials by
+the sum of their violations, here in different units, and Ray Tune's
+Optuna searcher tells Optuna nothing but a trial's result.
+
 ### Which trials become finalists
 
 A search's budget goes to three things: how many configurations it tries,
@@ -1300,7 +1391,10 @@ which 18 finish, against 24 that all do), pruning makes the winner's true
 CRPS 0.001 worse if the rung says nothing about a recipe's final score and
 0.001 better if it correlates with it at 0.6, a fifth of the [tie
 margin](#recipes-not-checkpoints). So the search doesn't take on a bias for
-it. A diverging run still ends at once (`DivergenceError`).
+it. A diverging run still ends at once (`DivergenceError`). ASHA stays in
+the code for an exploratory search, one that sets `search.pruning`, and
+such a search picks no finalists: `tune.py` says so when it starts and
+tags none.
 
 **A trial's result is its final scoring.** Its kept epoch is the best of
 many validations, and looks it: scored again with other seeds, the five
@@ -1308,7 +1402,8 @@ networks come out between 0.003 better and 0.011 worse (sd 0.006, twice the
 0.003 by which the passing seeds themselves differ). The bonus also grows
 with the epochs at the threshold, so it rewards stabilizing early. And what
 a finalist's seeds have to pass, the gate and the challenger condition,
-only the final scoring measures. It takes a third of a trial. Scoring only
+only the final scoring measures in full ([The limits in the
+ranking](#the-limits-in-the-ranking)). It takes a third of a trial. Scoring only
 the best 8 of 33 trials in the same time does as well in the simulation
 below, but then the sampler learns from the training scores, and somebody
 has to run the second step.
@@ -1963,8 +2058,9 @@ Where it departs from them, and why:
 
 - **One order, not a table.** A benchmark reports its scores side by side;
   early stopping and a search need one order, so the rule is lexicographic
-  (`selection_score`): the usable fraction against 0.8, the stable steps,
-  then skill. A constraint first and an objective after is common. Judging
+  (`selection_score`): the usable fraction against 0.8, the gate's and the
+  challenger condition's limits, the stable steps, then skill. Constraints
+  first and an objective after is common. Judging
   an epoch by the pooled rollouts of the 5 validations around it, and
   demoting one whose own rollouts fall short, is this project's own, the
   fix for the measured problem that a run's best epoch is the best of many
@@ -2098,6 +2194,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-17 | #139 | What counts as a failed test is fixed (the served checkpoint's usable rollouts under 80%, or its recipe's lead over the replaced model's mean CRPS within 0.005), and that a failure is reported and changes nothing; the report also gives the medians over the seeds that passed on validation. Neither question had been settled, and the code for the test evaluation didn't exist. | The one read would have run new code on the test dataset's behalf, with its reading left to whoever saw the scores. |
 | 2026-12-18 | #140 | At a switch `check_sensitivity.py` shows each frozen limit beside the one it replaces, and the promotion's pull request names every one that got looser; no limit is capped at its predecessor. A looser limit had gone unremarked. | A recipe whose seeds spread more loosens the gate; a cap can't bind at the first switch, would fail the winner's own seeds where it could, and keeps the lowest of noisy limits between flow-matching models. |
 | 2026-12-21 | #141 | A challenger's seeds must also keep the median over their pooled rollouts of each channel's largest bulk-flow offset over the windows covering a rollout within 5 units, above any continuation of the records' decline; the band over the later windows and the slow-variability ratio stay reported only, at a switch too. Both had been left to be decided at the canonical switch, and nothing limited the bulk flow after a rollout's first 837 steps. | Decided at the switch, their numbers would have come from the winner; neither can be gated on what the records show (the bulk flow declines through every record, and flow matching's slow variability lies within the real windows'), while a drift after the first window passed every check up to about 10% of the bulk flow. |
+| 2026-12-21 | #142 | Of the candidates reaching 0.8 usable, those within the gate's and the challenger condition's limits rank above the others, at every level the rule ranks: early stopping holds an epoch's window to the limits its rollouts measure (all but the spectra's), a search's trial that fails either ranks below every one that passes, and a search that prunes is exploratory and picks no finalists. The limits were checked by the final scoring alone, early stopping and the sampler ranked by skill past the threshold, and the only search config pruned while the rule said trials aren't pruned. | The challenger condition's later-window limits sit just above the reference recipe's seeds while a usable rollout may run to twice the truth's level, so a hot but skilful epoch or trial ranked first and was then refused; with the rule frozen before the search, early stopping's choice can't be revisited after it. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all

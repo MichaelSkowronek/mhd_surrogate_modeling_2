@@ -556,7 +556,9 @@ def judge(
     `settings.strict_max_ratio`. A challenger's checkpoint also fails if a
     score exceeds its `challenger_max_scores` limit or falls short of its
     `challenger_min_scores` one (the challenger condition; none for the
-    incumbent's), each such failure marked as the condition's."""
+    incumbent's), each such failure marked as the condition's. Its score is
+    `selection_score` within the limits only if it fails none of them but
+    the usable fraction's, which the score's first key ranks by."""
     scored_ratio = check.max_ratio
     check = replace(check, max_ratio=settings.max_ratio, max_offset=settings.max_offset)
     pooled = rejudged(checkpoint.pooled, check, checkpoint.steps, scored_ratio)
@@ -567,6 +569,14 @@ def judge(
     crps = float(np.asarray(checkpoint.curves, dtype=np.float64).mean(axis=0).mean())
     stable_steps = member_median([r["stable_steps"] for r in pooled])
     known = stable_steps == member_median([r["stable_steps_high"] for r in pooled])
+    gate_min = dict(min_scores or {})
+    gated = {key: limited_score(checkpoint, pooled, key) for key in {**gate_min, **max_scores}}
+    limits_failed = gate_failures(gated, max_scores, gate_min)
+    upper, lower = dict(challenger_max_scores or {}), dict(challenger_min_scores or {})
+    conditioned = {key: limited_score(checkpoint, pooled, key) for key in {**lower, **upper}}
+    limits_failed += [
+        f"challenger condition: {f}" for f in gate_failures(conditioned, upper, lower)
+    ]
     score = selection_score(
         crps,
         stable_steps,
@@ -575,15 +585,10 @@ def judge(
         fraction,
         settings.usable_threshold,
         n_forecasts=n_forecasts,
+        within_limits=not limits_failed,
     )
-    gate_min = dict(min_scores or {})
-    gated = {key: limited_score(checkpoint, pooled, key) for key in {**gate_min, **max_scores}}
-    gated[FRACTION] = fraction
-    failures = gate_failures(gated, max_scores, {FRACTION: settings.usable_threshold, **gate_min})
-    upper, lower = dict(challenger_max_scores or {}), dict(challenger_min_scores or {})
-    conditioned = {key: limited_score(checkpoint, pooled, key) for key in {**lower, **upper}}
-    failures += [f"challenger condition: {f}" for f in gate_failures(conditioned, upper, lower)]
-    return Judgement(fraction, stable_steps, known, strict, crps, score, failures)
+    failures = gate_failures({FRACTION: fraction}, {}, {FRACTION: settings.usable_threshold})
+    return Judgement(fraction, stable_steps, known, strict, crps, score, failures + limits_failed)
 
 
 def limited_score(checkpoint: Checkpoint, pooled: Sequence[Mapping[str, float]], key: str) -> float:

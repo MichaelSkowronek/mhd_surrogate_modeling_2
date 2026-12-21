@@ -1,7 +1,10 @@
+import math
+
 import pytest
+from omegaconf import OmegaConf
 
 from mhd_surrogate.evaluation.metrics import member_median, selection_score
-from mhd_surrogate.evaluation.selection import RunSelection
+from mhd_surrogate.evaluation.selection import RunSelection, monitored_limits, within_limits
 
 N_STEPS = 10
 
@@ -228,3 +231,97 @@ def test_neighbors_and_the_threshold_must_make_sense_and_best_needs_a_validation
             RunSelection(1, threshold=threshold)
     with pytest.raises(ValueError, match="no validations"):
         RunSelection(1).best()
+
+
+# -- the limits ----------------------------------------------------------------
+
+OFFSET = "u_x_largest_clim_offset"
+LIMITS = {f"rollout_{OFFSET}": 5.0}
+
+
+def drifting(offsets, crps=0.5):
+    """A validation whose rollouts are all usable, each with its largest
+    bulk-flow offset of `offsets`."""
+    return {
+        **validation(len(offsets), len(offsets), crps),
+        **{f"rollout_{k}_{OFFSET}": offset for k, offset in enumerate(offsets)},
+    }
+
+
+def test_the_monitored_limits_are_the_gates_and_the_challengers_on_pooled_scores():
+    evaluation = OmegaConf.create(
+        {
+            "gate": {
+                "max_scores": {
+                    "rollout_energy_rel_error": 0.3,
+                    "rollout_spectrum_x_lsd": 2.7,
+                    "multistart_crps_mean": 0.35,
+                },
+                "min_scores": {"usable_rollout_fraction": 0.8},
+            },
+            "challenger": {
+                "max_scores": {"rollout_energy_rel_error": 0.2, f"rollout_{OFFSET}": 5},
+                "min_scores": {"multistart_context_crpss_mean": 0.02},
+            },
+        }
+    )
+
+    # The spectra and the skill are the final scoring's; of two limits on
+    # one score, the lower.
+    assert monitored_limits(evaluation) == {
+        "rollout_energy_rel_error": 0.2,
+        f"rollout_{OFFSET}": 5.0,
+    }
+    evaluation.challenger = {}
+    assert monitored_limits(evaluation) == {"rollout_energy_rel_error": 0.3}
+
+
+def test_rollouts_are_within_the_limits_by_their_median_a_nan_the_worst():
+    rollouts = [{OFFSET: 1.0}, {OFFSET: 9.0}, {OFFSET: 2.0}]
+
+    assert within_limits(rollouts, LIMITS)
+    assert not within_limits([*rollouts, {OFFSET: 9.0}], LIMITS)  # median 5.5
+    assert not within_limits([{OFFSET: 1.0}, {OFFSET: math.nan}], LIMITS)
+    assert within_limits(rollouts, {})
+    with pytest.raises(ValueError, match="2 of 2 rollouts don't score u_x_largest_clim_offset"):
+        within_limits([{}, {}], LIMITS)
+
+
+def test_a_window_outside_the_limits_ranks_below_every_one_within_them():
+    # Every rollout usable; the last three validations' drift 9 units.
+    offsets = [1.0, 1.0, 1.0, 9.0, 9.0, 9.0]
+    crps = [0.5, 0.4, 0.45, 0.1, 0.2, 0.3]
+    history = [drifting([o, o], c) for o, c in zip(offsets, crps)]
+
+    held = RunSelection(1, history, 0.8, LIMITS)
+
+    # Validation 2's window pools [1, 1, 1, 1, 9, 9]: within.
+    assert [held.meets_limits(i) for i in range(6)] == [True] * 3 + [False] * 3
+    assert held.best() == 1
+    assert held.score(3) < held.score(2)
+    # Without the limits, skill alone decides.
+    assert RunSelection(1, history, 0.8).best() == 3
+
+
+def test_a_window_is_held_to_the_limits_by_its_pooled_rollouts_not_its_own():
+    history = [drifting([9.0, 9.0]), drifting([1.0, 1.0]), drifting([9.0, 9.0])]
+
+    held = RunSelection(1, history, 0.8, LIMITS)
+
+    assert not held.meets_limits(1)
+    assert held.score(1) == pytest.approx(RunSelection(1, history, 0.8).score(1) - 11**2)
+
+
+def test_a_window_needs_its_rollouts_limited_scores():
+    selection = RunSelection(1, [validation(1), validation(1)], 0.8, LIMITS)
+
+    with pytest.raises(ValueError, match="kept no .*u_x_largest_clim_offset"):
+        selection.score(0)
+
+
+def test_judged_alone_a_validation_meets_the_limits_by_its_own_rollouts():
+    alone = RunSelection(
+        0, [{"selection_score": 1.0, "within_limits": 0.0}, {"selection_score": 1.0}]
+    )
+
+    assert not alone.meets_limits(0) and alone.meets_limits(1)
