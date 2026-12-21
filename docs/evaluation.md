@@ -1422,7 +1422,7 @@ average, and the GPU time of search and seeds together:
 | 3 | 47% | 65% | 84% | ~13 |
 | 5 | 65% | 82% | 96% | ~17 |
 | 6 | 71% | 87% | 98% | ~19 |
-| **3, then 3 more if none is promotable** | **71%** | **89%** | **98%** | ~15 |
+| **3, then 3 more if none is promotable** | **71%** | **87%** | **98%** | ~15 |
 
 With one finalist the search would most likely end with Hankel DMD still
 served, whatever it found. The second three cost their time only when the
@@ -1431,8 +1431,9 @@ number is fixed before the search, and so is its end: a third round would
 be drawing until something passes. (The simulation: 8000 searches; recipes'
 true CRPS spread by 0.005 (sd) and their seeds by 0.003; the share of a
 recipe's seeds that pass drawn from a beta distribution with parameters (1,
-2), (2, 2) or (4, 2); configurations drawn at random, where the real sampler
-learns; 17.5 min a trial and 20 min a seed.)
+2), (2, 2) or (4, 2), independently of its CRPS (but see *Skill against
+reliability* below); configurations drawn at random, where the real
+sampler learns; 17.5 min a trial and 20 min a seed.)
 
 **One seed per trial.** Two seeds for each of 12 configurations, in the
 same time, find a promotable recipe more often (74% against 65% where half
@@ -1444,6 +1445,57 @@ it was picked for coming out well.
 No tie rule enters the pick. Trials within the CRPS margin are as
 undecided as finalists, but nothing is replaced on the strength of it: the
 seeds decide.
+
+**Skill against reliability.** The simulation draws the share of a
+recipe's seeds that pass independently of its skill. Within one recipe the
+two pull apart. Of noise 0.03's six seeds the two most skilful, 42 and 4
+(both 0.329), run hottest: their members spread the most (spread-skill
+ratio over the 31 starts' 237 leads 1.01 and 1.02, against 0.95-0.98 for
+seeds 0, 1 and 3; [Ensembles](#ensembles)) and their usable rollouts peak
+the highest (median peak ratio 1.26 and 1.25, against 1.06-1.11). Seed 4
+blows up, and seed 42 has the lowest strict fraction of the seeds that
+pass (53 of 62). Across the eight flow-matching checkpoints the mean CRPS
+falls as the spread rises (rank correlation -0.76) and the spread rises
+with the peaks (+0.87): a network that runs hotter spreads its members
+more, which the CRPS rewards while the ensemble is slightly overconfident,
+and runs nearer the stability limit. Between recipes nothing shows it
+yet: no noise, the only other recipe trained twice, passes with neither
+seed but isn't more skilful (0.332 and 0.347, against 0.329-0.343).
+If recipes differ in how hot they run (the input noise, the learning rate,
+the schedule's length), the passing trials with the lowest CRPS come from
+the recipes whose seeds pass least often. How often three, then three
+more, find a promotable recipe, with a correlation between a recipe's CRPS
+and the share of its seeds that pass (a Gaussian copula; otherwise the
+simulation above):
+
+| correlation | a third pass | half | two thirds |
+|---|---|---|---|
+| 0 (above) | 71% | 87% | 98% |
+| 0.3 | 67% | 82% | 95% |
+| 0.5 | 64% | 76% | 92% |
+| 0.8 | 56% | 65% | 84% |
+
+The pick stays by the CRPS. A trial says little about its recipe's share:
+every passing seed of noise 0.03 has 97-100% of its pooled rollouts
+usable, and the strict fraction varies within the recipe by more than the
+tie-break's gap (seeds 42 and 2 lie 0.15 and 0.10 below seeds 1 and 3), so
+the tie-break, applied to trials, would set back two of its five passing
+seeds. Even a pick that knew every recipe's share and skipped those below
+0.7 would trade skill for it: at a correlation of 0.5, where half the
+seeds pass, it finds a promotable recipe in 95% of the searches against
+76%, but one about 0.002 less skilful, since it passes over the skilful
+recipes that do pass. A correlation costs how often a search ends with the
+incumbent still served, which its result shows, not the skill of the
+recipe it finds.
+
+What the search's report measures of it is fixed now: the rank
+correlation between the scored trials' mean CRPS and their pooled usable
+fraction; among the trials that pass, between the mean CRPS and the
+spread-skill ratio and between the mean CRPS and the strict fraction; and,
+for each finalist by its rank, how many of its seeds pass. It changes
+nothing in this search, whose pick, second three and end are fixed; a
+later search reruns the simulation with what it shows before fixing its
+number of finalists.
 
 ### Recipes, not checkpoints
 
@@ -2195,6 +2247,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-18 | #140 | At a switch `check_sensitivity.py` shows each frozen limit beside the one it replaces, and the promotion's pull request names every one that got looser; no limit is capped at its predecessor. A looser limit had gone unremarked. | A recipe whose seeds spread more loosens the gate; a cap can't bind at the first switch, would fail the winner's own seeds where it could, and keeps the lowest of noisy limits between flow-matching models. |
 | 2026-12-21 | #141 | A challenger's seeds must also keep the median over their pooled rollouts of each channel's largest bulk-flow offset over the windows covering a rollout within 5 units, above any continuation of the records' decline; the band over the later windows and the slow-variability ratio stay reported only, at a switch too. Both had been left to be decided at the canonical switch, and nothing limited the bulk flow after a rollout's first 837 steps. | Decided at the switch, their numbers would have come from the winner; neither can be gated on what the records show (the bulk flow declines through every record, and flow matching's slow variability lies within the real windows'), while a drift after the first window passed every check up to about 10% of the bulk flow. |
 | 2026-12-21 | #142 | Of the candidates reaching 0.8 usable, those within the gate's and the challenger condition's limits rank above the others, at every level the rule ranks: early stopping holds an epoch's window to the limits its rollouts measure (all but the spectra's), a search's trial that fails either ranks below every one that passes, and a search that prunes is exploratory and picks no finalists. The limits were checked by the final scoring alone, early stopping and the sampler ranked by skill past the threshold, and the only search config pruned while the rule said trials aren't pruned. | The challenger condition's later-window limits sit just above the reference recipe's seeds while a usable rollout may run to twice the truth's level, so a hot but skilful epoch or trial ranked first and was then refused; with the rule frozen before the search, early stopping's choice can't be revisited after it. |
+| 2026-12-21 | #143 | The finalists stay the passing trials with the lowest mean CRPS, and what the search's report measures of skill against reliability is fixed before it. The simulation behind the number of finalists had assumed a recipe's skill and the share of its seeds that pass independent, unstated. | Within a recipe the CRPS rewards the draws that run hot, nearest the stability limit; between recipes a correlation would make a promotable recipe rarer (87% to 76% at 0.5), but a trial gives no usable sign of its recipe's share, and even knowing it would cost skill. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all
