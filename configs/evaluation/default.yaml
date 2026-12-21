@@ -70,11 +70,14 @@
 #   compute_climatology DVC stage: the training datasets'
 #   `window_steps`-frame windows every `stride` frames, the unit their
 #   median std over time). `block_steps` and `slow_from` set the
-#   slow-variability ratio, which is only logged. A rollout's energy and
-#   enstrophy against the climatology's level are reported, with no limit
-#   on a rollout; a challenger's median over its later windows is limited
-#   by `challenger` ("Usable rollouts and the climatological drift band",
-#   "Energy and enstrophy against the real flow").
+#   slow-variability ratio, which is only logged, as is the band over the
+#   windows covering the whole rollout: neither is gated, at a switch
+#   either. A rollout's energy and enstrophy against the climatology's
+#   level are reported, with no limit on a rollout; a challenger's median
+#   over its later windows is limited by `challenger`, and so is its
+#   median largest bulk-flow offset over all its windows ("Usable rollouts
+#   and the climatological drift band", "Energy and enstrophy against the
+#   real flow").
 #
 # usable_threshold: the rule's first key (metrics.py's selection_score). A
 #   validation whose window's pooled rollouts are usable at least this often
@@ -175,16 +178,23 @@
 #   level (usable.py's `<quantity>_later_clim_error`), frozen 2026-12-16,
 #   before the search, from flow matching noise 0.03's seeds that pass the
 #   gate (seeds 0-3): the median of their pooled medians (0.0879, 0.2038)
-#   plus 0.03.
+#   plus 0.03. And the median over its pooled rollouts of each channel's
+#   largest offset from the climatology's level over the windows covering
+#   a rollout (usable.py's `<channel>_largest_clim_offset`, in the drift
+#   band's units), frozen 2026-12-21 from the real records, not a model: a
+#   forecast that continued the bulk flow's decline at the steepest rate
+#   any record's fit gives (1.87 units per 1000 frames) would reach 3.4-4.6
+#   units from the 31 starts, so 5 fails only a drift beyond what the
+#   records explain (flow matching's networks: 0.32-1.96).
 #   `min_scores` is its multi-start skill score against the context
 #   climatology, as its scoring logged it: a forecast that replays its own
 #   context frames scores 0 in expectation, with a standard deviation of
 #   0.0068 where its members keep their frames over all leads (0.0012
 #   where they draw anew at every lead), and 0.02 is three of those.
-#   The incumbent is exempt (Hankel DMD: 0.298, 0.776 and -0.104), so they
-#   aren't the gate's limits until a challenger that met them is canonical
-#   (`gate_freeze`). Not a `sensitivity` knob ("The challenger
-#   condition"). Not read by training or the scoring.
+#   The incumbent is exempt (Hankel DMD: 0.298, 0.776, 0.05, 0.04 and
+#   -0.104), so they aren't the gate's limits until a challenger that met
+#   them is canonical (`gate_freeze`). Not a `sensitivity` knob ("The
+#   challenger condition"). Not read by training or the scoring.
 #
 # reference: the probabilistic climatology, the reference of the CRPS skill
 #   scores (`multistart_crpss_*`, reported; evaluation/reference.py). Its
@@ -281,6 +291,8 @@ challenger:
   max_scores:
     rollout_energy_later_clim_error: 0.118
     rollout_enstrophy_later_clim_error: 0.234
+    rollout_u_x_largest_clim_offset: 5.0
+    rollout_u_y_largest_clim_offset: 5.0
   min_scores:
     multistart_context_crpss_mean: 0.02
 sensitivity:

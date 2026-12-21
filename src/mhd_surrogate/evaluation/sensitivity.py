@@ -72,6 +72,13 @@ meets the challenger condition or fails (`evaluation.challenger`; since
   (`usable.rollout_scores`' `<quantity>_later_clim_error`) within limits
   frozen before the search from a reference recipe's seeds, so that the
   search's winner doesn't set its own bar (`challenger_max_scores`);
+- the median over its pooled rollouts of each channel's largest bulk-flow
+  offset from the climatology's level over the windows covering a rollout
+  (`<channel>_largest_clim_offset`) within a limit frozen before the
+  search from the real records, above any continuation of the bulk flow's
+  decline through them: a drift after the first window, which the band
+  doesn't see and the energy barely does (also `challenger_max_scores`,
+  since 2026-12-21);
 - its multi-start skill score against the context climatology
   (`multistart_context_crpss_mean`, as its final scoring logged it,
   `Checkpoint.scores`) at least a limit above the score's noise for a

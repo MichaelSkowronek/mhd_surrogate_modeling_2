@@ -131,7 +131,12 @@ there. What code and decisions must respect:
   `reference_crps` and `context_reference_crps` DVC stages), the
   spread-skill ratio, the rollouts' energy and enstrophy against the real
   flow's level (beyond the challenger condition's medians, below), their
-  time spectra, and the domain-mean band against the validation truth.
+  time spectra, the domain-mean band against the validation truth, and
+  the drift band over a rollout's later windows and the slow-variability
+  ratio (`usable.py`'s `windows_in_band`, `<channel>_slow_std_ratio`; not
+  gated at a switch either, since the bulk flow declines through every
+  record: revisited only if a record longer than a rollout shows whether
+  the decline goes on).
   The mean RMSE is not a selection metric: it rewards forecasts smoothed
   toward the mean. The mean CRPS doesn't for an
   ensemble, but a deterministic model's is its absolute error, which does
@@ -171,13 +176,17 @@ there. What code and decisions must respect:
   of the energy and enstrophy errors in their later windows against the
   real flow's level (`rollout_<quantity>_later_clim_error`) is at most
   0.118 and 0.234 (flow matching noise 0.03's passing seeds' median plus
-  0.03), and its multi-start skill score against the context climatology
-  (`multistart_context_crpss_mean`) is at least 0.02 (three standard
-  deviations of a forecast replaying its context frames, 0 in
+  0.03), the median over them of each channel's largest bulk-flow offset
+  over the windows covering a rollout
+  (`rollout_<channel>_largest_clim_offset`) is at most 5 units (from the
+  real records, above any continuation of the bulk flow's decline
+  through them), and its multi-start skill score against the context
+  climatology (`multistart_context_crpss_mean`) is at least 0.02 (three
+  standard deviations of a forecast replaying its context frames, 0 in
   expectation). Frozen before the search so that its winner doesn't set
   its own bar, and changed, like the gate's limits, only when what a
   score measures changes. The incumbent is exempt (Hankel DMD: 0.298,
-  0.776 and -0.104), so these aren't in the gate's limits until a
+  0.776, 0.05 and -0.104), so these aren't in the gate's limits until a
   challenger that met them is canonical, and no
   closed-form challenger, decaying like it, can replace it. The incumbent
   is a finalist in every decision (`check_sensitivity.py`'s required
