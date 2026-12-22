@@ -10,9 +10,12 @@ questions fixed in advance (`mhd_surrogate.training.final_evaluation`;
 docs/evaluation.md, "The test evaluation").
 
 The test dataset is refused unless the finalists are marked `frozen`,
-everything is committed and `report_dir` has no report yet. On any other
-dataset the run is a dry run: it fails unless the scores that the
-finalists' runs logged for that dataset come out again.
+everything is committed, `report_dir` has no report yet and no earlier
+read (an MLflow run in any experiment, deleted or not) finished or opened
+it for other finalists: a read that stopped before its report is repeated
+with the same finalists only. On any other dataset the run is a dry run:
+it fails unless the scores that the finalists' runs logged for that
+dataset come out again.
 
 Usage:
     # A dry run on validation, whose every score is known, then on a

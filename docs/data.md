@@ -375,8 +375,10 @@ the frozen finalists' checkpoints on test, see [The test
 evaluation](evaluation.md#the-test-evaluation)) will become a stage too,
 running `scripts/evaluation/evaluate_finalists.py`, added only once the
 finalists are frozen and marked `frozen: true`, so `dvc repro` can never
-re-read the test set by accident. (The script itself refuses a second read,
-and one from uncommitted code.)
+re-read the test set by accident. (The script itself refuses a read from
+uncommitted code and a second read, which it finds in MLflow even when the
+report is gone; a read that stopped before its report is repeated with the
+same finalists only.)
 
 ### The served seed in the pipeline
 

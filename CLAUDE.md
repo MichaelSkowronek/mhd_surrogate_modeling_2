@@ -89,8 +89,11 @@ there. What code and decisions must respect:
 - The test evaluation is `scripts/evaluation/evaluate_finalists.py` with
   the frozen finalists' `configs/finalists/` file; nothing else reads
   `re16k_t400_5`. It refuses that dataset unless the file says `frozen:
-  true`, everything is committed and `report_dir` has no report: don't
-  loosen a guard or delete a report to get past it. Any other dataset is a
+  true`, everything is committed, `report_dir` has no report and no
+  earlier read in the MLflow store (deleted runs and experiments included)
+  finished or opened it for other finalists (`finalists_sha256`): a read
+  that stopped is repeated with the same finalists only. Don't loosen a
+  guard or delete a report or a run to get past it. Any other dataset is a
   dry run, which fails unless the finalists' logged scores come out again.
   A change to what the final scoring or the script does is dry-run on a
   stand-in (validation, `re16k_t400_0`) before the read, to a smoke
