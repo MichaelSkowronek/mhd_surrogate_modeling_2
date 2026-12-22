@@ -52,7 +52,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mhd_surrogate.models.base import CHECKPOINT_META, DeviceBlock, FitHooks
+from mhd_surrogate.models.base import (
+    CHECKPOINT_META,
+    DeviceBlock,
+    FitHooks,
+    checkpoint_info,
+)
 from mhd_surrogate.training.trainer import TrainerConfig, WindowSampler, train
 
 log = logging.getLogger(__name__)
@@ -464,7 +469,7 @@ class AutoregressiveSurrogate:
             "name": self.name,
             "config": self.config(),
             "datasets": self.datasets,
-            "fit_info": self.fit_info,
+            "fit_info": checkpoint_info(self.fit_info),
         }
         (directory / CHECKPOINT_META).write_text(json.dumps(meta, indent=2))
 

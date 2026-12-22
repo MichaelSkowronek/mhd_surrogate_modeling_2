@@ -6,7 +6,7 @@ import pytest
 
 from mhd_surrogate.evaluation.protocol import forecast_members, is_stochastic
 from mhd_surrogate.evaluation.rollout import rollout_blocks
-from mhd_surrogate.models.base import FitHooks
+from mhd_surrogate.models.base import FitHooks, checkpoint_info
 from mhd_surrogate.models.flow import step_noise
 from mhd_surrogate.models.latent_flow import (
     TIME_FREQUENCIES,
@@ -356,7 +356,8 @@ def test_save_and_load_reproduce_the_forecast(tmp_path, fitted):
 
     assert isinstance(loaded, LatentFlow)
     assert loaded.config() == fitted.config() and loaded.window == 2
-    assert loaded.fit_info == fitted.fit_info and loaded.datasets == ["d0", "d1"]
+    assert loaded.fit_info == checkpoint_info(fitted.fit_info)
+    assert "resumed_at_epoch" not in loaded.fit_info and loaded.datasets == ["d0", "d1"]
     np.testing.assert_array_equal(
         loaded.predict(context(), 5, seed=3), fitted.predict(context(), 5, seed=3)
     )

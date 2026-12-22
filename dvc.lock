@@ -146,8 +146,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/models/base.py
       hash: md5
-      md5: 064cdb662300cc41718b575674c7cc93
-      size: 8325
+      md5: 352af264324d5c5313e08f861fa93486
+      size: 9306
     - path: src/mhd_surrogate/models/dmd.py
       hash: md5
       md5: 9264ddb4fa9088b140d3dad6b523a6a9
@@ -178,12 +178,12 @@ stages:
       size: 4310
     - path: src/mhd_surrogate/training/mlflow_utils.py
       hash: md5
-      md5: 0d4ea43b57b5c45d046d970a6d8d9561
-      size: 4221
+      md5: 7ee080530c1256303755b0edfd01f50a
+      size: 4942
     - path: src/mhd_surrogate/training/run.py
       hash: md5
-      md5: e705f8921d95e9d98812f1e65816f059
-      size: 9000
+      md5: 4d3f4eb9c8cd6ae26940b4b29ec4e8b5
+      size: 9903
     - path: src/mhd_surrogate/training/startup.py
       hash: md5
       md5: 6294a36299cccb2b3df42388eea29701
@@ -362,8 +362,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/models/base.py
       hash: md5
-      md5: 064cdb662300cc41718b575674c7cc93
-      size: 8325
+      md5: 352af264324d5c5313e08f861fa93486
+      size: 9306
     - path: src/mhd_surrogate/models/dmd.py
       hash: md5
       md5: 9264ddb4fa9088b140d3dad6b523a6a9
@@ -390,8 +390,8 @@ stages:
       size: 1929
     - path: src/mhd_surrogate/training/mlflow_utils.py
       hash: md5
-      md5: 0d4ea43b57b5c45d046d970a6d8d9561
-      size: 4221
+      md5: 7ee080530c1256303755b0edfd01f50a
+      size: 4942
     - path: src/mhd_surrogate/training/scoring.py
       hash: md5
       md5: 3299a46fbcf73fb852c07e01b582b9fa
@@ -605,8 +605,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/models/base.py
       hash: md5
-      md5: 064cdb662300cc41718b575674c7cc93
-      size: 8325
+      md5: 352af264324d5c5313e08f861fa93486
+      size: 9306
     - path: src/mhd_surrogate/models/dmd.py
       hash: md5
       md5: 9264ddb4fa9088b140d3dad6b523a6a9
@@ -638,8 +638,8 @@ stages:
       size: 1929
     - path: src/mhd_surrogate/training/mlflow_utils.py
       hash: md5
-      md5: 0d4ea43b57b5c45d046d970a6d8d9561
-      size: 4221
+      md5: 7ee080530c1256303755b0edfd01f50a
+      size: 4942
     - path: src/mhd_surrogate/training/startup.py
       hash: md5
       md5: 6294a36299cccb2b3df42388eea29701
@@ -867,8 +867,8 @@ stages:
       size: 0
     - path: src/mhd_surrogate/models/base.py
       hash: md5
-      md5: 064cdb662300cc41718b575674c7cc93
-      size: 8325
+      md5: 352af264324d5c5313e08f861fa93486
+      size: 9306
     - path: src/mhd_surrogate/utils/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e

@@ -45,8 +45,14 @@ resume: null
 # Fixed output location, set by the DVC stages (dvc.yaml): `train` writes
 # the checkpoint to <dir>/model, `evaluate` the scores to <dir>/metrics.json.
 # Unset (the default), both stay in the run's Hydra output directory.
+#
+# expect_sha256: the content hash (`checkpoint_sha256`) the run's checkpoint
+#   must have, or the run fails before logging it. Set by the DVC `train`
+#   stage after a switch to the served seed's, which it retrains
+#   (docs/data.md, "The served seed in the pipeline"); null: any.
 export:
   dir: null
+  expect_sha256: null
 
 # The checkpoint directory scripts/evaluation/evaluate_checkpoint.py scores
 # (the DVC `evaluate` stage: the `train` stage's <export.dir>/model).

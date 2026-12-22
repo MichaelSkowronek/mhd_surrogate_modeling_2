@@ -26,7 +26,7 @@ from mhd_surrogate.evaluation.selection import monitored_limits, selection_score
 from mhd_surrogate.evaluation.usable import UsableCheck
 from mhd_surrogate.models.base import FitHooks, fit_model
 from mhd_surrogate.models.registry import build_model
-from mhd_surrogate.training.export import write_metrics
+from mhd_surrogate.training.export import checkpoint_digest, write_metrics
 from mhd_surrogate.training.mlflow_model import log_surrogate
 from mhd_surrogate.training.mlflow_utils import log_checkpoint_once
 from mhd_surrogate.training.startup import configure_process, log_data_version, open_data
@@ -121,6 +121,7 @@ def run_training(
         export_dir = Path(cfg.export.dir) if cfg.export.dir else None
         checkpoint = (export_dir or output_dir) / "model"
         model.save(checkpoint)
+        check_expected(checkpoint, cfg.export.get("expect_sha256"))
         frame_shape = tuple(next(iter(train.values())).shape[1:])
         # Tagged with the checkpoint's content hash, which ties a later
         # evaluation of it (the DVC `evaluate` stage) back to the logged
@@ -141,6 +142,24 @@ def run_training(
         if export_dir is not None:
             log.info("exported to %s", export_dir)
         return scores
+
+
+def check_expected(checkpoint: Path, expected: str | None) -> None:
+    """Raise unless the checkpoint directory `checkpoint` has the content
+    hash `expected` (`export.expect_sha256`; None: any). The DVC `train`
+    stage after a switch retrains the served seed and expects its run's
+    `checkpoint_sha256`, so a checkpoint that isn't it stops the stage
+    before it is logged, and `dvc repro` locks nothing (docs/data.md,
+    "The served seed in the pipeline")."""
+    if not expected:
+        return
+    digest = checkpoint_digest(checkpoint)
+    if digest != expected:
+        raise ValueError(
+            f"the checkpoint {checkpoint} has content hash {digest}, not the expected "
+            f"{expected} (export.expect_sha256): it isn't the checkpoint this run must "
+            "reproduce"
+        )
 
 
 class ValidationMonitor:

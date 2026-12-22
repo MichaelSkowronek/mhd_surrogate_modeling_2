@@ -145,6 +145,10 @@ that the table can't be read to taste:
   than 0.005, the margin within which finalists tie? (Not asked if the
   canonical model stayed.)
 
+The read comes after the switch is deployed, so the served checkpoint it
+scores is the deployed one, the same bytes ([The served seed in the
+pipeline](data.md#the-served-seed-in-the-pipeline)).
+
 A no to either is a failed test, reported as such here and in the README's
 status. It changes nothing: the served model stays deployed until a
 decision made on validation replaces it. Rolling back on a failure, even
@@ -1322,9 +1326,11 @@ that retrains it under the new ones could keep another epoch. For noise
 0.03 it wouldn't: every window of seeds 0-3 at the threshold is within
 them (the kept ones at 0.042-0.048 and 0.113-0.143), so each keeps its
 epoch. A kept window would have to lie above its own seed's final score by
-more than the 0.03 margin to fail. How the switch's `train` stage gets the
-served seed, and what happens if it keeps another epoch, the switch has to
-settle.
+more than the 0.03 margin to fail. The switch's `train` stage settles it:
+it retrains the served seed under the limits early stopping held that seed
+to, so that it keeps the same epoch, and must reproduce its checkpoint
+([The served seed in the
+pipeline](data.md#the-served-seed-in-the-pipeline)).
 
 The final scoring stays an independent check: its 62 rollouts start
 elsewhere and draw other seeds, so choosing the epoch on the validations'
@@ -1618,6 +1624,21 @@ doesn't. Noise 0.03 serves seed 1 either way, under any margin from 0 to
 0.012 and any gap from 0.05 to 0.11, but under the earlier rule (the
 passing seed with the lowest CRPS) a gap of 0.0023 the other way would
 have served seed 2. The test evaluation lists every seed beside it.
+
+**The served seed is the one deployed** (2026-12-22, review 2's C2). The
+decision, the served seed's choice and the test evaluation's first
+question are about one network, so the switch deploys that network, not
+another draw of its recipe: the canonical model's `train` stage retrains
+it and must reproduce its checkpoint bit for bit ([The served seed in the
+pipeline](data.md#the-served-seed-in-the-pipeline)). That is possible
+only for a run trained with deterministic kernels in one go, so a
+challenger's seeds are refused otherwise (`finalists.check_reproducible`,
+in `check_sensitivity.py`): a seed trained without them is trained again,
+before any decision rests on it. Measured, a retrain reproduces such a
+seed: noise 0.03's seed 1 came out with identical weights after 13 days of
+commits and a GPU driver update. A retrain that doesn't reproduce has a
+fallback fixed in advance, the served checkpoint itself, never the new
+draw.
 
 ### The challenger condition
 
@@ -2248,6 +2269,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-21 | #141 | A challenger's seeds must also keep the median over their pooled rollouts of each channel's largest bulk-flow offset over the windows covering a rollout within 5 units, above any continuation of the records' decline; the band over the later windows and the slow-variability ratio stay reported only, at a switch too. Both had been left to be decided at the canonical switch, and nothing limited the bulk flow after a rollout's first 837 steps. | Decided at the switch, their numbers would have come from the winner; neither can be gated on what the records show (the bulk flow declines through every record, and flow matching's slow variability lies within the real windows'), while a drift after the first window passed every check up to about 10% of the bulk flow. |
 | 2026-12-21 | #142 | Of the candidates reaching 0.8 usable, those within the gate's and the challenger condition's limits rank above the others, at every level the rule ranks: early stopping holds an epoch's window to the limits its rollouts measure (all but the spectra's), a search's trial that fails either ranks below every one that passes, and a search that prunes is exploratory and picks no finalists. The limits were checked by the final scoring alone, early stopping and the sampler ranked by skill past the threshold, and the only search config pruned while the rule said trials aren't pruned. | The challenger condition's later-window limits sit just above the reference recipe's seeds while a usable rollout may run to twice the truth's level, so a hot but skilful epoch or trial ranked first and was then refused; with the rule frozen before the search, early stopping's choice can't be revisited after it. |
 | 2026-12-21 | #143 | The finalists stay the passing trials with the lowest mean CRPS, and what the search's report measures of skill against reliability is fixed before it. The simulation behind the number of finalists had assumed a recipe's skill and the share of its seeds that pass independent, unstated. | Within a recipe the CRPS rewards the draws that run hot, nearest the stability limit; between recipes a correlation would make a promotable recipe rarer (87% to 76% at 0.5), but a trial gives no usable sign of its recipe's share, and even knowing it would cost skill. |
+| 2026-12-22 | #144 | The switch deploys the served seed's own network: the canonical model's `train` stage retrains it under the limits it was early-stopped under and fails unless its checkpoint's hash is the served run's (`export.expect_sha256`), a fallback fixed in advance being the served checkpoint itself; a challenger's seeds must have been trained with deterministic kernels in one uninterrupted run; a checkpoint no longer stores its run's selection score, usable fraction or resume point; the test evaluation reads after the switch is deployed. Nothing required the seeds to be reproducible, said how the switch's `train` stage gets the served seed, or compared the deployed checkpoint with it. | A retrain that came out another network would have been deployed with only the gate's judgement, while the served-seed choice and the test evaluation's first question described the seed; measured, a deterministic seed retrains bit for bit even across a GPU driver update, and only its stored selection score kept the hash from matching. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all
