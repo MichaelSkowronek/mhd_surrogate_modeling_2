@@ -156,10 +156,13 @@
 #   `drift_band.window_steps` steps. They are frozen when a model becomes
 #   canonical (`gate_freeze`) and change only with the next switch or when
 #   what a score measures changes. Current: Hankel DMD's pooled medians
-#   0.2276, 0.6854, 2.691 and 2.147 plus the margins. There is no skill
-#   limit while the canonical model is closed-form. Early stopping holds a
-#   validation's window to `max_scores` too (`usable_threshold`), so they
-#   are params of the train stage as well.
+#   0.2276, 0.6854, 2.691 and 2.147 plus the margins, rounded by hand to
+#   the nearest third decimal (#112; `gate_freeze`, which came later,
+#   rounds up to the fourth), so the enstrophy and x-spectrum limits lie
+#   0.0004 and 0.0001 under their sums; they stay until the next switch.
+#   There is no skill limit while the canonical model is closed-form.
+#   Early stopping holds a validation's window to `max_scores` too
+#   (`usable_threshold`), so they are params of the train stage as well.
 #
 # gate_freeze: how a switch sets the gate's limits
 #   (evaluation/sensitivity.py's frozen_limits; check_sensitivity.py

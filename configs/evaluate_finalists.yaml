@@ -3,12 +3,14 @@
 # finalists/ instead of a model to train.
 #
 # scored_dataset: what they are scored on. The test dataset (data.test_dataset)
-#   only for finalists marked frozen, from committed code, and once; any
-#   training or validation dataset is a stand-in for it, a dry run
-#   (docs/evaluation.md, "The test evaluation").
+#   only for finalists marked frozen, from committed code, and once (a read
+#   that stopped before its report may be repeated with the same finalists,
+#   by the MLflow store's record of it); any training or validation dataset
+#   is a stand-in for it, a dry run (docs/evaluation.md, "The test
+#   evaluation").
 # report_dir: where the test dataset's report goes (a stand-in's stays in
 #   the run's output directory). While it holds one, the test dataset is
-#   refused.
+#   refused, as it is after a finished read whose report is gone.
 # deterministic_ops: as the finalists' seeds were scored on validation, so
 #   that a stand-in reproduces their logged scores.
 defaults:

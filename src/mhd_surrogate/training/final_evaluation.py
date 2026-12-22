@@ -11,12 +11,15 @@ judged (`locate`).
 
 The dataset is one of two kinds. The test dataset is read once, so it is
 refused unless the finalists are marked frozen, the code that reads it is
-committed and there is no report of an earlier read (`check_dataset`). Any
-other dataset stands in for it: the same code on data that may be read, so
-that the one read isn't the first time it runs. A stand-in also has known
-answers, the scores the finalists' runs logged for that dataset and, for the
-validation dataset, the DVC pipeline's references, which have to come out
-again (`check_reproduced`).
+committed and there is no report of an earlier read (`check_dataset`), and
+refused if an earlier read's MLflow run finished or opened the data for
+other finalists (`check_earlier_reads`): a read that stopped before its
+report is repeated with the same finalists only, since some of their test
+scores are logged by then. Any other dataset stands in for it: the same
+code on data that may be read, so that the one read isn't the first time
+it runs. A stand-in also has known answers, the scores the finalists' runs
+logged for that dataset and, for the validation dataset, the DVC
+pipeline's references, which have to come out again (`check_reproduced`).
 
 Scores are the validation protocol's (`scoring.score_dataset`, the function
 that scored the finalists on validation), the references of the CRPS skill
@@ -32,15 +35,19 @@ A failed one changes nothing: it is reported.
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import logging
 import math
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from mlflow.entities import Run, RunStatus, ViewType
+from mlflow.store.entities.paged_list import PagedList
+from mlflow.utils.mlflow_tags import MLFLOW_GIT_COMMIT
 from omegaconf import DictConfig, OmegaConf
 
 import mlflow
@@ -69,6 +76,10 @@ log = logging.getLogger(__name__)
 
 # The config groups that decide the scores: the parent run's params.
 CONFIG = ("data", "normalization", "evaluation", "jax", "finalists", "scored_dataset")
+# The parent run's tag set before it opens the data: the finalists' content
+# hash (`finalists_digest`), which a repeat of a test read that stopped must
+# match (`check_earlier_reads`).
+FINALISTS_TAG = "finalists_sha256"
 REPORT_JSON = "report.json"
 REPORT_MARKDOWN = "report.md"
 # The metrics' prefix on the test dataset; a stand-in's is `standin.<name>`,
@@ -262,6 +273,63 @@ def check_dataset(name: str, data: Mapping, finalists: Finalists, report_dir: Pa
         raise ValueError(f"{name} is the test dataset: commit everything first:\n{changes}")
 
 
+def finalists_digest(finalists: DictConfig) -> str:
+    """The content hash of the `finalists` config group, resolved: the same
+    finalists have the same one, whatever the file's comments, layout or
+    key order."""
+    text = json.dumps(OmegaConf.to_container(finalists, resolve=True), sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def earlier_reads(client: MlflowClient, name: str) -> list[Run]:
+    """The final evaluations of the dataset `name` (their parent runs) in
+    every experiment of the tracking store, deleted runs and experiments
+    included: a record that a delete removes would be no record."""
+    experiments = [
+        experiment.experiment_id
+        for experiment in _all_pages(
+            lambda token: client.search_experiments(view_type=ViewType.ALL, page_token=token)
+        )
+    ]
+    query = f"tags.stage = 'final_evaluation' AND tags.evaluated_dataset = '{name}'"
+    return _all_pages(
+        lambda token: client.search_runs(
+            experiments, query, run_view_type=ViewType.ALL, page_token=token
+        )
+    )
+
+
+def _all_pages(search: Callable[[str | None], PagedList]) -> list:
+    """Every result of an MLflow search, `search(page_token)`, page by page."""
+    results, token = [], None
+    while True:
+        page = search(token)
+        results.extend(page)
+        token = page.token
+        if not token:
+            return results
+
+
+def check_earlier_reads(client: MlflowClient, name: str, digest: str) -> None:
+    """Raise if an earlier final evaluation of the test dataset `name`
+    finished (its report written, whether or not it is still there) or
+    opened the data for finalists other than those of `digest`: a read that
+    stopped before its report, its process killed included, is repeated
+    with the same finalists only. One that stopped before it opened the
+    data has no digest (`FINALISTS_TAG`) and binds nothing."""
+    for run in earlier_reads(client, name):
+        run_id, tags = run.info.run_id, run.data.tags
+        if run.info.status == RunStatus.to_string(RunStatus.FINISHED):
+            raise ValueError(f"{name} is the test dataset: run {run_id} read it already")
+        opened = tags.get(FINALISTS_TAG)
+        if opened is not None and opened != digest:
+            raise ValueError(
+                f"{name} is the test dataset: run {run_id} (commit "
+                f"{tags.get(MLFLOW_GIT_COMMIT, 'unknown')}) opened it for other finalists, "
+                "and a read that stopped is repeated with the same ones only"
+            )
+
+
 def build_references(root, name: str, cfg: DictConfig, scale: np.ndarray) -> dict:
     """The references of the CRPS skill scores on the dataset `name`, as the
     DVC stages compute the validation dataset's: the probabilistic
@@ -284,15 +352,19 @@ def run_final_evaluation(cfg: DictConfig, output_dir: Path, log_file: Path | Non
     of `scripts/evaluation/evaluate_finalists.py`. Returns the report.
 
     One MLflow run holds the report, with a nested run per checkpoint for
-    its scores. The report of the test dataset goes to `cfg.report_dir`, a
-    stand-in's to `output_dir`. Only test scores are linked to the trained
-    models: a link can't be removed, and a dry run's runs are."""
+    its scores; it is tagged with the finalists' hash (`FINALISTS_TAG`)
+    before it opens the data. The report of the test dataset goes to
+    `cfg.report_dir`, a stand-in's to `output_dir`. Only test scores are
+    linked to the trained models: a link can't be removed, and a dry run's
+    runs are."""
     finalists = Finalists.from_config(cfg.finalists)
+    digest = finalists_digest(cfg.finalists)
     name, data = cfg.scored_dataset, OmegaConf.to_container(cfg.data, resolve=True)
     is_test = name == data["test_dataset"]
     check_dataset(name, data, finalists, Path(cfg.report_dir))
     if is_test:
         finalists.check_seeds(SeedRule(**cfg.evaluation.finalist_seeds))
+        check_earlier_reads(MlflowClient(cfg.mlflow.tracking_uri), name, digest)
     configure_process(cfg)
 
     resolved = OmegaConf.to_container(cfg, resolve=True)
@@ -310,6 +382,7 @@ def run_final_evaluation(cfg: DictConfig, output_dir: Path, log_file: Path | Non
         located = locate(MlflowClient(uri), finalists, rule, uri)
         log.info("%d checkpoints of %d finalists", len(located), len(finalists.recipes))
 
+        mlflow.set_tag(FINALISTS_TAG, digest)  # a repeat of a test read must match it
         root, stats = open_data(cfg)
         scale = np.asarray(stats.effective_std(cfg.normalization.std_mode))
         log.info("reading %s%s", name, ", the test dataset: once" if is_test else ", a stand-in")

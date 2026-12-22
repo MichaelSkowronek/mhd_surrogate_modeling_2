@@ -177,9 +177,16 @@ scored them on validation, on the same device (the GPU, where a search's
 seeds are scored; a served generative checkpoint's own `evaluate` stage
 runs on the CPU, which draws other members of the same ensemble). It
 refuses the test dataset unless the finalists are marked `frozen`, every
-change is committed and no report of an earlier read exists. A read that
-stops before its report, say on an out-of-memory error, may be repeated
-with the same finalists. At the freeze it becomes a DVC stage marked
+change is committed and no earlier read exists. A read that stops before
+its report, say on an out-of-memory error, may be repeated, but only with
+the same finalists, since some of their test scores are logged by then;
+a finished read is never repeated, whether its report is still in
+`report_dir` or not (a fresh clone lacks it). The record is in MLflow,
+beside the scores: before a read opens the data, its run is tagged with the
+finalists' content hash (`finalists_sha256`), and a read is refused if
+an earlier one, in any experiment and deleted or not, finished or carries
+another hash. One that stopped before opening the data, say on a pruned
+checkpoint, binds nothing. At the freeze it becomes a DVC stage marked
 `frozen: true` ([Training and evaluation
 stages](data.md#training-and-evaluation-stages)).
 
@@ -989,6 +996,29 @@ but among deterministic candidates (a DMD rank, a U-Net's epochs) it
 rewards damping, here by about a quarter of the error. The gate's physics
 guardrails bound it.
 
+**Every lead weighs alike** (2026-12-22, review 2's C6), and 197 of the
+237 lie past the 40th, so the mean ranks flow-matching models mostly by
+their later leads, where they differ most. Over the first 40 all eight
+flow-matching checkpoints lie within 0.0053 of each other, and noise
+0.03's seed 1, the one that recipe would serve, is last, by more than the
+starts' noise: paired over the same starts, a difference between two of
+the recipe's passing seeds has a bootstrap sd of 0.0011-0.0015 there
+(0.003-0.006 over leads 41-237), and seed 1 trails seed 3 by 0.0053 (3.9
+sd) and seed 2 by 0.0049 (4.3 sd), while over all 237 leads the passing
+seeds lie within 1.5 sd of each other. Whether such a gap is the network's
+or this realization's, no dataset that may be read can tell. The one other
+realization scored, `re16k_t400_0`, is a training dataset, and over its
+first 40 leads the five seeds come in the order of the epochs early
+stopping kept, as a fit to their own training data would (but for two
+0.0002 apart): seed 2, kept at epoch 17 of 30, is last there by
+0.008-0.015, though second on validation. Between recipes the first 40
+leads add nothing to the mean: noise 0.03 and no noise, at the same seed,
+differ there by 0.0030 (sd 0.0027), and Hankel DMD trails noise 0.03's
+seed 1 by 0.076 (sd 0.002), as at every lead. So they get no score of
+their own; early skill is reported at leads 1, 10 and 40
+(`multistart_crps_lead_<n>`), where seed 1 is the worst of the five at
+leads 10 and 40.
+
 **The horizon's threshold, 0.32,** is a CRPS skill score of 0.33 against the
 probabilistic climatology, measured over every scored frame (ECMWF's
 headline score uses 0.25, which would be 0.358 here). It was first set as
@@ -1203,9 +1233,14 @@ standard error of ~0.04.
 | spectrum y distance | 2.097 | 2.147 |
 
 All 31 of its rollouts are usable, and the gate's relative limits are its
-pooled medians plus the margins: 0.258, 0.715, 2.741 and 2.197. The
-noise-0.03 flow-matching checkpoint has 60 of its 62 rollouts usable (all
-62 stable, 60 in the band; medians 0.049, 0.099, 0.79, 0.74).
+pooled medians plus the margins, rounded by hand to the nearest third
+decimal: 0.258, 0.715, 2.741 and 2.197. So the enstrophy and x-spectrum
+limits lie 0.0004 and 0.0001 under their sums (0.7154 and 2.7411);
+`gate_freeze`, which came later (#136), rounds up, to the fourth. They
+stay as they are: a limit changes only at a switch, and Hankel DMD's
+retrain reproduces its scores bit for bit. The noise-0.03 flow-matching
+checkpoint has 60 of its 62 rollouts usable (all 62 stable, 60 in the
+band; medians 0.049, 0.099, 0.79, 0.74).
 
 A rollout counts only if it passes every absolute check: one that blows up
 or drifts is a broken forecast, served to whoever asks for that context and
@@ -2270,6 +2305,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-21 | #142 | Of the candidates reaching 0.8 usable, those within the gate's and the challenger condition's limits rank above the others, at every level the rule ranks: early stopping holds an epoch's window to the limits its rollouts measure (all but the spectra's), a search's trial that fails either ranks below every one that passes, and a search that prunes is exploratory and picks no finalists. The limits were checked by the final scoring alone, early stopping and the sampler ranked by skill past the threshold, and the only search config pruned while the rule said trials aren't pruned. | The challenger condition's later-window limits sit just above the reference recipe's seeds while a usable rollout may run to twice the truth's level, so a hot but skilful epoch or trial ranked first and was then refused; with the rule frozen before the search, early stopping's choice can't be revisited after it. |
 | 2026-12-21 | #143 | The finalists stay the passing trials with the lowest mean CRPS, and what the search's report measures of skill against reliability is fixed before it. The simulation behind the number of finalists had assumed a recipe's skill and the share of its seeds that pass independent, unstated. | Within a recipe the CRPS rewards the draws that run hot, nearest the stability limit; between recipes a correlation would make a promotable recipe rarer (87% to 76% at 0.5), but a trial gives no usable sign of its recipe's share, and even knowing it would cost skill. |
 | 2026-12-22 | #144 | The switch deploys the served seed's own network: the canonical model's `train` stage retrains it under the limits it was early-stopped under and fails unless its checkpoint's hash is the served run's (`export.expect_sha256`), a fallback fixed in advance being the served checkpoint itself; a challenger's seeds must have been trained with deterministic kernels in one uninterrupted run; a checkpoint no longer stores its run's selection score, usable fraction or resume point; the test evaluation reads after the switch is deployed. Nothing required the seeds to be reproducible, said how the switch's `train` stage gets the served seed, or compared the deployed checkpoint with it. | A retrain that came out another network would have been deployed with only the gate's judgement, while the served-seed choice and the test evaluation's first question described the seed; measured, a deterministic seed retrains bit for bit even across a GPU driver update, and only its stored selection score kept the hash from matching. |
+| 2026-12-22 | #145 | A test read that stopped is repeated only with the same finalists, and a finished one never, its report there or not: the read's MLflow run is tagged with the finalists' content hash before it opens the data, and every earlier read in the tracking store, deleted runs and experiments included, is checked first. The CRPS over the first 40 leads gets no score of its own. Only the report file had recorded a read, and nothing compared a repeat's finalists with the first attempt's. | Some test scores are logged before the report, which nothing commits; between recipes the first 40 leads add nothing to the mean, and between a recipe's seeds their gaps lie beyond the starts' noise on validation, but no dataset that may be read tells whether they are the network's, and the reported lead scores show them already. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all
