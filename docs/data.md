@@ -321,9 +321,11 @@ Replacing the canonical model stays a decision made on validation runs;
 the gate only checks that a retrain of it still meets the bar that decision
 set. It checks, it doesn't fix: for a recipe that passes on some draws only,
 the remedy is several seeds selected on validation, not retrying until the
-gate is green. (Hankel DMD's fit is deterministic, so for it the gate guards
-against code changes; its 31 rollouts take ~3 min of the `evaluate`
-stage, the gate itself a second.)
+gate is green. The retrain that makes an iterative model canonical isn't a
+new draw: it reproduces the served seed ([The served seed in the
+pipeline](#the-served-seed-in-the-pipeline)). (Hankel DMD's fit is
+deterministic, so for it the gate guards against code changes; its 31
+rollouts take ~3 min of the `evaluate` stage, the gate itself a second.)
 
 **Deps are exactly what's imported.** Each stage's code deps are the modules
 its entry point imports, transitively -- not the whole package -- so editing
@@ -375,6 +377,58 @@ running `scripts/evaluation/evaluate_finalists.py`, added only once the
 finalists are frozen and marked `frozen: true`, so `dvc repro` can never
 re-read the test set by accident. (The script itself refuses a second read,
 and one from uncommitted code.)
+
+### The served seed in the pipeline
+
+When an iterative model becomes canonical, the decision has chosen one
+network: the served seed, one training run of the winning recipe
+([Recipes, not checkpoints](evaluation.md#recipes-not-checkpoints)). Its
+checkpoint is the one the decision and the test evaluation describe, so it
+is the one deployed. The switch's `train` stage retrains it, and must
+reproduce it bit for bit:
+
+- its command is the served seed's run: the same overrides (model, codec,
+  hyperparameters, `seed`, `jax.deterministic_ops=true`), plus the limits
+  early stopping held that run to where the switch re-freezes them
+  (`evaluation.gate.max_scores.rollout_energy_rel_error` and
+  `..._enstrophy_rel_error`, the only ones a validation reads that a switch
+  changes; the challenger condition's move into the gate unchanged): under
+  tighter limits early stopping could keep another epoch;
+- and `export.expect_sha256=<the run's checkpoint_sha256>`: a checkpoint
+  with another content hash stops the run before it is logged
+  (`run.check_expected`), so `dvc repro` locks nothing and CI's lock test
+  keeps the pull request red. A checkpoint that reproduces is the served
+  run's logged model, which the `train` run reuses, so the promotion
+  copies that model and names the served run as its source.
+
+The served seed can be reproduced because every challenger's seed is
+trained with deterministic kernels in one uninterrupted run:
+`check_sensitivity.py` refuses another (`finalists.check_reproducible`).
+Measured (2026-12-22): noise 0.03's seed 1 retrained at a commit 13 days
+and a GPU driver update (595.99.02 to 595.112.07) after it came out with
+every logged loss, gradient norm and validation score of its 30 epochs
+bit for bit, the same kept epoch and identical weights. Its checkpoint's
+hash still differed, through its metadata alone: it stored the kept
+validation's selection score, whose scale #142 changed. A checkpoint now
+keeps only what describes the network, not the run (`base.checkpoint_info`;
+the selection score, the usable fraction and the epoch a run resumed at
+stay MLflow metrics).
+
+Between training the seeds and the switch, nothing that changes training
+lands: no change to a `train` dependency's behaviour and no upgrade of the
+locked JAX and CUDA packages or of the GPU driver. If the retrain still
+doesn't reproduce, a cause that can be undone is undone; one that can't is
+answered by deploying the served checkpoint itself, imported from its
+logged model and checked against its hash in place of the retrain. Never by
+the new draw, and nothing is decided again: the network the decision chose
+is the one served.
+
+The expected hash and the limit overrides stay after the switch, and a
+`train` dependency's change then must still reproduce the served seed: a
+refactor does, as for Hankel DMD now. A pull request whose retrain can't,
+because it changes what training does, removes both together and says so:
+from then on the canonical model is a new draw that the gate alone has
+judged, not the network the test evaluation read.
 
 ### Reproducibility
 

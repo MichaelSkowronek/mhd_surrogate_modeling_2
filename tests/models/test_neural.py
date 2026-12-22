@@ -4,7 +4,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mhd_surrogate.models.base import FitHooks
+from mhd_surrogate.models.base import FitHooks, checkpoint_info
 from mhd_surrogate.models.neural import (
     AutoregressiveSurrogate,
     Frame,
@@ -272,7 +272,9 @@ def test_save_and_load_reproduce_the_forecast(tmp_path):
 
     assert isinstance(loaded, UNetSurrogate)
     assert loaded.config() == model.config()
-    assert loaded.fit_info == model.fit_info
+    # The run's facts (the epoch it resumed at, ...) stay out of the checkpoint.
+    assert "resumed_at_epoch" in model.fit_info and "resumed_at_epoch" not in loaded.fit_info
+    assert loaded.fit_info == checkpoint_info(model.fit_info)
     assert loaded.datasets == ["d0", "d1"]
     context = datasets["d1"][:2]
     np.testing.assert_array_equal(loaded.predict(context, 4), model.predict(context, 4))

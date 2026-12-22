@@ -293,9 +293,14 @@ def test_resume_continues_the_recorded_run(workspace):
         config(workspace, *UNET, f"resume={workspace / 'out'}"), workspace / "out", None, "x"
     )
 
-    run, _ = only_run(workspace)
+    run, client = only_run(workspace)
     assert run.data.tags["resumed"] == "true"
     assert run.info.run_name == "unet"
+    # Its training was over, so it saved the checkpoint it already logged:
+    # the same one, the run's resume point being no part of it.
+    (model,) = client.search_logged_models([run.info.experiment_id])
+    assert model.source_run_id == run.info.run_id
+    assert "reused_logged_model" not in run.data.tags
 
 
 def test_resume_is_refused_for_a_closed_form_model(workspace):
@@ -355,6 +360,38 @@ def test_a_non_scoring_run_exports_only_the_checkpoint_tagged_with_its_digest(wo
     assert run.data.tags["checkpoint_sha256"] == digest
     (model,) = client.search_logged_models([run.info.experiment_id])
     assert model.tags["checkpoint_sha256"] == digest
+
+
+def test_a_run_expecting_its_checkpoint_passes_only_with_that_checkpoint(workspace):
+    """As the DVC `train` stage after a switch, which retrains the served
+    seed: the same checkpoint goes on to be logged, another one stops the
+    run before it is logged."""
+    export = workspace / "export"
+    overrides = ["model=persistence", f"export.dir={export}", "evaluation.final=false"]
+    run_training(config(workspace, *overrides), workspace / "first", None, "persistence")
+    digest = checkpoint_digest(export / "model")
+
+    run_training(
+        config(workspace, *overrides, f"export.expect_sha256={digest}"),
+        workspace / "second",
+        None,
+        "persistence",
+    )
+    with pytest.raises(ValueError, match="isn't the checkpoint this run must reproduce"):
+        run_training(
+            config(workspace, *overrides, "export.expect_sha256=" + "0" * 64),
+            workspace / "third",
+            None,
+            "persistence",
+        )
+
+    client = MlflowClient(f"sqlite:///{workspace / 'mlruns.db'}")
+    experiment = mlflow.get_experiment_by_name("test").experiment_id
+    runs = sorted(client.search_runs([experiment]), key=lambda r: r.info.start_time)
+    assert [r.info.status for r in runs] == ["FINISHED", "FINISHED", "FAILED"]
+    assert runs[1].data.tags["checkpoint_sha256"] == digest
+    assert "checkpoint_sha256" not in runs[2].data.tags
+    assert len(client.search_logged_models([experiment])) == 1
 
 
 def test_a_rerun_with_an_identical_checkpoint_reuses_its_logged_model(workspace):

@@ -62,6 +62,15 @@ complex entries counting twice (`real_size`). Normalization statistics (the
 mean and scale a model normalizes its input with, the neural models'
 constant-pixel values) don't count, as a network's input normalization
 usually doesn't. `training/run.py` logs it with every fitted model.
+
+A fitted model's `fit_info` (its fit's diagnostics: DMD's explained
+variance, a network's epochs and kept epoch, ...) is logged as `fit.<key>`
+metrics too. A checkpoint saves only what describes the fitted model
+(`checkpoint_info`), not what describes the run (`RUN_INFO`: the kept
+validation's selection score and usable fraction, the epoch a run resumed
+at), so that the same network trained again is the same checkpoint, bit
+for bit: a selection score is the rule's formula's number, which changes
+with the formula while the network doesn't.
 """
 
 from __future__ import annotations
@@ -74,6 +83,14 @@ from typing import Any, Protocol, Self
 import numpy as np
 
 CHECKPOINT_META = "model.json"
+# The `fit_info` keys that describe a run, not the fitted model: logged,
+# never saved in a checkpoint (see the module docstring).
+RUN_INFO = ("best_selection_score", "usable_fraction", "resumed_at_epoch")
+
+
+def checkpoint_info(fit_info: Mapping[str, float]) -> dict[str, float]:
+    """The part of `fit_info` a checkpoint saves: all but `RUN_INFO`."""
+    return {key: value for key, value in fit_info.items() if key not in RUN_INFO}
 
 
 class SurrogateModel(Protocol):

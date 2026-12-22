@@ -232,7 +232,10 @@ there. What code and decisions must respect:
   of the best of them and not 0.08 behind on the strict fraction, the
   one with the lowest CRPS. The start bootstrap
   (`evaluation/bootstrap.py`, `compare_multistart.py`) compares networks,
-  never recipes.
+  never recipes. A challenger's seeds are trained with
+  `jax.deterministic_ops=true` in one uninterrupted run, so that the
+  served one can be retrained bit for bit (`check_sensitivity.py` refuses
+  another, `finalists.check_reproducible`: train it again).
 - Before a search's winner is promoted, the decision between its
   finalists is re-made with each of the rule's numbers (usable threshold,
   stability limit, band offset, CRPS margin) moved to its neighbours in
@@ -356,7 +359,10 @@ there. What code and decisions must respect:
 - New models implement `src/mhd_surrogate/models/base.py`'s interface,
   register in `models/registry.py` with a `configs/model/` file, and take and
   return raw fields (normalizing internally), so every model is scored in the
-  same units.
+  same units. A checkpoint saves what describes the fitted model, not the
+  run (`base.checkpoint_info`; `base.RUN_INFO`, such as the kept
+  validation's selection score, stays an MLflow metric), so that the same
+  network trained again is the same checkpoint.
 - A generative model sets `stochastic = True` and takes
   `predict(context, n_steps, seed=...)` (optionally `predict_members` for
   batches, each member drawing the same noise as alone); code that
@@ -520,6 +526,20 @@ there. What code and decisions must respect:
   only after the rebase onto `main`. Smoke promotions use `--no-pin` with
   `--name smoke-mhd-surrogate-<date> --experiment smoke-tests-<date>`, and
   are deleted afterwards like any smoke run.
+- When an iterative model becomes canonical, the `train` stage retrains
+  the served seed and must reproduce it bit for bit: its run's overrides,
+  the first-window energy and enstrophy limits it was early-stopped under
+  (which the switch re-freezes), and `export.expect_sha256=<its run's
+  checkpoint_sha256>`, which fails the stage otherwise. Between training
+  the seeds and the switch nothing that changes training lands (a `train`
+  dependency's behaviour, the locked JAX/CUDA packages, the GPU driver).
+  A retrain that still doesn't reproduce is answered by importing the
+  served checkpoint (its logged model, checked against its hash), never by
+  deploying the new draw. A later pull request whose retrain can't
+  reproduce it removes the expectation and the overrides together and
+  says the canonical model is then a new draw. The test read comes after
+  the switch is deployed. See `docs/data.md`, "The served seed in the
+  pipeline".
 - The server loads a checkpoint with the image's code, not the pyfunc's
   `code_paths` copy, so the image must read the served checkpoint's format.
 - The serving code is a DVC dependency: all of `serving/` is a dep of the

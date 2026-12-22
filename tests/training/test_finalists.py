@@ -11,8 +11,10 @@ from mhd_surrogate.evaluation.sensitivity import RuleSettings
 from mhd_surrogate.training.finalists import (
     LIMITS,
     FinalistRule,
+    check_reproducible,
     load_checkpoint,
     recipe_runs,
+    training_run,
 )
 from mlflow import MlflowClient
 
@@ -209,3 +211,75 @@ def test_runs_that_arent_seeds_0_to_n_are_refused(uri, values, problem):
 
     with pytest.raises(ValueError, match=problem):
         recipe_runs(client, "flow", ids)
+
+
+def trained(seed=0, deterministic=True, resumed=0.0):
+    """A training run that scored itself, as `training/run.py` logs it, and
+    its logged model."""
+    with mlflow.start_run() as run:
+        mlflow.log_params({"seed": seed, "jax.deterministic_ops": deterministic})
+        if resumed is not None:
+            mlflow.log_metric("fit.resumed_at_epoch", resumed)
+    client = MlflowClient()
+    model = client.create_logged_model(run.info.experiment_id, source_run_id=run.info.run_id)
+    return run.info.run_id, model.model_id
+
+
+def evaluated(model_id):
+    """An `evaluate` run of a stored checkpoint (`training/scoring.py`),
+    linked to the logged model holding it when there is one."""
+    with mlflow.start_run() as run:
+        mlflow.log_param("jax.deterministic_ops", True)
+        mlflow.set_tag("stage", "evaluate")
+        if model_id is not None:
+            mlflow.set_tag("evaluates_model_id", model_id)
+    return run.info.run_id
+
+
+def test_a_rescored_checkpoints_training_run_is_the_one_that_logged_it(uri):
+    client = MlflowClient(uri)
+    run_id, model_id = trained(seed=3)
+
+    assert training_run(client, run_id).info.run_id == run_id
+    assert training_run(client, evaluated(model_id)).info.run_id == run_id
+    with pytest.raises(ValueError, match="the run that trained it is unknown"):
+        training_run(client, evaluated(None))
+
+
+def test_a_rescored_seed_is_named_by_its_training_runs_seed(uri):
+    client = MlflowClient(uri)
+    one, _ = trained(seed=1)
+    _, model_id = trained(seed=0)
+    rescored = evaluated(model_id)
+
+    assert recipe_runs(client, "flow", [one, rescored]) == [
+        ("flow/seed 0", rescored),
+        ("flow/seed 1", one),
+    ]
+
+
+def test_a_seed_trained_deterministically_in_one_run_is_reproducible(uri):
+    client = MlflowClient(uri)
+    run_id, model_id = trained()
+
+    check_reproducible(client, "flow/seed 0", run_id)
+    check_reproducible(client, "flow/seed 0", evaluated(model_id))
+
+
+@pytest.mark.parametrize(
+    ("deterministic", "resumed", "problem"),
+    [
+        (False, 0.0, "without deterministic GPU kernels"),
+        (True, 4.0, r"was resumed \(fit.resumed_at_epoch=4.0\)"),
+        (True, None, "was resumed"),
+    ],
+)
+def test_a_seed_no_retrain_can_reproduce_is_refused(uri, deterministic, resumed, problem):
+    client = MlflowClient(uri)
+    run_id, model_id = trained(deterministic=deterministic, resumed=resumed)
+
+    with pytest.raises(ValueError, match=problem):
+        check_reproducible(client, "flow/seed 0", run_id)
+    # Not even through a re-scoring, whose own params are its scoring's.
+    with pytest.raises(ValueError, match=problem):
+        check_reproducible(client, "flow/seed 0", evaluated(model_id))

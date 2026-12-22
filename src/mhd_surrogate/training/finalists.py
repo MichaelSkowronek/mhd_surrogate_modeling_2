@@ -10,7 +10,10 @@ the config states it (`FinalistRule`). A search's trials
 (`scripts/evaluation/check_sensitivity.py`) are judged by the same code, so
 a trial is carried on for what its recipe's seeds then have to show. A
 recipe's runs are put in seed order by `recipe_runs`, for the decision and
-for the final evaluation (`training/final_evaluation.py`).
+for the final evaluation (`training/final_evaluation.py`). A challenger's
+seed must be one the DVC `train` stage can retrain bit for bit, should it
+be served (`check_reproducible`): its training run used deterministic GPU
+kernels and wasn't resumed.
 """
 
 from __future__ import annotations
@@ -37,6 +40,11 @@ from mlflow import MlflowClient
 # The logged params of the limits a checkpoint's rollouts are re-judged
 # against: every run must have scored its rollouts under the config's own.
 LIMITS = ("evaluation.stability.max_ratio", "evaluation.drift_band.max_offset")
+# What a seed's training run logged that a bit-for-bit retrain needs: the
+# deterministic GPU kernels' switch (a param) and the epoch it resumed at
+# (a metric, 0 for an uninterrupted run).
+DETERMINISTIC = "jax.deterministic_ops"
+RESUMED = "fit.resumed_at_epoch"
 
 
 @dataclass(frozen=True)
@@ -101,19 +109,60 @@ class FinalistRule:
 
 def recipe_runs(client: MlflowClient, name: str, run_ids: Sequence[str]) -> list[tuple[str, str]]:
     """The recipe `name`'s checkpoints as (name, run id) in seed order:
-    `<name>/seed <seed>` by the runs' logged `seed`, which must be 0 to n -
-    1, or `<name>` for the one run of a closed-form model."""
+    `<name>/seed <seed>` by the `seed` their training runs logged
+    (`training_run`), which must be 0 to n - 1, or `<name>` for the one run
+    of a closed-form model."""
     if len(run_ids) == 1:
         return [(name, run_ids[0])]
     by_seed = {}
     for run_id in run_ids:
-        seed = client.get_run(run_id).data.params.get("seed")
+        seed = training_run(client, run_id).data.params.get("seed")
         if seed is None or not seed.isdigit() or int(seed) in by_seed:
             raise ValueError(f"{name}: run {run_id} has no seed of its own ({seed!r})")
         by_seed[int(seed)] = run_id
     if sorted(by_seed) != list(range(len(run_ids))):
         raise ValueError(f"{name}: its runs are seeds {sorted(by_seed)}, not 0-{len(run_ids) - 1}")
     return [(f"{name}/seed {seed}", by_seed[seed]) for seed in sorted(by_seed)]
+
+
+def training_run(client: MlflowClient, run_id: str):
+    """The MLflow run that trained the checkpoint the run `run_id` scored:
+    the run itself, or for an `evaluate` run (`training/scoring.py`, which
+    re-scores a stored checkpoint) the run that logged the model it
+    evaluates. A re-scoring's params are its scoring's, not the training's."""
+    run = client.get_run(run_id)
+    if run.data.tags.get("stage") != "evaluate":
+        return run
+    model_id = run.data.tags.get("evaluates_model_id")
+    if model_id is None:
+        raise ValueError(
+            f"run {run_id} scored a checkpoint that no logged model holds: "
+            "the run that trained it is unknown"
+        )
+    return client.get_run(client.get_logged_model(model_id).source_run_id)
+
+
+def check_reproducible(client: MlflowClient, name: str, run_id: str) -> None:
+    """Raise unless the checkpoint the run `run_id` scored (named `name`)
+    can be retrained bit for bit: its training run (`training_run`) used
+    deterministic GPU kernels and ran uninterrupted. A served seed is
+    retrained by the DVC `train` stage, which must reproduce it
+    (docs/data.md, "The served seed in the pipeline"); a resumed run's
+    network may be the same, but nothing has shown it."""
+    run = training_run(client, run_id)
+    trained = run.info.run_id
+    if run.data.params.get(DETERMINISTIC) != "True":
+        raise ValueError(
+            f"{name}: run {trained} trained it without deterministic GPU kernels "
+            f"({DETERMINISTIC}={run.data.params.get(DETERMINISTIC)}), so no retrain "
+            "reproduces it: train the seed again with jax.deterministic_ops=true"
+        )
+    resumed = run.data.metrics.get(RESUMED)
+    if resumed != 0:
+        raise ValueError(
+            f"{name}: run {trained} was resumed ({RESUMED}={resumed}): train the seed "
+            "again from scratch, in one run"
+        )
 
 
 def load_checkpoint(

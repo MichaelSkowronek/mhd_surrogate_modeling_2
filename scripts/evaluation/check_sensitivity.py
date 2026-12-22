@@ -35,6 +35,13 @@ gate gets if it becomes canonical, from its seeds that pass
 (`sensitivity.limit_changes`), those that got looser named: the
 promotion's pull request names them too.
 
+A challenger's seeds must be ones the DVC `train` stage can retrain bit
+for bit should one be served (`finalists.check_reproducible`): their
+training runs used deterministic GPU kernels (`jax.deterministic_ops=true`)
+and weren't resumed; another is refused: train it again. The served seed's
+retrain must reproduce its checkpoint (docs/data.md, "The served seed in
+the pipeline").
+
 Every run must have been scored under the config's stability and band
 limits (its logged params), its rollouts judged against the same stability
 reference as every other run's (recorded with them since 2026-12-08, when
@@ -72,7 +79,12 @@ from mhd_surrogate.evaluation.sensitivity import (
     limit_changes,
     sensitivity,
 )
-from mhd_surrogate.training.finalists import FinalistRule, load_checkpoint, recipe_runs
+from mhd_surrogate.training.finalists import (
+    FinalistRule,
+    check_reproducible,
+    load_checkpoint,
+    recipe_runs,
+)
 from mhd_surrogate.utils.logging_config import add_log_level_arg, setup_logging
 from mlflow import MlflowClient
 
@@ -113,13 +125,17 @@ def load_finalist(
     """The finalist `spec` names (NAME=RUN_ID[,RUN_ID...]), its runs in seed
     order, each checkpoint named `<name>/seed <seed>` (`<name>` for a
     closed-form model's one run), the incumbent if it is named `incumbent`,
-    and what their scorings logged."""
+    and what their scorings logged. A challenger's seeds must be
+    reproducible (`check_reproducible`)."""
     name, sep, ids = spec.partition("=")
     run_ids = [run_id for run_id in ids.split(",") if run_id]
     if not sep or not name or not run_ids:
         raise ValueError(f"--finalist {spec!r} is not NAME=RUN_ID[,RUN_ID...]")
+    seeds = name != incumbent and len(run_ids) > 1
     checkpoints, logged = [], {}
     for checkpoint_name, run_id in recipe_runs(client, name, run_ids):
+        if seeds:
+            check_reproducible(client, checkpoint_name, run_id)
         checkpoint, logged[checkpoint_name] = load_checkpoint(
             client, checkpoint_name, run_id, base, tracking_uri
         )

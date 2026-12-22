@@ -1,6 +1,13 @@
 import numpy as np
 
-from mhd_surrogate.models.base import DeviceBlock, FitHooks, fit_model, real_size
+from mhd_surrogate.models.base import (
+    RUN_INFO,
+    DeviceBlock,
+    FitHooks,
+    checkpoint_info,
+    fit_model,
+    real_size,
+)
 
 
 class ClosedForm:
@@ -52,3 +59,11 @@ def test_a_device_block_decodes_a_member_when_its_frames_are_read():
     assert [d.tolist() for d in decoded] == [[3.0, 4.0, 5.0]]
     # Frames forecast as such are their own states.
     assert DeviceBlock(np.ones((1, 2))).frames(0).tolist() == [1.0, 1.0]
+
+
+def test_a_checkpoint_saves_what_describes_the_fitted_model_not_the_run():
+    fit_info = {"epochs": 30.0, "best_epoch": 24.0, "explained_variance": 0.9}
+    run = {"best_selection_score": 1.4e10, "usable_fraction": 0.975, "resumed_at_epoch": 12.0}
+
+    assert set(run) == set(RUN_INFO)
+    assert checkpoint_info({**fit_info, **run}) == fit_info

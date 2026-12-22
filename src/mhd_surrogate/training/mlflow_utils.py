@@ -79,6 +79,13 @@ def logged_model_with_digest(experiment_id: str, digest: str) -> str | None:
     return models[0].model_id if models else None
 
 
+def run_models(run_id: str) -> set[str]:
+    """The logged models the run `run_id` has among its outputs: the ones
+    it logged and the ones it reused."""
+    outputs = mlflow.MlflowClient().get_run(run_id).outputs
+    return {output.model_id for output in (outputs.model_outputs if outputs else [])}
+
+
 def log_checkpoint_once(checkpoint: Path, log_model: Callable[[], ModelInfo]) -> str:
     """The id of the logged model holding `checkpoint`, logged with
     `log_model()` in the active run -- unless the run's experiment already
@@ -88,11 +95,18 @@ def log_checkpoint_once(checkpoint: Path, log_model: Callable[[], ModelInfo]) ->
 
     The run is tagged with the checkpoint's content hash (`checkpoint_sha256`,
     a new logged model too); a reusing run is tagged `reused_logged_model`
-    and gets the model as one of its outputs, as if it had logged it."""
+    and gets the model as one of its outputs, as if it had logged it. A
+    run that has the model among its outputs already (resumed after
+    logging it) just returns it."""
     digest = checkpoint_digest(checkpoint)
     mlflow.set_tag("checkpoint_sha256", digest)
     run = mlflow.active_run()
     existing = logged_model_with_digest(run.info.experiment_id, digest)
+    if existing is not None and existing in run_models(run.info.run_id):
+        # A resumed run saving the checkpoint it already holds (one that
+        # stopped after logging it, say in its final scoring).
+        log.info("checkpoint identical to this run's logged model %s", existing)
+        return existing
     if existing is not None:
         mlflow.set_tag("reused_logged_model", existing)
         mlflow.MlflowClient().log_outputs(run.info.run_id, [LoggedModelOutput(existing, 0)])
