@@ -206,10 +206,14 @@ the stats file is byte-identical across backends.
 
 **Ray notes.**
 
-- Ray's `uv run` integration packages the *whole working directory* (here ~20
-  GB of data) as the workers' environment when the driver runs under `uv run`.
-  `utils.parallel` disables it (`RAY_ENABLE_UV_RUN_RUNTIME_ENV=0`, set before
-  Ray is imported) — don't call `ray.init` yourself; use the layer's helper.
+- When the driver runs under `uv run`, Ray's uv integration starts the workers
+  in a copy of the working directory (without git-ignored files, such as the
+  data) and in an environment uv builds there: 1.2 GB per session in
+  `/tmp/ray`, and after a plain `uv run` without the `ray` extra, so that no
+  worker comes up and the driver waits forever. `utils.parallel` disables it
+  (`RAY_ENABLE_UV_RUN_RUNTIME_ENV=0`, set before Ray is imported) — don't call
+  `ray.init` yourself; use the layer's helper. `tests/conftest.py` sets it too,
+  since a test may import Ray first.
 - Functions run by Ray or a process pool must be importable by the workers,
   which is why the conversion core lives in `src/mhd_surrogate/data/
   conversion.py` instead of the script, and why Ray refuses builtins like
