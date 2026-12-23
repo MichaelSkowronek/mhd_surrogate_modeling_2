@@ -3,37 +3,39 @@ settings of the rule's numbers, one at a time
 (`mhd_surrogate.evaluation.sensitivity`; the neighbours are the evaluation
 config's `sensitivity`).
 
-A finalist is a recipe: an iterative model's seed runs (seeds 0-4, or
-0-9 once the seed rule, `evaluation.finalist_seeds`, called for its extra
-seeds), or a closed-form model's one fit. Each run is named by the MLflow
-run that scored it in full -- an `evaluate_checkpoint.py` run, or a
-training run with `evaluation.final=true` -- whose artifacts hold its
-multi-start curves (`multistart/val.json`) and pooled rollouts
-(`rollouts/val.json`), and is judged on those alone: the pooled rollouts
-are its own network's. A recipe's runs must be seeds 0 to n - 1 (their
-logged `seed` param), in any order. Logged scores only: no model is loaded
-and no data is read, the climatology aside (the band's channels and its
-other limit). While a recipe at the line lacks its extra seeds there is no
-decision: the report names the seeds to train. A flip calls for the extra
-seeds of the recipes in it that lack them, which the report names too;
-with them in, re-run once, and the base rule decides. The canonical
-model is a finalist in every decision, named with --incumbent (required):
-while the gate has no skill limit, its skill is the one a challenger has
-to beat, and tied with a challenger whose strict fraction leads by less
-than the gap, it stays (`evaluation.finalist_ties`). Every other finalist
-is a challenger, whose seeds must meet the challenger condition besides
-the gate (`evaluation.challenger`: their pooled rollouts' later-window
-energy and enstrophy errors against the real flow's level and largest
-bulk-flow offset over all windows, and their multi-start skill score
-against the context climatology, as their scoring logged it); a run
-scored before those were logged (2026-12-09) is refused as a challenger:
-re-score its checkpoint. If a challenger wins
-and no flip calls for extra seeds, the report ends with the limits the
-gate gets if it becomes canonical, from its seeds that pass
+A finalist is a recipe: an iterative model's seed runs (seeds 0-4,
+`evaluation.finalist_seeds`), or a closed-form model's one fit. Each run
+is named by the MLflow run that scored it in full -- an
+`evaluate_checkpoint.py` run, or a training run with
+`evaluation.final=true` -- whose artifacts hold its multi-start curves
+(`multistart/val.json`) and pooled rollouts (`rollouts/val.json`), and is
+judged on those alone: the pooled rollouts are its own network's. A
+recipe's runs must be seeds 0 to n - 1 (their logged `seed` param), in any
+order; one run of an iterative model alone is refused. Logged scores only:
+no model is loaded and no data is read, the climatology aside (the band's
+channels and its other limit). The base rule decides; the report names
+the settings under which another finalist would win, to be recorded with
+the decision. The canonical model is a finalist in every decision, named
+with --incumbent (required): while the gate has no skill limit, its skill
+is the one a challenger has to beat, and tied with a challenger whose
+strict fraction leads by less than the gap, it stays
+(`evaluation.finalist_ties`). Every other finalist is a challenger, whose
+seeds must meet the challenger condition besides the gate
+(`evaluation.challenger`: their pooled rollouts' later-window energy and
+enstrophy errors against the real flow's level and largest bulk-flow
+offset over all windows, and their multi-start skill score against the
+context climatology, as their scoring logged it); a run scored before
+those were logged (2026-12-09) is refused as a challenger: re-score its
+checkpoint. If a challenger wins, the report ends with the limits the gate
+gets if it becomes canonical, from its seeds that pass
 (`evaluation.gate_freeze`, `sensitivity.frozen_limits`), as the config's
 `gate` and `challenger`, then each beside the one it replaces
 (`sensitivity.limit_changes`), those that got looser named: the
 promotion's pull request names them too.
+
+The flow-matching search's decision also takes flow matching noise 0.03,
+the recipe measured before it, as a finalist (docs/evaluation.md, "The
+selection rule"): its five runs are in configs/finalists/dry_run.yaml.
 
 A challenger's seeds must be ones the DVC `train` stage can retrain bit
 for bit should one be served (`finalists.check_reproducible`): their
@@ -161,12 +163,9 @@ def check_reproduced(report: SensitivityReport, logged: dict[str, dict[str, floa
         raise ValueError("the base rule doesn't reproduce the scoring: " + "; ".join(mismatches))
 
 
-def print_report(report: SensitivityReport, seeds: SeedRule) -> None:
-    extra = f"seeds {seeds.first}-{seeds.first + seeds.extra - 1}"
+def print_report(report: SensitivityReport) -> None:
     for label, decision in report.decisions:
-        if decision.pending:
-            winner = f"none yet: train {extra} of {', '.join(decision.pending)}"
-        elif decision.winner:
+        if decision.winner:
             winner = f"{decision.winner}, serving {decision.served}"
         else:
             winner = "none (no finalist promotable)"
@@ -180,10 +179,11 @@ def print_report(report: SensitivityReport, seeds: SeedRule) -> None:
         for name in decision.order:
             recipe = decision.judgements[name]
             shown = f"{name} (incumbent)" if recipe.incumbent else name
+            verdict = "promotable" if recipe.promotable else "not promotable"
             print(
                 f"  {shown:<26} {'':>8} {recipe.strict_fraction:>7.3f} {'':>7} "
                 f"{recipe.crps:>7.4f}  {recipe.passing} of {len(recipe.checkpoints)} pass: "
-                f"{recipe.verdict}"
+                f"{verdict}"
             )
             if len(recipe.checkpoints) == 1 and name in recipe.checkpoints:
                 rows = [("  (its one fit)", recipe.checkpoints[name])]
@@ -198,24 +198,13 @@ def print_report(report: SensitivityReport, seeds: SeedRule) -> None:
                 )
     flips = report.flips()
     print()
-    if report.base.pending:
+    if flips:
         print(
-            f"no decision yet: train {extra} of {', '.join(report.base.pending)} "
-            "(the seed rule), then re-run"
+            f"the decision flips under {', '.join(flips)}: the finalists are inseparable at the "
+            f"rule's resolution; the base rule's winner ({report.base.winner or 'none'}) stands; "
+            "record the flips with the decision"
         )
-    needed = report.extra_seeds_needed(seeds)
-    if flips and needed:
-        print(
-            f"the decision flips under {', '.join(flips)}: the finalists are inseparable at "
-            f"the rule's resolution; train {extra} of {', '.join(needed)}, then re-run once"
-        )
-    elif flips and not report.base.pending:
-        print(
-            f"the decision flips under {', '.join(flips)} with every recipe's extra seeds in: "
-            f"the base rule's winner, {report.base.winner}, stands; record the flips with the "
-            "promotion"
-        )
-    elif not report.base.pending:
+    else:
         print(f"the decision holds under all {len(report.decisions) - 1} neighbouring settings")
     served = report.served_changes()
     if served:
@@ -224,14 +213,12 @@ def print_report(report: SensitivityReport, seeds: SeedRule) -> None:
         print(f"gate verdicts change under {label}: {', '.join(names)}")
 
 
-def print_frozen_limits(
-    report: SensitivityReport, finalists: list[Finalist], seeds: SeedRule, evaluation
-) -> None:
+def print_frozen_limits(report: SensitivityReport, finalists: list[Finalist], evaluation) -> None:
     """The gate's limits if the winner becomes canonical, for a challenger
-    that won with no extra seeds called for."""
+    that won."""
     name = report.base.winner
     winner = next((f for f in finalists if f.name == name), None)
-    if winner is None or winner.incumbent or report.extra_seeds_needed(seeds):
+    if winner is None or winner.incumbent:
         return
     recipe = report.base.judgements[name]
     upper, lower = frozen_limits(
@@ -322,9 +309,8 @@ def main() -> None:
         f"{base.crps_margin:g} (ties broken by a lead of at least {base.strict_min_gap:g} in "
         f"the strict fraction at {base.strict_max_ratio:g}, then the incumbent, then the "
         "CRPS); neighbours one at a "
-        f"time: {neighbours}; seed rule: all {seeds.first} seeds pass, or {seeds.extend_at} "
-        f"and {seeds.min_total} of {seeds.first + seeds.extra} with the extra ones; a "
-        f"challenger's seeds also within {rule.challenger_max} and at least "
+        f"time: {neighbours}; seed rule: at least {seeds.min_passing} of {seeds.count} seeds "
+        f"pass; a challenger's seeds also within {rule.challenger_max} and at least "
         f"{rule.challenger_min}"
     )
     print(
@@ -334,8 +320,8 @@ def main() -> None:
         "multi-start skill's mean, lower first; a finalist's strict and CRPS: the medians "
         "over its checkpoints that pass the gate"
     )
-    print_report(report, seeds)
-    print_frozen_limits(report, finalists, seeds, evaluation)
+    print_report(report)
+    print_frozen_limits(report, finalists, evaluation)
 
 
 if __name__ == "__main__":

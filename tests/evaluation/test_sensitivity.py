@@ -12,9 +12,6 @@ from mhd_surrogate.evaluation.sensitivity import (
     CRPS,
     FRACTION,
     KNOBS,
-    NOT_PROMOTABLE,
-    PENDING,
-    PROMOTABLE,
     Checkpoint,
     Finalist,
     LimitChange,
@@ -56,8 +53,7 @@ BASE = RuleSettings(
     strict_max_ratio=1.5,
     strict_min_gap=0.08,
 )
-# All of seeds 0-4, or 4 of them and 8 of seeds 0-9.
-SEEDS = SeedRule(first=5, extend_at=4, extra=5, min_total=8)
+SEEDS = SeedRule(count=5, min_passing=3)
 MAX_SCORES = {"rollout_energy_rel_error": 0.3}
 NEIGHBOURS = {
     "usable_threshold": [0.7, 0.9],
@@ -146,10 +142,11 @@ def test_a_variant_must_move_a_known_knob_off_the_base():
         variants(BASE, {"skill_threshold": [0.30]})
     with pytest.raises(ValueError, match="base rule's own"):
         variants(BASE, {"max_ratio": [2.0]})
-    # The seed rule gets its own evidence at the line: no variant moves it.
+    # The seed rule is none of them.
     with pytest.raises(ValueError, match="unknown knobs"):
-        variants(BASE, {"min_passing": [0.6, 1.0]})
-    # The strict limit and gap act only inside the margin, which is a knob.
+        variants(BASE, {"min_passing": [2, 4]})
+    # Between recipes the strict limit and gap act only inside the margin,
+    # which is a knob.
     with pytest.raises(ValueError, match="unknown knobs"):
         variants(BASE, {"strict_max_ratio": [1.25, 1.75]})
     with pytest.raises(ValueError, match="unknown knobs"):
@@ -398,67 +395,50 @@ DRIFTING = ([rollout(offset=1.1)] * 4, rising(0.055))
 
 
 @pytest.mark.parametrize(
-    ("passes", "verdict"),
+    ("passes", "promotable"),
     [
-        ([True] * 5, PROMOTABLE),
-        ([True, True, False, True, True], PENDING),
-        ([True, False, True, False, True], NOT_PROMOTABLE),
-        # At the line, then 8 of 10, or 7.
-        ([True] * 4 + [False] + [True] * 4 + [False], PROMOTABLE),
-        ([True] * 4 + [False] + [True] * 3 + [False] * 2, NOT_PROMOTABLE),
-        # Extra seeds count only at the line (a variant can move the first
-        # five off it).
-        ([True] * 5 + [False] * 5, PROMOTABLE),
-        ([True] * 3 + [False] * 2 + [True] * 5, NOT_PROMOTABLE),
+        ([True] * 5, True),
+        ([True, False, True, False, True], True),
+        ([False, True, False, False, True], False),
         # A closed-form fit.
-        ([True], PROMOTABLE),
-        ([False], NOT_PROMOTABLE),
+        ([True], True),
+        ([False], False),
     ],
 )
-def test_the_seed_rule_promotes_all_first_seeds_or_enough_of_them_all(passes, verdict):
-    assert SEEDS.verdict(passes) == verdict
+def test_the_seed_rule_promotes_a_recipe_most_of_whose_seeds_pass(passes, promotable):
+    assert SEEDS.promotable(passes) is promotable
 
 
 def test_the_seed_rule_needs_a_recipe_of_one_fit_or_its_seeds():
-    for n in (0, 2, 6, 11):
+    for n in (0, 2, 4, 6, 10):
         with pytest.raises(ValueError, match="checkpoint"):
-            SEEDS.verdict([True] * n)
+            SEEDS.promotable([True] * n)
 
 
-def test_the_seed_rule_must_make_sense():
-    with pytest.raises(ValueError, match="extend_at"):
-        SeedRule(first=5, extend_at=5, extra=5, min_total=8)
-    with pytest.raises(ValueError, match="extend_at"):
-        SeedRule(first=5, extend_at=0, extra=5, min_total=8)
-    with pytest.raises(ValueError, match="extra"):
-        SeedRule(first=5, extend_at=4, extra=0, min_total=8)
-    with pytest.raises(ValueError, match="min_total"):
-        SeedRule(first=5, extend_at=4, extra=5, min_total=11)
-    with pytest.raises(ValueError, match="min_total"):
-        SeedRule(first=5, extend_at=4, extra=5, min_total=4)
+@pytest.mark.parametrize("min_passing", [1, 6])
+def test_the_seed_rule_must_make_sense(min_passing):
+    """One passing seed has no spread to freeze the gate's limits from."""
+    with pytest.raises(ValueError, match="min_passing"):
+        SeedRule(count=5, min_passing=min_passing)
 
 
-def test_a_recipe_at_the_line_leaves_the_decision_pending_until_its_extra_seeds():
-    """Four of five pass: no winner, not even the passing incumbent, until
-    seeds 5-9 are in; with 8 of 10 passing the recipe wins on the median of
-    those eight."""
+def test_a_recipe_wins_on_the_median_of_its_three_seeds_that_pass_not_with_two():
+    """The two seeds that drift are the most skilful (0.255) and don't
+    count; with a third one drifting the incumbent stays."""
     incumbent = closed("dmd", [rollout()] * 4, rising(0.355))
-    first = [GOOD, GOOD, DRIFTING, GOOD, GOOD]
+    worse = ([rollout()] * 4, rising(0.205))
+    three = seeds("flow", DRIFTING, GOOD, worse, DRIFTING, GOOD)
+    two = seeds("flow", DRIFTING, GOOD, DRIFTING, DRIFTING, GOOD)
 
-    pending = decide([incumbent, seeds("flow", *first)], BASE, SEEDS, CHECK, MAX_SCORES)
-    extra = [GOOD, ([rollout()] * 4, rising(0.205))] * 2 + [DRIFTING]
-    decided = decide([incumbent, seeds("flow", *first, *extra)], BASE, SEEDS, CHECK, MAX_SCORES)
+    decided = decide([incumbent, three], BASE, SEEDS, CHECK, MAX_SCORES)
+    refused = decide([incumbent, two], BASE, SEEDS, CHECK, MAX_SCORES)
 
-    flow = pending.judgements["flow"]
-    assert flow.verdict == PENDING and flow.passing == 4
-    assert pending.pending == ["flow"] and pending.winner is None and pending.served is None
-    assert pending.order == ["dmd", "flow"]
     recipe = decided.judgements["flow"]
-    assert recipe.verdict == PROMOTABLE and recipe.passing == 8
-    # Of the eight that pass, six at 0.305 and two at 0.405; the two that
-    # drift (0.255) don't count.
+    assert recipe.promotable and recipe.passing == 3
     assert recipe.crps == pytest.approx(0.305)
-    assert decided.pending == [] and decided.winner == "flow"
+    assert decided.winner == "flow" and decided.served == "flow/1"
+    assert not refused.judgements["flow"].promotable
+    assert refused.order == ["dmd", "flow"] and refused.winner == "dmd"
 
 
 def test_promotable_recipes_rank_by_their_seeds_median_crps_not_their_best_seed():
@@ -478,19 +458,18 @@ def test_promotable_recipes_rank_by_their_seeds_median_crps_not_their_best_seed(
 
 
 def test_the_winner_serves_its_best_seed_that_passes_the_gate():
-    """Seed 0 is the most skilful but drifts; with 9 of 10 passing the
-    winner serves seed 7, the best of the rest."""
+    """Seed 0 is the most skilful but drifts: the winner serves seed 3, the
+    best of the rest."""
     recipe = seeds(
         "flow",
         ([rollout(offset=1.1)] * 4, rising(0.005)),
-        *[([rollout()] * 4, rising(first)) for first in (0.205, 0.155, 0.255, 0.155)],
-        *[([rollout()] * 4, rising(first)) for first in (0.305, 0.155, 0.105, 0.205, 0.255)],
+        *[([rollout()] * 4, rising(first)) for first in (0.205, 0.155, 0.105, 0.255)],
     )
 
     decision = decide([recipe], BASE, SEEDS, CHECK, MAX_SCORES)
 
-    assert decision.judgements["flow"].passing == 9
-    assert decision.winner == "flow" and decision.served == "flow/7"
+    assert decision.judgements["flow"].passing == 4
+    assert decision.winner == "flow" and decision.served == "flow/3"
 
 
 def test_recipes_short_of_promotable_rank_by_their_passing_share():
@@ -504,7 +483,7 @@ def test_recipes_short_of_promotable_rank_by_their_passing_share():
     decision = decide([one_pass, two_pass], BASE, SEEDS, CHECK, MAX_SCORES)
 
     assert decision.order == ["two", "one"] and decision.winner is None
-    assert decision.pending == [] and decision.judgements["two"].served == "two/0"
+    assert decision.judgements["two"].served == "two/0"
 
 
 def test_a_closed_form_finalist_competes_with_recipes_as_its_one_fit():
@@ -517,46 +496,33 @@ def test_a_closed_form_finalist_competes_with_recipes_as_its_one_fit():
     assert decision.order == ["flow", "dmd"] and decision.served == "flow/0"
 
 
-def test_pending_recipes_rank_below_promotable_ones_by_their_median():
-    incumbent = closed("dmd", [rollout()] * 4, rising(0.355))
-    worse = seeds("worse", *[([rollout()] * 4, rising(0.205))] * 4, DRIFTING)
-    better = seeds("better", *[GOOD] * 4, DRIFTING)
-
-    decision = decide([worse, incumbent, better], BASE, SEEDS, CHECK, MAX_SCORES)
-
-    assert decision.order == ["dmd", "better", "worse"]
-    assert decision.pending == ["better", "worse"] and decision.winner is None
-
-
-def test_a_variant_putting_a_recipe_at_the_line_flips_the_decision():
-    """Seed 0 runs 1.8 times the truth's peak: at a stability limit of 1.5
-    it fails, the recipe needs its extra seeds there, and there's no
-    winner."""
-    recipe = seeds("flow", ([rollout(peaks=(1.8, 1.0))] * 4, rising(0.005)), *[GOOD] * 4)
+def test_a_variant_failing_most_of_a_recipes_seeds_flips_the_decision():
+    """Seeds 0-2 run 1.8 times the truth's peak: at a stability limit of
+    1.5 they fail, the recipe isn't promotable there, and the incumbent
+    wins. The base rule's winner stands."""
+    hot = ([rollout(peaks=(1.8, 1.0))] * 4, rising(0.005))
+    recipe = seeds("flow", hot, hot, hot, GOOD, GOOD)
     incumbent = closed("dmd", [rollout()] * 4, rising(0.355))
 
     report = sensitivity([incumbent, recipe], BASE, NEIGHBOURS, SEEDS, CHECK, MAX_SCORES)
 
     assert report.base.winner == "flow"
     assert report.flips() == ["max_ratio 1.5"]
-    assert dict(report.decisions)["max_ratio 1.5"].pending == ["flow"]
-    # The evidence the flip calls for: the recipe's extra seeds.
-    assert report.extra_seeds_needed(SEEDS) == ["flow"]
+    assert dict(report.decisions)["max_ratio 1.5"].winner == "dmd"
+    assert report.verdict_changes() == {"max_ratio 1.5": ["flow/0", "flow/1", "flow/2"]}
 
 
 def test_a_variant_can_change_the_seed_served_without_flipping_the_winner():
-    """Seed 0, the more skilful, runs 1.8 times the truth's peak: at a
-    stability limit of 1.5 it fails, and the recipe, 9 of 10 with its extra
-    seeds, serves seed 1."""
-    hot = ([rollout(peaks=(1.8, 1.0))] * 4, rising(0.005))
-    recipe = seeds("flow", hot, *[GOOD] * 9)
+    """Seed 0, the more skilful, sits 0.9 units off the bulk flow's level:
+    under a band of 0.75 it fails, and the recipe serves seed 1."""
+    recipe = seeds("flow", ([rollout(offset=0.9)] * 4, rising(0.005)), *[GOOD] * 4)
     incumbent = closed("dmd", [rollout()] * 4, rising(0.355))
 
     report = sensitivity([incumbent, recipe], BASE, NEIGHBOURS, SEEDS, CHECK, MAX_SCORES)
 
     assert report.base.served == "flow/0"
-    assert report.flips() == [] and report.served_changes() == ["max_ratio 1.5"]
-    assert report.verdict_changes() == {"max_ratio 1.5": ["flow/0"]}
+    assert report.flips() == [] and report.served_changes() == ["max_offset 0.75"]
+    assert report.verdict_changes() == {"max_offset 0.75": ["flow/0"]}
 
 
 def test_a_promotable_recipe_whose_skill_blew_up_ranks_last_among_them():
@@ -602,7 +568,7 @@ def test_a_recipes_skill_is_the_median_of_its_seeds_that_pass():
     decision = decide([recipe], BASE, SEEDS, CHECK, MAX_SCORES)
 
     flow = decision.judgements["flow"]
-    assert flow.passing == 4 and flow.pending
+    assert flow.passing == 4 and flow.promotable
     assert flow.crps == pytest.approx(0.38)
     assert flow.strict_fraction == 1.0
 
@@ -637,32 +603,6 @@ def test_recipes_within_the_margin_tie_and_the_cooler_one_wins():
     assert report.base.winner == "cool" and report.base.served == "cool/0"
     assert report.flips() == ["crps_margin 0.0025"]
     assert dict(report.decisions)["crps_margin 0.0025"].tied == ["hot"]
-    # Both recipes in the flip get their extra seeds, listed in the base
-    # rule's order.
-    assert report.extra_seeds_needed(SEEDS) == ["cool", "hot"]
-
-
-def test_a_flip_that_remains_with_every_recipes_extra_seeds_leaves_the_base_decision():
-    """The same two recipes, each with seeds 0-9: the flip under the margin's
-    lower neighbour remains, no further seeds are called for, and the base
-    rule's winner stands."""
-    hot = seeds("hot", *five(0.100, (rollout(),) * 3 + (HOT,)) * 2)
-    cool = seeds("cool", *five(0.103) * 2)
-
-    report = sensitivity([hot, cool], BASE, NEIGHBOURS, SEEDS, CHECK, MAX_SCORES)
-
-    assert report.base.winner == "cool"
-    assert report.flips() == ["crps_margin 0.0025"]
-    assert report.extra_seeds_needed(SEEDS) == []
-
-
-def test_a_decision_without_a_flip_calls_for_no_extra_seeds():
-    better = seeds("better", *five(0.100))
-    worse = seeds("worse", *five(0.110))
-
-    report = sensitivity([better, worse], BASE, NEIGHBOURS, SEEDS, CHECK, MAX_SCORES)
-
-    assert report.flips() == [] and report.extra_seeds_needed(SEEDS) == []
 
 
 def test_a_strict_lead_within_the_rollouts_noise_doesnt_break_the_tie():
@@ -693,16 +633,16 @@ def test_recipes_outside_the_margin_rank_by_their_skill_alone():
 
 
 def test_within_the_margin_the_share_of_passing_seeds_doesnt_break_the_tie():
-    """`ten` passes 9 of 10 and is 0.002 more skilful than `five`, all of
-    whose seeds pass: 5 of 5 against 9 of 10 is no difference beyond the
+    """`three` passes 3 of 5 and is 0.002 more skilful than `five`, all of
+    whose seeds pass: 5 of 5 against 3 of 5 is no difference beyond the
     noise, and the CRPS decides."""
     all_five = seeds("five", *five(0.107))
-    ten = seeds("ten", DRIFTING, *[GOOD] * 9)
+    three = seeds("three", DRIFTING, DRIFTING, *[GOOD] * 3)
 
-    decision = decide([all_five, ten], BASE, SEEDS, CHECK, MAX_SCORES)
+    decision = decide([all_five, three], BASE, SEEDS, CHECK, MAX_SCORES)
 
-    assert decision.judgements["ten"].passing_share == 0.9
-    assert decision.tied == ["ten", "five"] and decision.winner == "ten"
+    assert decision.judgements["three"].passing_share == 0.6
+    assert decision.tied == ["three", "five"] and decision.winner == "three"
 
 
 def test_a_challenger_tied_with_the_incumbent_within_the_noise_doesnt_replace_it():
@@ -722,8 +662,6 @@ def test_a_challenger_tied_with_the_incumbent_within_the_noise_doesnt_replace_it
     assert report.base.judgements["dmd"].incumbent
     assert report.flips() == ["crps_margin 0.0025"]
     assert plain.winner == "flow"
-    # A closed-form fit has no seeds to add.
-    assert report.extra_seeds_needed(SEEDS) == ["flow"]
 
 
 def test_a_challenger_tied_with_the_incumbent_replaces_it_on_a_tie_break():
@@ -745,26 +683,25 @@ def test_at_most_one_finalist_is_the_incumbent():
         decide([a, b], BASE, SEEDS, CHECK, MAX_SCORES)
 
 
-def test_the_winner_serves_its_coolest_passing_seed_within_the_margin():
+def test_the_winner_serves_its_most_skilful_seed_among_the_coolest_ones():
     """Seed 0 is the most skilful (0.300), one rollout in five running hot;
-    seed 1 is 0.003 behind with none: within the margin of 0.005, seed 1 is
-    served; seed 2, 0.010 behind with none, is outside it. Under the
-    margin's lower neighbour seed 0 is served, the winner the same."""
+    seed 2, 0.010 behind and so outside the margin finalists tie within, is
+    the best of those with none: it is served, whatever the margin. Seed 4,
+    more skilful and as cool, fails the gate."""
     plain = [rollout()] * 5
     recipe = seeds(
         "flow",
         ([rollout()] * 4 + [HOT], rising(0.100)),
-        (plain, rising(0.103)),
+        (plain, rising(0.120)),
         (plain, rising(0.110)),
-        (plain, rising(0.120)),
-        (plain, rising(0.120)),
+        (plain, rising(0.115)),
+        ([rollout(energy_error=0.4)] * 5, rising(0.090)),
     )
 
     report = sensitivity([recipe], BASE, NEIGHBOURS, SEEDS, CHECK, MAX_SCORES)
 
-    assert report.base.served == "flow/1"
-    assert report.flips() == [] and report.served_changes() == ["crps_margin 0.0025"]
-    assert dict(report.decisions)["crps_margin 0.0025"].served == "flow/0"
+    assert report.base.judgements["flow"].passing == 4
+    assert [d.served for _, d in report.decisions] == ["flow/2"] * 9
 
 
 def test_a_seeds_strict_lead_within_the_rollouts_noise_doesnt_choose_the_one_served():
@@ -784,7 +721,7 @@ def test_a_seeds_strict_lead_within_the_rollouts_noise_doesnt_choose_the_one_ser
 
 
 def test_passing_seeds_tied_in_every_respect_serve_the_one_listed_first():
-    recipe = seeds("flow", DRIFTING, *[GOOD] * 4, *[GOOD] * 5)
+    recipe = seeds("flow", DRIFTING, *[GOOD] * 4)
 
     decision = decide([recipe], BASE, SEEDS, CHECK, MAX_SCORES)
 
@@ -823,7 +760,7 @@ def test_a_challenger_must_keep_the_real_level_in_its_later_windows_the_incumben
 
     assert all(d.winner == "dmd" for _, d in report.decisions)
     flow = report.base.judgements["flow"]
-    assert flow.passing == 0 and flow.verdict == NOT_PROMOTABLE
+    assert flow.passing == 0 and not flow.promotable
     assert flow.checkpoints["flow/0"].failures == [
         "challenger condition: rollout_energy_later_clim_error 0.2 over its limit 0.12"
     ]
@@ -880,24 +817,19 @@ def test_a_challenger_whose_bulk_flow_drifts_after_its_first_window_fails():
 
 
 def test_a_seed_failing_the_challenger_condition_counts_against_its_recipe_and_isnt_served():
-    """Seed 0 is the most skilful and runs hot later: 4 of 5 pass, so the
-    recipe waits for seeds 5-9; with them it wins, served by another seed."""
+    """Seeds that run hot later are the most skilful: with two of five the
+    recipe wins, served by another seed; with three it isn't promotable."""
     incumbent = Finalist("dmd", closed("dmd", [later()] * 4, rising(0.355)).checkpoints, True)
-    first = [([later(energy=0.2)] * 4, rising(0.090))] + five(0.105, (later(),) * 4)[:4]
 
-    pending = decide([incumbent, seeds("flow", *first)], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER)
-    decided = decide(
-        [incumbent, seeds("flow", *first, *five(0.105, (later(),) * 4))],
-        BASE,
-        SEEDS,
-        CHECK,
-        MAX_SCORES,
-        CHALLENGER,
-    )
+    def decision(n_hot):
+        hot = [([later(energy=0.2)] * 4, rising(0.090))] * n_hot
+        cool = five(0.105, (later(),) * 4)[n_hot:]
+        recipe = seeds("flow", *hot, *cool)
+        return decide([incumbent, recipe], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER)
 
-    assert pending.judgements["flow"].verdict == PENDING and pending.winner is None
-    assert decided.winner == "flow" and decided.served == "flow/1"
-    assert decided.judgements["flow"].crps == pytest.approx(0.305)
+    assert decision(2).winner == "flow" and decision(2).served == "flow/2"
+    assert decision(2).judgements["flow"].crps == pytest.approx(0.305)
+    assert decision(3).winner == "dmd" and not decision(3).judgements["flow"].promotable
 
 
 def test_a_challenger_scored_before_its_later_windows_were_logged_is_refused():
@@ -993,19 +925,19 @@ def test_a_challenger_failing_both_limits_of_the_condition_is_told_both():
 
 
 def test_a_seed_adding_nothing_to_its_context_counts_against_its_recipe():
-    """Seed 0 is the most skilful by its CRPS, but its scoring logged no
-    skill over the context: 4 of 5 pass, so the recipe waits for its extra
-    seeds."""
+    """Seeds 0-2 are the most skilful by their CRPS, but their scoring
+    logged no skill over the context: 2 of 5 pass, and the incumbent
+    stays."""
     incumbent = Finalist("dmd", [skilful("dmd", -0.104, rising(0.355))], incumbent=True)
     recipe = Finalist(
         "flow",
-        [skilful("flow/0", 0.0, rising(0.090))]
-        + [skilful(f"flow/{k}", 0.2, rising(0.105)) for k in range(1, 5)],
+        [skilful(f"flow/{k}", 0.0, rising(0.090)) for k in range(3)]
+        + [skilful(f"flow/{k}", 0.2, rising(0.105)) for k in (3, 4)],
     )
 
     decision = decide([incumbent, recipe], BASE, SEEDS, CHECK, MAX_SCORES, CHALLENGER, CONTEXT)
 
-    assert decision.judgements["flow"].verdict == PENDING and decision.winner is None
+    assert decision.judgements["flow"].passing == 2 and decision.winner == "dmd"
     assert not decision.judgements["flow"].checkpoints["flow/0"].passes
 
 
@@ -1094,35 +1026,43 @@ def test_the_absolute_limits_move_into_the_gate_as_they_are():
 
 def test_a_seed_that_fails_doesnt_enter_the_frozen_limits():
     """Seeds 0 and 1 blow up, their scores far off: the limits are those of
-    the eight that pass."""
+    the three that pass."""
     blown = [scored(f"flow/{k}", 9.0, 12.0, crps=0.2, usable=False) for k in (0, 1)]
-    passing = [scored(f"flow/{k}") for k in range(2, 10)]
-    # 4 of seeds 0-4 pass, then 8 of 10.
-    recipe = Finalist("flow", [blown[0], *passing[:4], blown[1], *passing[4:]])
+    passing = [scored(f"flow/{k}") for k in (2, 3, 4)]
 
-    upper, _ = frozen(recipe)
+    upper, _ = frozen(Finalist("flow", blown + passing))
 
     assert {key: upper[key] for key in MARGINS} == pytest.approx(
         {"rollout_energy_rel_error": 0.07, "rollout_enstrophy_rel_error": 0.15, CRPS: 0.305}
     )
 
 
-def test_every_seed_passes_the_limits_frozen_from_them():
-    """As the incumbent of the next decision the recipe stays promotable,
-    even with one seed as far off as one of five can be (2.31 sd above
-    their median); limits at two sd fail that seed, which leaves the
-    incumbent pending and the decision open."""
-    errors = [0.1, 0.1, 0.1, 0.15, 0.3]
-    recipe = recipe_of(errors, [0.3] * 5)
-    incumbent = replace(recipe, incumbent=True)
+@pytest.mark.parametrize(
+    ("errors", "sds"),
+    [
+        ([0.1, 0.1, 0.1, 0.15, 0.3], 2.31),
+        ([0.1, 0.1, 0.1, 0.3], 2.0),
+        ([0.1, 0.1, 0.3], 1.73),
+    ],
+)
+def test_every_passing_seed_passes_the_limits_frozen_from_them(errors, sds):
+    """One of the passing seeds lies as far above their median as one of
+    five, four or three can (`sds`): as the incumbent of the next decision
+    each of them passes again, at three sd; at two, the one of five fails."""
+    n = len(errors)
+    blown = [scored(f"flow/{k}", usable=False) for k in range(n, 5)]
+    recipe = Finalist("flow", [*recipe_of(errors, [0.3] * n).checkpoints, *blown])
 
-    def next_decision(seed_sds):
+    def passing_again(seed_sds):
         upper, lower = frozen(recipe, seed_sds=seed_sds)
         extra = {key: limit for key, limit in lower.items() if key != FRACTION}
-        return decide([incumbent], BASE, SEEDS, CHECK, upper, min_scores=extra)
+        incumbent = replace(recipe, incumbent=True)
+        decision = decide([incumbent], BASE, SEEDS, CHECK, upper, min_scores=extra)
+        return decision.judgements["flow"].passing
 
-    assert next_decision(3).winner == "flow"
-    assert next_decision(2).pending == ["flow"]
+    assert (errors[-1] - np.median(errors)) / np.std(errors, ddof=1) == pytest.approx(sds, abs=0.01)
+    assert passing_again(3) == n
+    assert passing_again(2) == (4 if n == 5 else n)
 
 
 def test_a_closed_form_models_limits_are_its_scores_plus_the_margins_without_a_skill_limit():
@@ -1136,11 +1076,9 @@ def test_a_closed_form_models_limits_are_its_scores_plus_the_margins_without_a_s
 
 
 def test_no_gate_is_frozen_from_a_recipe_that_isnt_promotable():
-    recipe = Finalist(
-        "flow", [scored("flow/0", usable=False)] + [scored(f"flow/{k}") for k in range(1, 5)]
-    )
+    recipe = Finalist("flow", [scored(f"flow/{k}", usable=k > 2) for k in range(5)])
 
-    with pytest.raises(ValueError, match=r"flow isn't promotable \(needs its extra seeds\)"):
+    with pytest.raises(ValueError, match=r"flow isn't promotable \(2 of 5 checkpoints pass\)"):
         frozen(recipe)
 
 

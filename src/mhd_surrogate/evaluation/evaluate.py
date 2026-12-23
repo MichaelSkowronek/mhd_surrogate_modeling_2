@@ -209,7 +209,9 @@ def evaluate(
     units of the same `scale`), the CRPS skill scores of the multi-start
     skill and of the pooled rollouts against each
     (`reference.reference_skill`: the `multistart_<name>_*` scores and
-    `Evaluation.skills`' curves), reported, not selected on.
+    `Evaluation.skills`' curves), reported; the mean against the context
+    climatology is also a limit a challenger has to meet in the decision
+    between finalists (`sensitivity.py`).
 
     A stochastic model forecasts an ensemble of `n_members` (a deterministic
     model has one member, whatever `n_members`) from the context's end, seeds

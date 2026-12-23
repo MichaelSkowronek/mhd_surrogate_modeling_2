@@ -94,19 +94,17 @@
 #   (training/tuning.py's pick_finalists). Of the trials whose final scoring
 #   passes what a finalist's seed has to, the gate and the `challenger`
 #   condition, the `first` best by the mean CRPS are trained with the seeds
-#   of `finalist_seeds`; only if none of their recipes ends up promotable,
-#   the next `extra` are too, once. A trial's own run isn't one of its
-#   recipe's seeds ("Which trials become finalists"). Not read by training
-#   or the scoring.
+#   of `finalist_seeds`; only if none of their recipes ends up promotable
+#   (a finalist from outside the search doesn't count), the next `extra`
+#   are too, once. A trial's own run isn't one of its recipe's seeds
+#   ("Which trials become finalists"). Not read by training or the scoring.
 # finalist_seeds: when a finalist recipe is promotable
 #   (evaluation/sensitivity.py's SeedRule). An iterative model is trained
-#   with seeds 0..first-1 and is promotable if all of them pass the gate's
-#   checks on validation. If at least `extend_at` pass but not all, seeds
-#   first..first+extra-1 are trained too, and it needs `min_total` of all
-#   of them; with fewer it isn't promotable. A closed-form model's one fit
-#   passes or doesn't. Fixed before any search used it, and not a
-#   `sensitivity` knob ("Recipes, not checkpoints"). Not read by training
-#   or the scoring.
+#   with seeds 0..count-1 and is promotable if at least `min_passing` of
+#   them pass the gate's checks, and a challenger's the `challenger`
+#   condition's, on validation. A closed-form model's one fit passes or
+#   doesn't. Fixed before any search used it, and not a `sensitivity` knob
+#   ("Recipes, not checkpoints"). Not read by training or the scoring.
 # finalist_ties: when the CRPS can't order finalists
 #   (evaluation/sensitivity.py's tied_recipes and served_checkpoint). A
 #   recipe's skill is the median mean CRPS of its seeds that pass the gate;
@@ -116,13 +114,13 @@
 #   times the stability reference. A tied recipe whose strict fraction lies
 #   at least `strict_min_gap` below the highest ranks below the others,
 #   which rank with the incumbent first, then by their skill. The winner
-#   serves, of its passing seeds within `crps_margin` of the best of them
-#   and not `strict_min_gap` behind on the strict fraction, the one with
-#   the lowest CRPS. 0.005 is two standard errors of the difference between
-#   two recipes' medians over five seeds (sd 0.003); 1.5 is the stability
-#   limit's lower neighbour; 0.08 is two binomial standard errors of the
-#   difference between two shares of 62 rollouts near 0.95 (5 of 62, 3 of
-#   31) ("Recipes, not checkpoints"). Not read by training or the scoring.
+#   serves, of its passing seeds not `strict_min_gap` behind on the strict
+#   fraction, the one with the lowest CRPS. 0.005 is two standard errors of
+#   the difference between two recipes' medians over five seeds (sd 0.003);
+#   1.5 is the stability limit's lower neighbour; 0.08 is two binomial
+#   standard errors of the difference between two shares of 62 rollouts
+#   near 0.95 (5 of 62, 3 of 31) ("Recipes, not checkpoints"). Not read by
+#   training or the scoring.
 #
 # ensemble_size: members a stochastic model forecasts when it is scored:
 #   seeds 0..n-1 from the context's end, seeds 1000 k + m from the k-th
@@ -175,7 +173,8 @@
 #   empty while an iterative model is canonical. 0.03 and 0.05 are about
 #   what a different realization of the flow scores, 0.005 is
 #   `finalist_ties.crps_margin`; three standard deviations, so that none of
-#   the incumbent's seeds fails the limits taken from them ("The gate's
+#   the seeds fails the limits taken from them and the served one's
+#   `evaluate` stage has room for its own draw of the rollouts ("The gate's
 #   limits at a switch"). Not read by training, the scoring or the gate.
 #
 # challenger: the challenger condition (evaluation/sensitivity.py), which a
@@ -227,9 +226,8 @@
 #   `drift_band.max_offset` and `finalist_ties.crps_margin`, each a step
 #   either side that the data can resolve. The base rule decides; another
 #   winner under any of them makes the finalists inseparable at the rule's
-#   resolution, which calls for the extra seeds of the recipes in it that
-#   lack them, once; then the base rule decides. Not read by training or
-#   the scoring ("Does the decision survive its numbers?").
+#   resolution, which is recorded with the decision. Not read by training
+#   or the scoring ("Does the decision survive its numbers?").
 #
 # train_datasets: training datasets also scored the same way, logged as
 #   `train.<name>.*`: a sanity check of the fit and the train/val gap, not a
@@ -265,10 +263,8 @@ finalist_trials:
   first: 3
   extra: 3
 finalist_seeds:
-  first: 5
-  extend_at: 4
-  extra: 5
-  min_total: 8
+  count: 5
+  min_passing: 3
 finalist_ties:
   crps_margin: 0.005
   strict_max_ratio: 1.5

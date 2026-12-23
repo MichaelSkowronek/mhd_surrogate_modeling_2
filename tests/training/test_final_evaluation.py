@@ -70,11 +70,10 @@ def test_the_finalists_must_name_a_served_seed_that_passed_and_another_replaced_
 
 
 def test_frozen_recipes_have_the_checkpoints_the_seed_rule_calls_for():
-    rule = SeedRule(first=3, extend_at=2, extra=1, min_total=3)
-    finalists().check_seeds(rule)  # 1 and 4 checkpoints
+    finalists().check_seeds(SeedRule(count=4, min_passing=3))  # 1 and 4 checkpoints
 
-    with pytest.raises(ValueError, match="flow has 4 checkpoints"):
-        finalists().check_seeds(SeedRule(first=5, extend_at=4, extra=5, min_total=8))
+    with pytest.raises(ValueError, match=r"flow has 4 checkpoints, not \(1, 5\)"):
+        finalists().check_seeds(SeedRule(count=5, min_passing=3))
 
 
 def test_the_test_dataset_is_read_for_frozen_finalists_by_committed_code_and_once(

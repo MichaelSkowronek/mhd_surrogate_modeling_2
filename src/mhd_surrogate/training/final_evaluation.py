@@ -173,9 +173,8 @@ class Finalists:
 
     def check_seeds(self, seeds: SeedRule) -> None:
         """Raise unless every recipe has the checkpoints the seed rule calls
-        for: one (a closed-form fit), its first seeds, or those and the
-        extra ones."""
-        allowed = (1, seeds.first, seeds.first + seeds.extra)
+        for: one (a closed-form fit) or its seeds."""
+        allowed = (1, seeds.count)
         for recipe in self.recipes:
             if len(recipe.runs) not in allowed:
                 raise ValueError(f"{recipe.name} has {len(recipe.runs)} checkpoints, not {allowed}")

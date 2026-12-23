@@ -42,7 +42,8 @@ from mlflow import MlflowClient
 LIMITS = ("evaluation.stability.max_ratio", "evaluation.drift_band.max_offset")
 # What a seed's training run logged that a bit-for-bit retrain needs: the
 # deterministic GPU kernels' switch (a param) and the epoch it resumed at
-# (a metric, 0 for an uninterrupted run).
+# (a metric, 0 for an uninterrupted run). Only an iterative fit logs the
+# epoch, so it also tells a seed from a closed-form model's one fit.
 DETERMINISTIC = "jax.deterministic_ops"
 RESUMED = "fit.resumed_at_epoch"
 
@@ -111,8 +112,14 @@ def recipe_runs(client: MlflowClient, name: str, run_ids: Sequence[str]) -> list
     """The recipe `name`'s checkpoints as (name, run id) in seed order:
     `<name>/seed <seed>` by the `seed` their training runs logged
     (`training_run`), which must be 0 to n - 1, or `<name>` for the one run
-    of a closed-form model."""
+    of a closed-form model. One run of an iterative model is refused: it is
+    one seed of its recipe, not the recipe."""
     if len(run_ids) == 1:
+        if RESUMED in training_run(client, run_ids[0]).data.metrics:
+            raise ValueError(
+                f"{name}: run {run_ids[0]} is one seed of an iterative model, and only a "
+                "closed-form model's fit stands alone: name the runs of all its seeds"
+            )
         return [(name, run_ids[0])]
     by_seed = {}
     for run_id in run_ids:

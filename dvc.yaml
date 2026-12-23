@@ -95,9 +95,10 @@ stages:
 
   # The context climatology's CRPS from every multi-start start to the end
   # of the validation dataset: the reference forecast of the
-  # `multistart_context_crpss_*` skill scores (same module), reported, not
-  # selected on. Its members are each start's context, frames of the
-  # validation dataset before the start; ~3 min.
+  # `multistart_context_crpss_*` skill scores (same module), reported, the
+  # mean also a limit a challenger has to meet (`evaluation.challenger`).
+  # Its members are each start's context, frames of the validation dataset
+  # before the start; ~3 min.
   context_reference_crps:
     cmd: uv run scripts/evaluation/compute_context_reference_crps.py
     # Code deps: what the script imports, transitively (checked by
@@ -306,11 +307,12 @@ stages:
   # `evaluate` stage wrote them, stay within limits frozen when it became
   # canonical (configs/evaluation/default.yaml, `gate`): enough of its
   # pooled rollouts usable and their relative physics scores within the
-  # canonical's plus margins. A retrain is a new draw of its recipe; this
-  # keeps one that came out worse from becoming the canonical model
-  # unnoticed: the stage stays stale and dvc.lock has nothing fresh to
-  # commit. It reads metrics.json alone (`evaluate` rolled the model out),
-  # so neither the checkpoint nor the data is a dep.
+  # canonical's plus margins. A retrain that doesn't reproduce the last
+  # network is a new draw of its recipe; this keeps one that came out worse
+  # from becoming the canonical model unnoticed: the stage stays stale and
+  # dvc.lock has nothing fresh to commit. It reads metrics.json alone
+  # (`evaluate` rolled the model out), so neither the checkpoint nor the
+  # data is a dep.
   gate:
     cmd: >-
       uv run scripts/evaluation/gate_checkpoint.py export.dir=models/hankel_dmd

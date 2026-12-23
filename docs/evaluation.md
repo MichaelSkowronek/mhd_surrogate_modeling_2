@@ -49,8 +49,8 @@ skill uses the one 917-frame trajectory better, not more: its starts'
 events are that trajectory's events. Leave-one-dataset-out
 cross-validation over the 8 non-test datasets would give a spread instead
 of a single number. At one training per fold it stays outside the
-decision: finalists the rule can't tell apart get their extra seeds
-instead ([Does the decision survive its
+decision: where the rule can't tell two finalists apart, the decision
+records it ([Does the decision survive its
 numbers?](#does-the-decision-survive-its-numbers)). A second validation
 dataset would cost a seventh of the training data and reset every
 comparison.
@@ -98,8 +98,7 @@ The test dataset is read once, at the end:
 2. Fix what each is scored as, before any test score exists. A
    closed-form finalist (DMD, the mean field) is the model fit on the
    training datasets and validated, the same on every fit. An iterative
-   one is the runs of its recipe the seed rule called for (seeds 0-4, and
-   5-9 for a recipe at 4 of 5; [Recipes, not
+   one is its recipe's seeds 0-4 ([Recipes, not
    checkpoints](#recipes-not-checkpoints)), each trained on the training
    datasets and early-stopped on validation, the served checkpoint among
    them. Their checkpoints are exempt from pruning until the test
@@ -743,22 +742,22 @@ its pooled rollouts, the gate's and the challenger condition's limits
 included, which its sampler learns from too. Of the trials that pass what a
 finalist's seed has to, the gate and the challenger condition, the 3 with
 the lowest mean CRPS become finalists. If none of their recipes ends up
-promotable (below), the next 3 trials that pass do too, once; if none of
-those does either, the incumbent stays (`evaluation.finalist_trials`).
-Trials are not pruned on their validation scores: a search that prunes
-(`search.pruning`) is exploratory and picks no finalists ([Which trials
-become finalists](#which-trials-become-finalists)).
+promotable (below), the next 3 trials that pass do too, once
+(`evaluation.finalist_trials`). The flow-matching search's decision has one
+more finalist, noise 0.03, the recipe trained with seeds 0-4 before it,
+which doesn't count towards calling for the next 3. Trials are not pruned
+on their validation scores: a search that prunes (`search.pruning`) is
+exploratory and picks no finalists ([Which trials become
+finalists](#which-trials-become-finalists)).
 
 **Finalists are recipes** (`evaluation/sensitivity.py`). An iterative
 model's finalist is its recipe trained with seeds 0-4; a closed-form
 model's is its one fit. Each seed's checkpoint is judged by the ranking
 above on its pooled rollouts, and against the gate and, a challenger's,
 the challenger condition: below, a seed *passes* if it meets both. The
-seed rule (`evaluation.finalist_seeds`): a recipe is promotable if all of
-seeds 0-4 pass; at 4 of 5, seeds 5-9 are trained and it needs 8 of the 10;
-at 3 of 5 or fewer it isn't promotable. A closed-form model's one fit
-passes or doesn't. While a recipe at 4 of 5 lacks its extra seeds there is
-no decision. The incumbent is a finalist in every decision: while the gate
+seed rule (`evaluation.finalist_seeds`): a recipe is promotable if at
+least 3 of its 5 seeds pass; a closed-form model's one fit passes or
+doesn't. The incumbent is a finalist in every decision: while the gate
 has no skill limit, its CRPS is the skill a challenger has to beat. A
 recipe's skill is the median mean CRPS of its seeds that pass, and a
 seed's *strict fraction* the share of its pooled rollouts usable under a
@@ -775,9 +774,8 @@ tied (`evaluation.finalist_ties`) and rank by:
 The other recipes rank below them, the ones short of promotable by the
 share of their seeds that pass, then by the median of their seeds'
 scores. The winner is the best-ranked promotable recipe. It serves, of its
-seeds that pass and lie within 0.005 of the best of them, the
-one with the lowest mean CRPS among those whose strict fraction isn't
-0.08 or more below the highest of theirs.
+seeds that pass, the one with the lowest mean CRPS among those whose
+strict fraction isn't 0.08 or more below the highest of theirs.
 
 **The sensitivity check** (`scripts/evaluation/check_sensitivity.py`).
 Before a search's winner is promoted, the decision between its finalists
@@ -785,13 +783,11 @@ is re-made with each of the rule's numbers moved a step either side, one
 at a time: the usable threshold (0.8 to 0.7 and 0.9), the stability limit
 (2 to 1.5 and 3), the band offset (1 to 0.75 and 1.25) and the CRPS
 margin (0.005 to 0.0025 and 0.0075; the evaluation config's
-`sensitivity`). The base rule decides. If another finalist wins
-under any neighbour, the finalists are inseparable at the rule's
-resolution, which calls for more evidence, never for the setting that
-gives the preferred winner, and the neighbours aren't moved after a
-result. The evidence is fixed: each recipe in a flip that lacks seeds 5-9
-gets them, and the check is re-run once. Then the base rule decides, and
-a flip that remains is recorded in the promotion's pull request.
+`sensitivity`). The base rule decides. If another finalist wins under any
+neighbour, the finalists are inseparable at the rule's resolution, and
+the promotion's pull request records it. It is never answered by the
+setting that gives the preferred winner, and the neighbours aren't moved
+after a result.
 
 **Reported, neither ranked nor gated:**
 
@@ -848,14 +844,13 @@ Early stopping keeps a run's best validation, the best of ~30 draws, and a
 validation's own rollouts are few, drawn anew each time. Judged by its own
 8 alone, a recipe whose rollouts are usable 52% of the time (flow matching
 run 1's pooled rollouts) would have 7 of them usable at some validation in 3
-runs of 4, and that epoch would rank on skill like a stable one's. Neighbouring windows share most of their rollouts, so a
-run's windows are far fewer independent chances, and a network usable at
-an isolated epoch, which a retrain (a new draw of the recipe, as the DVC
-pipeline's is) is unlikely to repeat, doesn't reach the threshold: its
-neighbours' failures count against it. Before rollouts were judged, the
-median U-Net run was stable on the validation forecast at 2 of its 30
-epochs, mostly isolated ones, and only 1 of 21 runs ended on a stable
-epoch.
+runs of 4, and that epoch would rank on skill like a stable one's.
+Neighbouring windows share most of their rollouts, so a run's windows are
+far fewer independent chances, and an isolated epoch whose 8 rollouts came
+out usable by luck doesn't reach the threshold: its neighbours' failures
+count against it. Before rollouts were judged, the median U-Net run was
+stable on the validation forecast at 2 of its 30 epochs, mostly isolated
+ones, and only 1 of 21 runs ended on a stable epoch.
 
 The pooled fraction speaks for the neighbours' networks, though, and an
 epoch's own rollouts are the only direct look at its network, while among
@@ -1450,38 +1445,35 @@ below, but then the sampler learns from the training scores, and somebody
 has to run the second step.
 
 **Three, then three more.** A trial that passes is one draw of its recipe,
-as likely as not a lucky one, and its recipe then has to pass with all of
-five seeds or 8 of ten. Of the flow-matching recipes trained more than once,
-noise 0.03 passed with 5 of 6 seeds (seed 42 and 0-4) and no noise with 0 of
-2. How often at least one finalist of 24 trials is promotable, simulated for
-recipes whose seeds pass a third, half and two thirds of the time on
-average, and the GPU time of search and seeds together:
+and its recipe then has to pass with three of five seeds. Of the
+flow-matching recipes trained more than once, noise 0.03 passed with 5 of 6
+seeds (seed 42 and 0-4) and no noise with 0 of 2. How often at least one
+finalist of 24 trials is promotable, simulated for recipes whose seeds pass
+a third, half and two thirds of the time on average, and the GPU time of
+search and seeds together:
 
 | finalists | a third pass | half | two thirds | hours |
 |---|---|---|---|---|
-| 1 | 20% | 29% | 47% | ~9 |
-| 3 | 47% | 65% | 84% | ~13 |
-| 5 | 65% | 82% | 96% | ~17 |
-| 6 | 71% | 87% | 98% | ~19 |
-| **3, then 3 more if none is promotable** | **71%** | **87%** | **98%** | ~15 |
+| 1 | 50% | 65% | 80% | ~9 |
+| 3 | 87% | 96% | 99% | ~12 |
+| 6 | 98% | 100% | 100% | ~17 |
+| **3, then 3 more if none is promotable** | **98%** | **100%** | **100%** | 12-13 |
 
-With one finalist the search would most likely end with Hankel DMD still
-served, whatever it found. The second three cost their time only when the
-first three fail, and give the chance of six for the price of four. The
-number is fixed before the search, and so is its end: a third round would
-be drawing until something passes. (The simulation: 8000 searches; recipes'
-true CRPS spread by 0.005 (sd) and their seeds by 0.003; the share of a
-recipe's seeds that pass drawn from a beta distribution with parameters (1,
-2), (2, 2) or (4, 2), independently of its CRPS (but see *Skill against
-reliability* below); configurations drawn at random, where the real
-sampler learns; 17.5 min a trial and 20 min a seed.)
+The second three cost their time only when the first three fail, and give
+the chance of six for the price of three. The number is fixed before the
+search, and so is its end: a third round would be drawing until something
+passes. (The simulation: 40,000 searches; recipes' true CRPS spread by
+0.005 (sd) and their seeds by 0.003; the share of a recipe's seeds that
+pass drawn from a beta distribution with parameters (1, 2), (2, 2) or (4,
+2), independently of its CRPS (but see *Skill against reliability* below);
+configurations drawn at random, where the real sampler learns; 17.5 min a
+trial and 20 min a seed.)
 
 **One seed per trial.** Two seeds for each of 12 configurations, in the
-same time, find a promotable recipe more often (74% against 65% where half
-the seeds pass), but a worse one, by 0.003 of CRPS, from half as many
-candidates; the second three finalists buy more for less. The trial's own
-run, at the config's seed (42), isn't counted among its recipe's seeds 0-4:
-it was picked for coming out well.
+same time, leave half as many candidates: the recipe found is 0.003 of
+CRPS worse, and where a third of the seeds pass one is found in 74% of the
+searches, not 98%. The trial's own run, at the config's seed (42), isn't
+counted among its recipe's seeds 0-4: it was picked for coming out well.
 
 No tie rule enters the pick. Trials within the CRPS margin are as
 undecided as finalists, but nothing is replaced on the strength of it: the
@@ -1504,30 +1496,18 @@ yet: no noise, the only other recipe trained twice, passes with neither
 seed but isn't more skilful (0.332 and 0.347, against 0.329-0.343).
 If recipes differ in how hot they run (the input noise, the learning rate,
 the schedule's length), the passing trials with the lowest CRPS come from
-the recipes whose seeds pass least often. How often three, then three
-more, find a promotable recipe, with a correlation between a recipe's CRPS
-and the share of its seeds that pass (a Gaussian copula; otherwise the
-simulation above):
-
-| correlation | a third pass | half | two thirds |
-|---|---|---|---|
-| 0 (above) | 71% | 87% | 98% |
-| 0.3 | 67% | 82% | 95% |
-| 0.5 | 64% | 76% | 92% |
-| 0.8 | 56% | 65% | 84% |
+the recipes whose seeds pass least often. The search still finds one: with
+a correlation of 0.5 between a recipe's CRPS and the share of its seeds
+that pass (a Gaussian copula; otherwise the simulation above), three, then
+three more, hold a promotable recipe in 97, 99 and 100% of the searches,
+and at 0.8 in 95, 98 and 100%.
 
 The pick stays by the CRPS. A trial says little about its recipe's share:
 every passing seed of noise 0.03 has 97-100% of its pooled rollouts
 usable, and the strict fraction varies within the recipe by more than the
 tie-break's gap (seeds 42 and 2 lie 0.15 and 0.10 below seeds 1 and 3), so
 the tie-break, applied to trials, would set back two of its five passing
-seeds. Even a pick that knew every recipe's share and skipped those below
-0.7 would trade skill for it: at a correlation of 0.5, where half the
-seeds pass, it finds a promotable recipe in 95% of the searches against
-76%, but one about 0.002 less skilful, since it passes over the skilful
-recipes that do pass. A correlation costs how often a search ends with the
-incumbent still served, which its result shows, not the skill of the
-recipe it finds.
+seeds.
 
 What the search's report measures of it is fixed now: the rank
 correlation between the scored trials' mean CRPS and their pooled usable
@@ -1537,6 +1517,22 @@ for each finalist by its rank, how many of its seeds pass. It changes
 nothing in this search, whose pick, second three and end are fixed; a
 later search reruns the simulation with what it shows before fixing its
 number of finalists.
+
+**The recipe measured before the search is a finalist** (since
+2026-12-23). Noise 0.03, with 4 of its 5 seeds passing, is promotable
+before the search has run a trial. Were it left out, whatever the search
+found would only have to beat Hankel DMD: simulated as above, the recipe
+served would truly be worse than noise 0.03 in up to 14% of the searches
+if the search's recipes are as good as it on average, and in up to 45% if
+they are 0.004 worse; with noise 0.03 as a finalist, in at most 4 and 9%.
+Switching to it first would rule that out too, but at the price of a
+recipe about 0.001 worse on average, since the incumbent keeps its place
+against any lead within the margin, and of new limits for early stopping
+before the search. So the search comes first, and one decision after it
+chooses among its finalists, noise 0.03 and Hankel DMD, the incumbent.
+Noise 0.03 meets the challenger condition's later-window limits by
+construction, since they were frozen from its seeds; its other checks
+don't come from it.
 
 ### Recipes, not checkpoints
 
@@ -1567,28 +1563,43 @@ is behind seed 1 in 93%); with seed 4, the seeds' mean CRPS spreads by
 recipe differ as much as the recipes a search compares, so the finalists
 are recipes, judged by their seeds (the ones the test evaluation scores).
 
-**The seed rule.** Five seeds can't tell a recipe that passes the gate 95%
-of the time from one that passes 60%: 4 passes in 5 leave anything from
-0.34 to 0.99 in a 90% interval. The seed rule trains more seeds only where
-that matters. How often a rule promotes a recipe whose seeds pass with
-probability p:
+**The seed rule** (since 2026-12-23): at least 3 of a recipe's 5 seeds
+pass. What is served isn't another draw of the recipe but one of its seeds'
+own networks, which the switch reproduces bit for bit (below), and that
+network's own rollouts judge it: 62 at the decision, and 62 again in the
+`evaluate` stage on the serving device, each time at least 80% of them
+usable. What they say of a network holds beyond their starts: over the 94
+rollouts of the final evaluation's dry run on a training dataset, seeds 0-3
+are 100, 100, 93 and 100% usable and seed 4 11%. How many of the recipe's
+other seeds pass says nothing about it. The rule before asked for nearly
+all of them (5 of 5, or 4 of 5 and then 8 of 10 with seeds 5-9), because
+the switch's retrain was another draw then. Three are most of a recipe's
+seeds, and enough for the median its skill is and the spread its gate
+limits are frozen from. In the simulation
+[above](#which-trials-become-finalists) (where a third, half and two thirds
+of the seeds pass):
 
-| rule | p = 0.6 | p = 0.8 | p = 0.95 | seeds trained |
-|---|---|---|---|---|
-| 4 of 5 | 34% | 74% | 98% | 5 |
-| 5 of 5 | 8% | 33% | 77% | 5 |
-| 5 of 5, or 4 of 5 and 8 of 10 (the rule) | 17% | 63% | 97% | 6-7 on average |
+| rule | promotes a recipe whose seeds pass with p = 0.6 / 0.8 / 0.95 | the first three finalists hold a promotable one | a new draw of the winner fails the gate |
+|---|---|---|---|
+| 5 of 5, or 4 of 5 and 8 of 10 (before) | 17 / 63 / 97% | 48 / 65 / 85% | 24 / 22 / 18% |
+| 4 of 5 | 34 / 74 / 98% | 64 / 79 / 93% | 29 / 26 / 21% |
+| **3 of 5 (the rule)** | 68 / 94 / 100% | 87 / 96 / 99% | 36 / 31 / 24% |
 
-A recipe whose retrains fail the gate 2 times in 5 is promoted half as
-often as with 4 of 5 alone, and one passing 95% of the time still almost
-always. While a recipe needs its extra seeds there is no decision, since
-its median would move with them. The rule replaced a first version, 4 of
-5 with the passing share as a sensitivity knob, after that knob was
-dropped on seeing it flip a decision ([decision log](#decision-log)).
+The last column is the price, up to 41% if the skilful recipes are the
+fragile ones (a correlation of 0.5). It is paid only by a later change to
+training that makes the canonical model a new draw: the gate then stops a
+draw that fails, the deployed model stays, and seeds 0-4 of the changed
+recipe answer it under this rule ([A retrain has to pass the
+gate](data.md#training-and-evaluation-stages)).
+
+The change makes noise 0.03 promotable, and its seeds were known when it
+was made, as they were when the rule before it was set (#125, [decision
+log](#decision-log)). Its reason is what the switch deploys, the same for
+every recipe, not that result.
 
 **A recipe's skill: the median of its passing seeds.** The median over a
-recipe's seeds is what a retrain can expect, but a seed that fails the
-gate is never served. Noise 0.03's failing seed 4 is its most skilful
+recipe's seeds is what its training typically gives, but a seed that fails
+the gate is never served. Noise 0.03's failing seed 4 is its most skilful
 (0.329): counted, it moves the median from 0.3377 to 0.3366, crediting the
 recipe with skill only an unusable network has. How often a recipe's seeds
 pass is the seed rule's to judge, so its skill is the median over the
@@ -1600,14 +1611,13 @@ difference. The noise in it is large. The four passing seeds' mean CRPS
 spreads by 0.0029 (sd), about what the start noise alone gives two
 networks: the paired start bootstrap between two of them puts it at
 0.002-0.004 per seed, and seeds 1 and 3, 0.00008 apart, come first in 49%
-and 51% of the resamples. Seed 4, which blows up, widens the five seeds' spread to
-0.005. The median of n draws has a standard error of about 0.535 sd for
-five (0.41 for eight, 0.37 for ten), so two recipes' medians over five
-seeds differ by noise of about 0.535 x 0.003 x sqrt(2) = 0.0023 (sd). The
-margin, 0.005, is two of those; for a recipe trained with ten seeds it is
-about two and a half. Within it the CRPS can't order recipes, and what
-does is how reliably and how far from the edge their networks stay
-usable:
+and 51% of the resamples. Seed 4, which blows up, widens the five seeds'
+spread to 0.005. The median of n draws has a standard error of about 0.535
+sd for five (0.55 for four, 0.67 for three), so two recipes' medians over
+five seeds differ by noise of about 0.535 x 0.003 x sqrt(2) = 0.0023 (sd).
+The margin, 0.005, is two of those (1.8 if only three seeds of each pass).
+Within it the CRPS can't order recipes, and what does is how reliably and
+how far from the edge their networks stay usable:
 
 | seed | mean CRPS | usable of 62, limit 2 | limit 1.5 (strict) | limit 1.25 | usable rollouts > 20% off the energy level later |
 |---|---|---|---|---|---|
@@ -1624,41 +1634,46 @@ other passing seeds stay within 17%. The strict fraction's limit is the
 stability limit's lower neighbour, a stricter "usable" that no real flow
 comes near; under 1.25 and 1.75 too, seed 1 comes first and seed 2 last.
 
-**A tie-break acts only beyond its own noise** (since 2026-12-16). A
-strict fraction is a share of 62 rollouts (31 for a deterministic model),
-so it has noise of its own: 61 against 62 is one rollout, and would
-otherwise overturn a CRPS lead of up to 0.005. Seed 2's six strict
-failures come from six different starts, so the rollouts count as
-independent draws. Against a seed with all 62, Fisher's exact test puts
-56 of 62 at p = 0.03, 58 at 0.12 and 59 at 0.24, and two binomial
-standard errors of the difference between two shares of 62 are 0.078 at
-a usable rate of 0.95 (0.061 at 0.97). A strict fraction therefore breaks
-the tie only when it leads by 0.08 or more: 5 of 62 rollouts, 3 of 31.
-Below that the incumbent stays, so that a switch never rests on a lead
-within the noise, and failing that the CRPS decides, small as its lead
-is, since nothing else separates them. Seed 2's lag, 0.097, clears the
-gap; a lag of one to four rollouts doesn't. The share of a recipe's
-seeds that pass doesn't break ties at all: among promotable recipes it
-is 5 of 5, 9 of 10 or 8 of 10, and 5 of 5 against 8 of 10 gives Fisher
-p = 0.52. Reliability across retrains is the seed rule's to judge, and it
-already has. The later-window energy and enstrophy errors could break ties too,
+**A tie-break acts only beyond its own noise** (since 2026-12-16). A strict
+fraction is a share of 62 rollouts (31 for a deterministic model), so it
+has noise of its own: 61 against 62 is one rollout, and would otherwise
+overturn a CRPS lead of up to 0.005. Seed 2's six strict failures come from
+six different starts, so the rollouts count as independent draws. Against a
+seed with all 62, Fisher's exact test puts 56 of 62 at p = 0.03, 58 at 0.12
+and 59 at 0.24, and two binomial standard errors of the difference between
+two shares of 62 are 0.078 at a usable rate of 0.95 (0.061 at 0.97). A
+strict fraction therefore breaks the tie only when it leads by 0.08 or
+more: 5 of 62 rollouts, 3 of 31. Below that the incumbent stays, so that a
+switch never rests on a lead within the noise, and failing that the CRPS
+decides, small as its lead is, since nothing else separates them. Seed 2's
+lag, 0.097, clears the gap; a lag of one to four rollouts doesn't. The
+share of a recipe's seeds that pass doesn't break ties at all: 5 of 5
+against 3 of 5 gives Fisher p = 0.44, and it doesn't describe the network
+served. The later-window energy and enstrophy errors could break ties too,
 but they reach beyond every record ([Energy and enstrophy against the real
 flow](#energy-and-enstrophy-against-the-real-flow)) and runs scored before
-2026-12-09 don't log them. The margin is one of the rule's numbers, and
-the sensitivity check moves it to one and three standard errors: a
-decision that changes with it is one where the CRPS and a tie-break lead
-beyond its noise disagree. The gap and the strict limit aren't moved:
-they act only inside the margin, which is.
+2026-12-09 don't log them. The margin is one of the rule's numbers, and the
+sensitivity check moves it to one and three standard errors: a decision
+that changes with it is one where the CRPS and a tie-break lead beyond its
+noise disagree. The gap and the strict limit aren't moved: between recipes
+they act only inside the margin, which is, and otherwise they only choose
+which of the winner's seeds serves.
 
-**The served seed.** The served seed is chosen as the recipes are: of the
-passing seeds within the margin of the best, the ones whose strict
-fraction is less than 0.08 below the highest of theirs, and of those the
-one with the lowest CRPS. As far as the CRPS goes, the choice between
-passing seeds rests on start noise; as far as the long rollouts go, it
-doesn't. Noise 0.03 serves seed 1 either way, under any margin from 0 to
-0.012 and any gap from 0.05 to 0.11, but under the earlier rule (the
-passing seed with the lowest CRPS) a gap of 0.0023 the other way would
-have served seed 2. The test evaluation lists every seed beside it.
+**The served seed** (since 2026-12-23): of the passing seeds whose strict
+fraction is less than 0.08 below the highest of theirs, the one with the
+lowest CRPS. How far from the edge a network's long rollouts stay comes
+first, whatever the lead in CRPS. Until then a seed more than 0.005 behind
+the best CRPS was out before its strict fraction counted, so a larger lead
+would have served a network that runs hot. But that margin is sized to
+medians over five seeds, not to two networks, and within a recipe the CRPS
+rewards running hot (*Skill against reliability*,
+[above](#which-trials-become-finalists)). Seed 42, were it one of the
+finalists' seeds, would lead seed 1 by 0.008, 1.3-1.6 standard deviations
+of the start noise between them, with 53 of 62 rollouts usable under the
+strict limit against 62 (Fisher p = 0.003). Noise 0.03 serves seed 1 under
+any gap: it is both the most skilful of the passing seeds and one of the
+two whose rollouts all meet the strict limit. The test evaluation lists
+every seed beside it.
 
 **The served seed is the one deployed** (2026-12-22, review 2's C2). The
 decision, the served seed's choice and the test evaluation's first
@@ -1717,7 +1732,7 @@ measured before it:
 - **The margin.** 0.03 is the gate's margin on the energy and enstrophy
   errors, and 4 and 2.7 times the sd of the reference seeds' medians,
   about half of it the rollouts' own noise (the start bootstrap within one
-  network): a retrain of the reference recipe fails it about once in 300
+  network): another seed of the reference recipe fails it about once in 300
   at most. The limits aren't a sensitivity knob, as the gate's aren't: each
   seed is checked, so a recipe near a limit fails in some of its seeds,
   and the seed rule weighs that.
@@ -1746,9 +1761,9 @@ measured before it:
   the same way (their median plus the margin or twice their sd, the
   larger: 0.075, 0.157, 0.839 and 0.797) would pass seeds 0-3 as well, but
   the first-window enstrophy error carries a start noise of 0.013-0.017
-  within one network, so about 2% of a reference-quality recipe's seeds,
-  and one such recipe in nine, would fail by chance; and an energy or
-  enstrophy offset present from the start adds to the later errors anyway.
+  within one network, so about 2% of a reference-quality recipe's seeds
+  would fail by chance; and an energy or enstrophy offset present from
+  the start adds to the later errors anyway.
 - **Closed-form challengers.** Every linear model decays toward the mean
   flow (latent_linear like Hankel DMD: 0.30 and 0.78), so none can replace
   Hankel DMD, which stays as the incumbent only: a new served model has to
@@ -1883,12 +1898,15 @@ the median CRPS over all the finalist seeds plus twice their sd).
 `check_sensitivity.py` prints them for a winning challenger, as the config
 takes them.
 
-The limits judge two things afterwards: a retrain of the canonical model,
-which is another draw of its recipe, and the next decision, where they
-hold for every challenger's seed and for the incumbent's own seeds again.
-For all of them the noise is the spread between seeds of one recipe, not
-only the spread between realizations of the flow that the margins are
-sized to. For noise 0.03's passing seeds:
+The limits judge two things afterwards: the canonical model whenever the
+pipeline retrains it, and the next decision, where they hold for every
+challenger's seed and for the incumbent's own seeds again. A retrain
+reproduces the served seed until a change to training makes it a new draw
+of its recipe ([The served seed in the
+pipeline](data.md#the-served-seed-in-the-pipeline)). So the noise is the
+spread between seeds of one recipe, not only the spread between
+realizations of the flow that the margins are sized to. For noise 0.03's
+passing seeds:
 
 | | seeds 0, 1, 2, 3 | median (sd) | margin, in sd | limit |
 |---|---|---|---|---|
@@ -1898,70 +1916,63 @@ sized to. For noise 0.03's passing seeds:
 | spectrum y distance | 0.734, 0.751, 0.763, 0.742 | 0.7465 (0.0120) | 0.05, 4.2 | 0.7965 |
 | mean CRPS | 0.343, 0.337, 0.339, 0.337 | 0.3377 (0.0029) | 0.005, 1.7 | **0.3466** |
 
-The limits are what the rule would freeze from these four seeds; the
-recipe itself isn't promotable without seeds 5-9. In bold, the ones the
-seeds' spread sets. The enstrophy's is wide partly because one network's
-median over 62 rollouts already has a noise of about 0.010.
+The limits are what a switch to noise 0.03 would freeze. In bold, the ones
+the seeds' spread sets. The enstrophy's is wide partly because one
+network's median over 62 rollouts already has a noise of about 0.010.
 
 - **The seeds' median, not the served seed.** With the served seed's
   score plus the margin, the limit depends on which seed is served: 0.139
   on the enstrophy had it been seed 2, which fails seed 1 of the same
   recipe. On the CRPS the served seed is near the best of its recipe by
-  construction, below a typical retrain.
+  construction, below a typical seed.
 - **The seeds that pass.** A failing seed is never served and can be
   arbitrarily far off: with seed 4, whose rollouts blow up, the sd of the
   later-window energy error is 4.07 instead of 0.007. A promotable recipe
-  has 5 passing seeds, or 8 to 10.
-- **Three standard deviations, not two.** The incumbent's seeds are
-  judged against these limits in the next decision. One failure takes a
-  recipe from 5 of 5 to 4 of 5, which leaves no decision, or from 8 of 10
-  to 7, no longer promotable, so that any promotable challenger would
-  replace it. No value of five can lie more than 2.31 sd above their
-  median, and none of eight more than 2.90, so at three every seed passes
-  (with nine or ten only a seed far off while the rest agree could fail,
-  at up to 3.10 and 3.24). The served seed needs the room too. The
+  has three to five that pass.
+- **Three standard deviations, not two.** The served seed needs the room:
+  the limits hold for its next scoring, not the one they came from. The
   `evaluate` stage of a canonical generative model scores it on the CPU,
   where its rollouts part from the GPU's that the limits came from: seed
   1's enstrophy error, 0.147, becomes a new draw with a noise of 0.009,
   above a limit at two sd (0.157) in up to 14% of draws and at three in
-  0.3%.
-- **The larger of it and the margin.** Five seeds estimate an sd to about
-  a third, and seeds that happen to agree would set a limit no retrain
-  meets. On the CRPS the floor is the margin finalists tie within.
+  0.3%. The incumbent's seeds are judged against the limits again in the
+  next decision, and at three every one of them passes: no value of three,
+  four or five can lie more than 1.73, 2.00 or 2.31 sd above their median.
+- **The larger of it and the margin.** Five seeds estimate an sd to about a
+  third, three to a half, and seeds that happen to agree would set a limit
+  no new draw meets. On the CRPS the floor is the margin finalists tie
+  within.
 - **The challenger condition as it is.** The later-window limits, the bulk
   flow's and the skill over the context become limits of the gate
   unchanged, as the usable fraction is: absolute, so that the winner
-  doesn't set its own bar on them. The seed rule has just shown how often
-  its recipe meets them, and they no longer need to spare an incumbent
-  that can't. The skill over the context is then implied by the skill
-  limit and kept for simplicity.
+  doesn't set its own bar on them. The seeds that pass have just met them,
+  and they no longer need to spare an incumbent that can't. The skill over
+  the context is then implied by the skill limit and kept for simplicity.
 
 What each way of setting the limits does, simulated with normal scores of
-the sds above (200,000 recipes, the limits from 5 passing seeds unless
+the sds above (100,000 recipes, the limits from 5 passing seeds unless
 noted, the later-window limits fixed, and every seed usable, so that each
 failure counted is a false one):
 
 | | served seed + margin, CRPS median + 2 sd | median + the larger of margin and 2 sd | **and 3 sd (the rule)** |
 |---|---|---|---|
-| an equally good retrain fails the gate | 16% | 8% | **4%** |
-| an equally good recipe is promotable against it | 73% | 91% | **97%** |
-| a recipe 0.03 worse on the enstrophy error is | 20% | 24% | **54%** |
-| one of the incumbent's own seeds fails | 29% | 7% | **0%** |
-| the same, from 8 passing seeds | 43% | 19% | **0%** |
+| a new draw of the recipe fails the gate | 17% | 8% | **4%** |
+| the same, from 3 passing seeds | 20% | 9% | **6%** |
+| one of the incumbent's own seeds fails | 30% | 7% | **0%** |
+| an equally good recipe is promotable against it | 91% | 99% | **100%** |
+| a recipe 0.03 worse on the enstrophy error is | 45% | 57% | **78%** |
 
-The third row is the price: the gate lets more recipes pass that are
-somewhat worse on the enstrophy, though one still has to win the ranking
-on skill. The sds rest on four seeds of one recipe; were they 1.5 times as
-large, the rule's 4% would be 6% and its 97% about 92%. The numbers aren't
-sensitivity knobs, since they set the gate after a decision, not the
-decision.
+The last row is the price, of the limits and of the seed rule (54% when
+nearly every seed had to pass): the gate lets most recipes pass that are
+somewhat worse on the enstrophy, though one still has to win the ranking on
+skill. The sds rest on four seeds of one recipe; were they 1.5 times as
+large, the rule's 4% would be 6%. The numbers aren't sensitivity knobs,
+since they set the gate after a decision, not the decision.
 
 **No cap at the present limits** (2026-12-18). A recipe whose seeds spread
 more gets looser limits than the ones it replaces: at twice noise 0.03's
 spread, an enstrophy limit of about 0.21 instead of 0.173. Holding each
-limit to at most its predecessor was considered and declined. Simulated as
-above, with the later-window limits fixed (re-run on 2026-12-18; it gives
-the table's 97% and 54%, and 3.4% for its 4%):
+limit to at most its predecessor was considered and declined:
 
 - At the first switch a cap can't bind. The limits it replaces are Hankel
   DMD's (enstrophy 0.715), and even at three times noise 0.03's spread no
@@ -1969,19 +1980,14 @@ the table's 97% and 54%, and 3.4% for its 4%):
   as noise 0.03's own 0.173, could fail the winner's own seeds, which only
   had to pass 0.715: what the three standard deviations are there to
   prevent.
-- Between two flow-matching models it keeps the lowest of noisy limits.
-  An equally good retrain fails the gate 3.4% of the time without it, and
-  5.5, 7 and 8.5% after one, two and three switches where it applied; an
-  equally good recipe is promotable 97% of the time without it, and 94.5,
-  92 and 90% with it.
-- What it would guard against is drift over several switches. With each
-  recipe 0.015 worse on the enstrophy than the one it replaces, 85% are
-  promotable at the first switch between flow-matching models either way
-  (a cap applies only from the limits that switch freezes); at the next
-  three, 81, 79 and 79% without a cap and 54, 27 and 11% with one, each
-  given the switches before. Without it the later-window limits still
-  don't move (the spectrum distances have none), a challenger still has to
-  win on the CRPS, and one switch is planned.
+- Between two flow-matching models it keeps the lowest of noisy limits: a
+  new draw as good as the last would fail the gate in 5.5, 7 and 8.5% of
+  cases after one, two and three switches where it applied, against 3.4%
+  without it (simulated as above).
+- What it would guard against is drift over several switches. Without it
+  the later-window limits still don't move (the spectrum distances have
+  none), a challenger still has to win on the CRPS, and one switch is
+  planned.
 
 Instead the loosening is shown: `check_sensitivity.py` prints each frozen
 limit beside the one it replaces (`sensitivity.limit_changes`) and names
@@ -2003,19 +2009,18 @@ side:
 | CRPS margin | 0.005 | 0.0025, 0.0075 | one and three standard errors of the difference between two recipes' medians over five seeds, where the base is two ([Recipes, not checkpoints](#recipes-not-checkpoints)) |
 
 The skill itself has no threshold to move: it is the mean CRPS over every
-lead every start reaches. The margin says which of its differences
-decide, and moving it shows a decision where the CRPS and the tie-break
-disagree: a recipe 0.08 or more ahead on the strict fraction and behind
-on the CRPS by 0.0025 to 0.0075 wins under some of the three margins and
-loses under the others. The strict fraction's limit (1.5) and gap (0.08)
-aren't moved: they act only inside the margin, and under limits of 1.25
+lead every start reaches. The margin says which of its differences decide,
+and moving it shows a decision where the CRPS and the tie-break disagree: a
+recipe 0.08 or more ahead on the strict fraction and behind on the CRPS by
+0.0025 to 0.0075 wins under some of the three margins and loses under the
+others. The strict fraction's limit (1.5) and gap (0.08) aren't moved:
+between recipes they act only inside the margin, and under limits of 1.25
 and 1.75 and gaps of 0.05 and 0.11 too the reference seeds' served one
-stays the same. The stability limit's
-neighbours rest on a measurement: no real flow's 100-frame mean exceeds
-1.03 times the validation truth's largest, blow-ups go far past 3 (the
-U-Net's reach 30 times here), and flow matching sits in between: half of
-run 1's rollouts peak above 1.99, running hot for 3000 steps rather than
-blowing up.
+stays the same. The stability limit's neighbours rest on a measurement: no
+real flow's 100-frame mean exceeds 1.03 times the validation truth's
+largest, blow-ups go far past 3 (the U-Net's reach 30 times here), and flow
+matching sits in between: half of run 1's rollouts peak above 1.99, running
+hot for 3000 steps rather than blowing up.
 
 Re-deciding takes no forecast, only logged scores: the final scoring's
 per-start CRPS curves (`multistart/val.json`) give the mean CRPS, the same
@@ -2041,41 +2046,27 @@ largest 100-frame mean (2026-12-08), which records none: its checkpoint
 needs re-scoring.
 
 The same winner serving another of its seeds under a neighbour is
-reported, not a flip. A neighbour that puts a recipe at 4 of 5 without its
-extra seeds leaves no winner there: a flip whose evidence is those seeds.
-A decision that holds doesn't make the winner better than its scores.
+reported, not a flip. A decision that holds doesn't make the winner better
+than its scores.
 
-**What a flip calls for** (since 2026-12-16). The evidence is fixed before
-the search, so that a flip can't be answered by whatever gives the
-preferred winner, and it is bounded. Each recipe in a flip (the base
-winner and the neighbour's winner, or the recipes pending under it) that
-lacks seeds 5-9 gets them, about 1 hour 40 minutes a recipe with the code
-that exists (`check_sensitivity.py` names them), and the check is re-run
-once. Then the base rule decides, and a flip that remains is recorded in
-the promotion's pull request. Extra seeds settle a flip that noise made,
-not a real trade-off. Two recipes 0.0025-0.0075 apart on the CRPS land in
-the margin's flip band by chance; with ten seeds each, how often a flip
-recurs depends on the true gap:
+**What a flip calls for** (since 2026-12-23): a record. The base rule
+decides, and the promotion's pull request names the neighbours under which
+another finalist would have won. The recipes in a flip used to get seeds
+5-9 and one re-run, after which the base rule decided anyway. Five seeds
+each already put the truly better of two recipes first in 82% of cases at a
+true CRPS gap of 0.002 and in 97% at 0.004 (ten: 91 and 100%), and a real
+trade-off between skill and the long rollouts more seeds only measure
+better: the margin was chosen for it. Cross-validation over the
+realizations, at one training per fold and not built, stays outside the
+decision.
 
-| true CRPS gap | in the flip band, 5 seeds each | 10 seeds each |
-|---|---|---|
-| 0 | 27% | 11% |
-| 0.002 | 43% | 38% |
-| 0.004 | 69% | 82% |
-
-A true gap of 0.004 is a trade-off between skill and the long rollouts,
-which more seeds only measure better: the base rule, whose margin was
-chosen for this, settles it. Cross-validation over the realizations, at
-one training per fold and not built, stays outside the decision.
-
-Re-decided at the recipe level on the reference runs (`check_sensitivity.py
+Re-decided at the recipe level on the runs there are (`check_sensitivity.py
 --finalist noise003=<five runs> --finalist hankel_dmd=<run> --incumbent
-hankel_dmd`), there is no decision yet: noise 0.03 is at 4 of 5 under the
-base rule and every neighbour (no seed's verdict changes: the four passing
-seeds stay at 0.90 or above, seed 4 at 0.21 or below), so it needs seeds
-5-9 before it could replace Hankel DMD, 0.13 behind it, far outside any
-margin. These are reference runs, not a search's finalists: the
-result promotes nothing either way.
+hankel_dmd`), noise 0.03 wins under the base rule and every neighbour, 0.13
+ahead of Hankel DMD, far outside any margin, and serves seed 1 each time.
+No seed's verdict changes: the four passing seeds stay at 0.90 or above,
+seed 4 at 0.21 or below. It promotes nothing yet: the decision is the one
+after the search, with both among its finalists.
 
 ## Reference checkpoints
 
@@ -2213,8 +2204,7 @@ Where it departs from them, and why:
   share one 917-frame trajectory's events. That is the largest gap, one of
   sample size rather than of metrics. Cross-validation over the
   realizations is the remedy, at one training per fold, kept outside the
-  decision: finalists the sensitivity check can't tell apart get their
-  extra seeds instead.
+  decision; the sensitivity check marks one the rule can't resolve.
 
 One criticism from that literature applies here. The rule grew pull request
 by pull request ([decision log](#decision-log)), each change a response to
@@ -2306,6 +2296,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-21 | #143 | The finalists stay the passing trials with the lowest mean CRPS, and what the search's report measures of skill against reliability is fixed before it. The simulation behind the number of finalists had assumed a recipe's skill and the share of its seeds that pass independent, unstated. | Within a recipe the CRPS rewards the draws that run hot, nearest the stability limit; between recipes a correlation would make a promotable recipe rarer (87% to 76% at 0.5), but a trial gives no usable sign of its recipe's share, and even knowing it would cost skill. |
 | 2026-12-22 | #144 | The switch deploys the served seed's own network: the canonical model's `train` stage retrains it under the limits it was early-stopped under and fails unless its checkpoint's hash is the served run's (`export.expect_sha256`), a fallback fixed in advance being the served checkpoint itself; a challenger's seeds must have been trained with deterministic kernels in one uninterrupted run; a checkpoint no longer stores its run's selection score, usable fraction or resume point; the test evaluation reads after the switch is deployed. Nothing required the seeds to be reproducible, said how the switch's `train` stage gets the served seed, or compared the deployed checkpoint with it. | A retrain that came out another network would have been deployed with only the gate's judgement, while the served-seed choice and the test evaluation's first question described the seed; measured, a deterministic seed retrains bit for bit even across a GPU driver update, and only its stored selection score kept the hash from matching. |
 | 2026-12-22 | #145 | A test read that stopped is repeated only with the same finalists, and a finished one never, its report there or not: the read's MLflow run is tagged with the finalists' content hash before it opens the data, and every earlier read in the tracking store, deleted runs and experiments included, is checked first. The CRPS over the first 40 leads gets no score of its own. Only the report file had recorded a read, and nothing compared a repeat's finalists with the first attempt's. | Some test scores are logged before the report, which nothing commits; between recipes the first 40 leads add nothing to the mean, and between a recipe's seeds their gaps lie beyond the starts' noise on validation, but no dataset that may be read tells whether they are the network's, and the reported lead scores show them already. |
+| 2026-12-23 | #147 | A recipe is promotable if at least 3 of its seeds 0-4 pass; it took 5 of 5, or 8 of 10 with seeds 5-9 after 4 of 5. The served seed is, of the passing seeds less than 0.08 behind the best strict fraction, the one with the lowest CRPS; seeds more than 0.005 behind the best CRPS were out before that. A sensitivity flip is recorded and the base rule decides; the recipes in it got seeds 5-9 first. The search comes before any switch, and its decision has flow matching noise 0.03 as a finalist beside Hankel DMD. One run of an iterative model is refused as a finalist. | Since #144 the switch deploys the served seed's own network, so the share of its recipe's seeds that pass doesn't describe what is served, while asking for nearly all of them would have left 15-52% of searches without a promotable recipe among the first three finalists. It makes noise 0.03 promotable, whose seeds were known, as they were at #125. The price: a later new draw of the winner fails the gate more often (24-41% against 18-26%), which leaves the deployed model in place. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all

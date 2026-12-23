@@ -258,6 +258,22 @@ def test_a_rescored_seed_is_named_by_its_training_runs_seed(uri):
     ]
 
 
+def test_one_run_of_an_iterative_model_isnt_a_closed_form_fit(uri):
+    """A single run stands for a whole recipe only if it is a closed-form
+    fit, whose training logs no epoch it resumed at; one seed of an
+    iterative recipe is refused, also through a re-scoring of it."""
+    client = MlflowClient(uri)
+    fit, fit_model = trained(resumed=None)
+    seed, seed_model = trained(resumed=0.0)
+    rescored = evaluated(fit_model)
+
+    assert recipe_runs(client, "dmd", [fit]) == [("dmd", fit)]
+    assert recipe_runs(client, "dmd", [rescored]) == [("dmd", rescored)]
+    for run_id in (seed, evaluated(seed_model)):
+        with pytest.raises(ValueError, match="flow: run .* is one seed of an iterative model"):
+            recipe_runs(client, "flow", [run_id])
+
+
 def test_a_seed_trained_deterministically_in_one_run_is_reproducible(uri):
     client = MlflowClient(uri)
     run_id, model_id = trained()
