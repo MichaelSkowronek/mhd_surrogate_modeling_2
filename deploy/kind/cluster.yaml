@@ -6,6 +6,15 @@ apiVersion: kind.x-k8s.io/v1alpha4
 name: mhd
 networking:
   ipFamily: ipv4
+# Delete images no pod has used for 2 hours. kind turns the kubelet's image
+# cleanup off (imageGCHighThresholdPercent: 100), and every deployment
+# leaves a ~1.3 GB serving image behind. Why 2 hours: docs/serving.md,
+# "Kubernetes".
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    apiVersion: kubelet.config.k8s.io/v1beta1
+    imageMaximumGCAge: 2h
 nodes:
   - role: control-plane
     # kind v0.33.0's node image for Kubernetes 1.37.0, by digest.
