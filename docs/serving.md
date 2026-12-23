@@ -383,6 +383,24 @@ this.
 controller, was retired in March 2026, and a Gateway API controller would
 route a single service on a single machine.
 
+**Image cleanup.** Every deployment of a new image leaves the old one on
+the node (~1.3 GB unpacked), and kind turns the kubelet's cleanup off
+(`imageGCHighThresholdPercent: 100`: the threshold would measure the host's
+disk). After two months, 49 unused serving images took 62 GB.
+`deploy/kind/cluster.yaml` therefore sets `imageMaximumGCAge: 2h`: an image
+no pod has used for two hours is deleted, however full the disk is.
+- Two hours, because the kubelet counts from its own start and this machine
+  is shut down daily: of its last 39 sessions (median 4.7 h), 28 were long
+  enough for a limit of 2 h, 9 for 6 h and 1 for 12 h.
+- A rollback to a deleted image pulls it from GHCR again.
+- Only a new cluster reads `cluster.yaml`. A running one gets the setting
+  without being recreated, and its pods keep running:
+
+```bash
+docker exec mhd-control-plane sed -i 's/^imageMaximumGCAge: .*/imageMaximumGCAge: 2h0m0s/' /var/lib/kubelet/config.yaml
+docker exec mhd-control-plane systemctl restart kubelet
+```
+
 Measured: the kind overlay rolls out in ~11 s (fetching the 865 MB model
 from the compose stack and loading it); the smoke check and the parity check
 (5e-6, as under compose) pass against `localhost:8080`.
