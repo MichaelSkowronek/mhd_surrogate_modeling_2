@@ -27,8 +27,8 @@ trials, `trials.json`, and the finalists' run ids as the tags `finalists` and
 
 Usage:
     uv run --extra gpu --extra ray scripts/training/tune.py
-    uv run --extra gpu --extra ray scripts/training/tune.py search.num_samples=8 \\
-        model.training.max_epochs=30 search.time_budget_s=9000
+    uv run --extra gpu --extra ray scripts/training/tune.py search=unet model=unet \\
+        search.num_samples=8 model.training.max_epochs=30 search.time_budget_s=9000
 """
 
 from __future__ import annotations
@@ -63,6 +63,7 @@ from mhd_surrogate.training.tuning import (  # noqa: E402
     search_rule,
     search_space,
     summary_rows,
+    trial_settings,
 )
 from mhd_surrogate.utils.parallel import init_ray  # noqa: E402
 
@@ -105,7 +106,8 @@ def main(cfg: DictConfig) -> None:
                 len(closed["time_budget"]),
             )
             mlflow.set_tag("time_budget_reached", "true")
-        params = list(search.space)
+        space = OmegaConf.to_container(search.space)
+        params = list(space)
         rows = summary_rows(results, params)
         mlflow.log_dict({"trials": rows}, "trials.json")
         _print_table(rows)
@@ -125,10 +127,10 @@ def main(cfg: DictConfig) -> None:
         if search.pruning:
             print("\nno finalists: a pruned search is exploratory")
             return
-        _report_finalists(rows, params, cfg.evaluation.finalist_trials)
+        _report_finalists(rows, space, cfg.evaluation.finalist_trials)
 
 
-def _report_finalists(rows: list[dict], params: list[str], trials: DictConfig) -> None:
+def _report_finalists(rows: list[dict], space: dict[str, dict], trials: DictConfig) -> None:
     """Print the trials whose recipes get the finalists' seeds, and tag the
     search's run with their runs."""
     first, after = pick_finalists(rows, trials.first, trials.extra)
@@ -141,7 +143,8 @@ def _report_finalists(rows: list[dict], params: list[str], trials: DictConfig) -
         mlflow.set_tag(tag, ",".join(r["run_id"] for r in picked))
         print(f"{heading}: {'none' if not picked else ''}")
         for row in picked:
-            overrides = " ".join(f"{k}={row[k]}" for k in params)
+            settings = trial_settings({name: row[name] for name in space}, space)
+            overrides = " ".join(f"{k}={v}" for k, v in settings.items())
             print(f"  {row['run_id']}  CRPS {row['crps']:.4f}  {overrides}")
 
 
@@ -154,10 +157,12 @@ def _search(cfg: DictConfig, base_config: dict, output_dir: Path, sweep: str, pa
     try:
         from ray import tune
 
+        space = OmegaConf.to_container(search.space)
         trainable = tune.with_resources(
             tune.with_parameters(
                 run_trial,
                 base_config=base_config,
+                space=space,
                 root=str(Path.cwd()),
                 output_dir=str(output_dir / "trials"),
                 tags={"sweep": sweep, "mlflow.parentRunId": parent_id},
@@ -168,7 +173,6 @@ def _search(cfg: DictConfig, base_config: dict, output_dir: Path, sweep: str, pa
                 "memory": int(resources.memory_gb * 1024**3),
             },
         )
-        space = OmegaConf.to_container(search.space)
         asha = None
         if search.pruning:
             # One Tune iteration per validation. ASHA also stops a trial that

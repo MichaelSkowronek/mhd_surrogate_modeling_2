@@ -8,7 +8,8 @@
 name: latent_flow
 codec: ???            # the codec: models:/<model id> of a train_codec.py run, or a codec checkpoint directory
 window: 4             # latents the next one depends on (<= data.context_steps); Hankel DMD's delays
-width: 1024           # features of the residual blocks (~9.9M parameters at 1024, depth 2, rank 750, window 4)
+width: 1024           # features of the residual blocks (~9.9M parameters at 1024, depth 2, rank 750, window 4); at least
+                      # the codec's rank, or every rollout blows up (docs/models.md, "Latent flow matching")
 depth: 2              # residual blocks
 sampling_steps: 8     # Euler steps per forecast step: sampling only, the training doesn't depend on it
                       # (1 = the conditional mean, as far as the network learned it)

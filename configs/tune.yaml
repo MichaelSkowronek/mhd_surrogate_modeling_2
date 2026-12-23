@@ -1,19 +1,23 @@
 # Root config of the hyperparameter search (scripts/training/tune.py): the
 # training config (config.yaml, as train.py sees it) plus a search space and
 # its settings from search/. Every trial is a train.py run with the sampled
-# values applied as overrides; anything else is overridden as for train.py
-# (e.g. `model.training.max_epochs=30`, `search.num_samples=8`).
+# values applied as overrides; what the search doesn't sample can be
+# overridden as for train.py (e.g. `model.training.batch_size=512`), and so can
+# its own settings (`search.num_samples=8`).
 defaults:
   - config
-  - search: unet
-  - override model: unet
+  - search: latent_flow
+  - override model: latent_flow
   - _self_
 
 # A trial is ranked on its final scoring on validation. The training
-# dataset's scores, a sanity check, would add ~3 of its ~19 min (flow
-# matching); the finalists' seeds get them.
+# dataset's scores, a sanity check, would add half as much time again to it;
+# the finalists' seeds get them.
 evaluation:
   train_datasets: []
+  # Trajectories sampled in batches, like the validations'. Sampling each
+  # alone gives the member that is served, and a trial's network never is.
+  member_batch: 128
 
 hydra:
   run:

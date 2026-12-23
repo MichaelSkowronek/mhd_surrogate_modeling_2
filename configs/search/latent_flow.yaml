@@ -1,0 +1,39 @@
+# Ray Tune search over latent flow matching (configs/model/latent_flow.yaml),
+# the default of tune.yaml: Optuna's TPE sampler proposes configurations, each
+# trial runs to its end, and its result is its final scoring. The 3 best that
+# pass the gate and the challenger condition become finalists
+# (docs/evaluation.md, "Which trials become finalists"). Why these settings and
+# ranges: docs/models.md, "The flow-matching search".
+num_samples: 200         # trials: 30-40 h on an RTX 3060, 9 min each on average over the space
+max_concurrent_trials: 1 # one GPU, and the largest network's scoring takes 9.8 of its 12 GB
+resources_per_trial:     # Ray's scheduling budget per trial
+  cpu: 4
+  gpu: 1
+  memory_gb: 10          # host RAM: up to 9.4 GB (rank 1500), ~6 at rank 750
+pruning: null            # every trial runs to its end: a search that prunes picks no finalists
+seed: 0                  # Optuna's sampler
+evaluate_defaults: false # the config's defaults have no input noise, a recipe that fails, and no codec
+time_budget_s: null      # no cap: Ctrl+C (once) ends the search early and ranks the finished trials
+
+# Dotted config keys -> sampling domain (loguniform/uniform: low, high;
+# randint/lograndint: low, high exclusive; choice: values, or named settings,
+# each of several keys set together).
+space:
+  network:  # the POD codec (rank 750 or 1500) and a width that isn't below its rank
+    type: choice
+    values:
+      rank 750 width 1024:
+        model.codec: models:/m-e4da0bb75e3c4880b4ed76c7fc360742
+        model.width: 1024
+      rank 750 width 2048:
+        model.codec: models:/m-e4da0bb75e3c4880b4ed76c7fc360742
+        model.width: 2048
+      rank 1500 width 2048:
+        model.codec: models:/m-39c4636af23d4f9c8b09eb6a174092d5
+        model.width: 2048
+  model.depth: {type: randint, low: 1, high: 5}
+  model.window: {type: choice, values: [1, 2, 4, 8]}
+  model.input_noise_std: {type: loguniform, low: 0.01, high: 0.3}
+  model.training.max_epochs: {type: lograndint, low: 2, high: 31}
+  model.training.learning_rate: {type: loguniform, low: 5.0e-4, high: 5.0e-3}
+  model.training.weight_decay: {type: loguniform, low: 0.01, high: 1.0}
