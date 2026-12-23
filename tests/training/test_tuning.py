@@ -1,11 +1,16 @@
 import logging
 import math
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from hydra import compose, initialize_config_dir
+from mlflow.entities import LoggedModelOutput
 from omegaconf import OmegaConf
 
+import mhd_surrogate.utils.hydra_resolvers  # noqa: F401  (the configs' resolvers)
 import mlflow
+from mhd_surrogate.models.registry import build_model
 from mhd_surrogate.training import run as run_module
 from mhd_surrogate.training import tuning
 from mhd_surrogate.training.tuning import (
@@ -17,16 +22,23 @@ from mhd_surrogate.training.tuning import (
     default_point,
     final_report,
     final_score_optuna,
+    first_points,
+    link_copies,
     pick_finalists,
     recording_asha,
     run_trial,
     search_rule,
     search_space,
     setup_trial_logging,
+    share_codec,
     summary_rows,
     trial_name,
+    trial_seed,
+    trial_settings,
 )
 from mlflow import MlflowClient
+
+CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 
 # -- search space and overrides -------------------------------------------------
 
@@ -39,6 +51,7 @@ def test_search_space_builds_each_domain_type():
             "a.lr": {"type": "loguniform", "low": 1e-4, "high": 1e-2},
             "a.x": {"type": "uniform", "low": 0.0, "high": 1.0},
             "a.n": {"type": "randint", "low": 1, "high": 5},
+            "a.e": {"type": "lograndint", "low": 2, "high": 31},
             "a.c": {"type": "choice", "values": [16, 32]},
         }
     )
@@ -46,6 +59,11 @@ def test_search_space_builds_each_domain_type():
     assert isinstance(space["a.lr"], Float) and space["a.lr"].lower == 1e-4
     assert isinstance(space["a.x"], Float)
     assert isinstance(space["a.n"], Integer) and space["a.n"].upper == 5
+    assert isinstance(space["a.e"], Integer) and space["a.e"].upper == 31
+    draws = [space["a.e"].sample() for _ in range(500)]
+    assert min(draws) >= 2 and max(draws) <= 30
+    # Up to 7: half of a log scale's draws, a fifth of a linear one's.
+    assert sum(n <= 7 for n in draws) > 150
     assert isinstance(space["a.c"], Categorical) and space["a.c"].categories == [16, 32]
 
 
@@ -59,6 +77,27 @@ SPACE = {
     "model.depth": {"type": "randint", "low": 3, "high": 5},
     "model.window": {"type": "choice", "values": [1, 2, 4]},
 }
+
+
+NAMED = {
+    "network": {
+        "type": "choice",
+        "values": {
+            "small": {"model.codec": "rank 8", "model.width": 16},
+            "large": {"model.codec": "rank 32", "model.width": 64},
+        },
+    },
+    "model.window": {"type": "choice", "values": [2, 4]},
+}
+
+
+def test_a_choice_between_named_settings_samples_names_and_sets_their_keys():
+    assert search_space(NAMED)["network"].categories == ["small", "large"]
+    assert trial_settings({"network": "large", "model.window": 2}, NAMED) == {
+        "model.codec": "rank 32",
+        "model.width": 64,
+        "model.window": 2,
+    }
 
 
 def test_default_point_takes_the_configs_values_of_the_searched_keys():
@@ -90,6 +129,45 @@ def test_default_point_accepts_the_float_ranges_upper_end():
     config = {"model": {"window": 4, "depth": 3, "training": {"learning_rate": 3e-3}}}
 
     assert default_point(config, SPACE)["model.training.learning_rate"] == 3e-3
+
+
+def test_default_point_excludes_a_log_integer_ranges_upper_end():
+    space = {"model.epochs": {"type": "lograndint", "low": 2, "high": 31}}
+
+    assert default_point({"model": {"epochs": 30}}, space) == {"model.epochs": 30}
+    with pytest.raises(ValueError, match="outside the search space"):
+        default_point({"model": {"epochs": 31}}, space)
+
+
+def test_a_search_starts_from_the_defaults_and_then_its_start_points():
+    config = {"model": {"window": 4}}
+    space = {"model.window": {"type": "choice", "values": [2, 4, 8]}}
+    search = {"space": space, "evaluate_defaults": True, "start_points": [{"model.window": 8}]}
+
+    assert first_points(config, search) == [{"model.window": 4}, {"model.window": 8}]
+    assert first_points(config, search | {"evaluate_defaults": False}) == [{"model.window": 8}]
+    assert first_points(config, search | {"evaluate_defaults": False, "start_points": []}) == []
+
+
+@pytest.mark.parametrize(
+    ("point", "message"),
+    [
+        ({"network": "medium", "model.window": 2}, "network: 'medium' is outside"),
+        ({"network": "small"}, "exactly the parameters"),
+        ({"network": "small", "model.window": 2, "model.depth": 1}, "exactly the parameters"),
+    ],
+)
+def test_a_start_point_the_search_cannot_evaluate_is_refused(point, message):
+    with pytest.raises(ValueError, match=message):
+        first_points({}, {"space": NAMED, "evaluate_defaults": False, "start_points": [point]})
+
+
+def test_each_trial_trains_with_a_seed_of_its_own():
+    seeds = [trial_seed(f"{n:08x}") for n in range(200)]
+
+    assert trial_seed("db5b4d9f") == trial_seed("db5b4d9f")
+    assert len(set(seeds)) > 195
+    assert all(1000 <= seed < 2**31 for seed in seeds)  # never a finalist's 0-4
 
 
 @pytest.mark.parametrize(
@@ -183,11 +261,13 @@ def trial(tmp_path, uri, monkeypatch):
         monkeypatch.setattr(tuning, "final_report", fake_final_report)
         try:
             run_trial(
-                {"model.window": 2},
+                {"network": "large", "model.window": 2},
                 base_config={
-                    "model": {"name": "unet", "window": 4},
+                    "seed": 42,
+                    "model": {"name": "unet", "codec": None, "width": 8, "window": 4, "seed": 42},
                     "mlflow": {"tracking_uri": uri},
                 },
+                space=NAMED,
                 root=str(tmp_path),
                 output_dir=str(tmp_path / "trials"),
                 tags={"sweep": "s"},
@@ -212,10 +292,12 @@ def test_run_trial_reports_each_validation_and_last_its_final_scoring(trial):
         validations, {"failures": ""}
     )
 
-    assert cfg.model.window == 2
+    sampled = {"codec": "rank 32", "width": 64, "window": 2}
+    assert cfg.seed == trial_seed("t1")
+    assert cfg.model == {"name": "unet", **sampled, "seed": trial_seed("t1")}
     assert output_dir == trial.dir
     assert log_file == output_dir / TRIAL_LOG
-    assert run_name == "unet model.window=2"
+    assert run_name == "unet network=large model.window=2"
     assert tags == {"sweep": "s", "trial_id": "t1"}
     ids = {"mlflow_run_id": trial.run_id, "trial_dir": str(output_dir)}
     assert reports == [
@@ -233,6 +315,103 @@ def test_a_scored_trial_keeps_its_log_and_its_verdict_not_its_weights(uri, trial
 
     assert [p.name for p in trial.dir.iterdir()] == [TRIAL_LOG]
     assert MlflowClient(uri).get_run(trial.run_id).data.tags["finalist_checks"] == tag
+
+
+def write(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+BASIS = b"codec basis " * 100_000  # 1.2 MB
+
+
+def test_link_copies_links_the_large_files_with_the_same_name_and_bytes(tmp_path):
+    original = write(tmp_path / "codec" / "pod.npz", BASIS)
+    write(tmp_path / "codec" / "codec.json", b"{}")
+    copy = write(tmp_path / "model" / "codec" / "pod.npz", BASIS)
+    small = write(tmp_path / "model" / "codec" / "codec.json", b"{}")
+    other = write(tmp_path / "other" / "pod.npz", BASIS[::-1])
+
+    assert link_copies(tmp_path / "model", tmp_path / "codec") == len(BASIS)
+
+    assert copy.samefile(original) and copy.read_bytes() == BASIS
+    assert not small.samefile(tmp_path / "codec" / "codec.json")
+    assert sorted(p.name for p in copy.parent.iterdir()) == ["codec.json", "pod.npz"]
+    # A second time there is nothing left to link, and another codec isn't touched.
+    assert link_copies(tmp_path / "model", tmp_path / "codec") == 0
+    assert link_copies(tmp_path / "other", tmp_path / "codec") == 0
+    assert other.read_bytes() == BASIS[::-1]
+    # Deleting a checkpoint leaves the codec.
+    copy.unlink()
+    assert original.read_bytes() == BASIS
+
+
+def log_model_files(client, name, run_id=None, **files):
+    """A logged model holding `files` ({name: bytes}); an output of `run_id`."""
+    experiment = client.get_experiment_by_name("exp").experiment_id
+    model = client.create_logged_model(experiment, name=name)
+    source = Path(f"{name}-files")
+    for path, content in files.items():
+        write(source / path, content)
+    client.log_model_artifacts(model.model_id, str(source))
+    if run_id is not None:
+        client.log_outputs(run_id, [LoggedModelOutput(model.model_id, 0)])
+    location = client.get_logged_model(model.model_id).artifact_location
+    return model.model_id, Path(location.removeprefix("file://"))
+
+
+def test_share_codec_stores_the_codec_of_a_runs_model_once(uri):
+    client, run_id = MlflowClient(uri), open_run()
+    codec, codec_dir = log_model_files(client, "pod", **{"codec/pod.npz": BASIS})
+    _, model_dir = log_model_files(
+        client, "flow", run_id, **{"model/codec/pod.npz": BASIS, "model/network.eqx": b"weights"}
+    )
+
+    share_codec(client, run_id, f"models:/{codec}")
+
+    assert (model_dir / "model/codec/pod.npz").samefile(codec_dir / "codec/pod.npz")
+    assert (model_dir / "model/network.eqx").read_bytes() == b"weights"
+
+
+@pytest.mark.parametrize("codec", [None, "outputs/codec/model"])
+def test_share_codec_leaves_a_model_without_a_logged_codec(uri, codec):
+    client, run_id = MlflowClient(uri), open_run()
+    _, model_dir = log_model_files(client, "flow", run_id, **{"model/codec/pod.npz": BASIS})
+
+    share_codec(client, run_id, codec)
+
+    assert (model_dir / "model/codec/pod.npz").stat().st_nlink == 1
+
+
+def test_a_codec_that_cannot_be_shared_does_not_fail_the_trial(uri, monkeypatch, caplog):
+    client, run_id = MlflowClient(uri), open_run()
+    codec, _ = log_model_files(client, "pod", **{"codec/pod.npz": BASIS})
+    _, model_dir = log_model_files(client, "flow", run_id, **{"model/codec/pod.npz": BASIS})
+
+    def across_devices(*args):
+        raise OSError("Invalid cross-device link")
+
+    monkeypatch.setattr(Path, "hardlink_to", across_devices)
+    with caplog.at_level(logging.WARNING, logger="mhd_surrogate"):
+        share_codec(client, run_id, f"models:/{codec}")
+
+    assert "wasn't shared" in caplog.text
+    assert (model_dir / "model/codec/pod.npz").read_bytes() == BASIS
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="mhd_surrogate"):
+        share_codec(client, run_id, "models:/m-deleted")
+
+    assert "wasn't shared" in caplog.text
+
+
+def test_share_codec_skips_a_store_on_another_machine(monkeypatch):
+    remote = SimpleNamespace(artifact_location="mlflow-artifacts:/1/models/m-1/artifacts")
+    client = SimpleNamespace(get_logged_model=lambda model_id: remote)
+    monkeypatch.setattr(tuning, "run_models", lambda run_id: {"m-2"})
+
+    share_codec(client, "run", "models:/m-1")  # nothing to link, and no error
 
 
 def test_a_trial_that_reports_no_validation_is_refused(trial):
@@ -452,3 +631,44 @@ def test_the_finalists_are_the_best_passing_trials_and_the_next_ones_wait():
     assert [r["run_id"] for r in first] == ["b", "e", "c"]
     assert [r["run_id"] for r in after] == ["d", "a"]  # only five pass
     assert pick_finalists(summary_rows(results[-1:], []), 3, 3) == ([], [])
+
+
+# -- the search configs ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(p.stem for p in (CONFIGS / "search").glob("*.yaml")))
+def test_every_value_a_search_config_can_propose_builds_its_model(name):
+    """A search named as its model: a mistyped key or a value the model
+    refuses would otherwise first show as the search's failed trials."""
+    with initialize_config_dir(config_dir=str(CONFIGS), version_base=None):
+        cfg = compose("tune", overrides=[f"search={name}", f"model={name}"])
+    config, space = (OmegaConf.to_container(c, resolve=False) for c in (cfg, cfg.search.space))
+    search_space(space)
+
+    def ends(spec):
+        if spec["type"] == "choice":
+            return list(spec["values"])
+        return [spec["low"], spec["high"] - spec["type"].endswith("randint")]
+
+    points = [{key: value} for key, spec in space.items() for value in ends(spec)]
+    points.append({key: ends(spec)[-1] for key, spec in space.items()})
+    for point in points:
+        # The searched keys without a default (a codec) take their first value.
+        tried = {key: ends(spec)[0] for key, spec in space.items()} | point
+        tried = apply_overrides(config, trial_settings(tried, space))
+        build_model(OmegaConf.to_container(OmegaConf.create(tried).model))
+    # The trials that come before the sampler's.
+    search = OmegaConf.to_container(cfg.search)
+    for point in first_points(config, search):
+        tried = apply_overrides(config, trial_settings(point, space))
+        build_model(OmegaConf.to_container(OmegaConf.create(tried).model))
+
+
+def test_the_default_search_is_flow_matchings_and_picks_finalists():
+    with initialize_config_dir(config_dir=str(CONFIGS), version_base=None):
+        cfg = compose("tune")
+
+    assert cfg.model.name == "latent_flow"
+    assert cfg.search.pruning is None  # a search that prunes picks none
+    assert cfg.evaluation.final  # a trial's result
+    assert cfg.evaluation.member_batch > 1  # its network is never served

@@ -51,6 +51,11 @@ The selection rule is stated once, in `docs/evaluation.md`'s "The
 selection rule"; the reasons and measurements behind each part follow it
 there. What code and decisions must respect:
 
+- The rule is frozen since 2026-12-23 (the pull request with the
+  flow-matching search's config) until the test read: only a bug that makes
+  a score wrong changes it. What the rule itself prescribes goes on, such
+  as the limits a switch freezes. Any other idea or finding is reported and
+  waits for a later search.
 - The split is at the dataset level (`configs/data/re16k.yaml`): 7
   datasets for training and 1 for validation, each used in full, and 1
   (`re16k_t400_5`) as the final held-out test set. `re16k_t400_5` must
@@ -212,8 +217,8 @@ there. What code and decisions must respect:
   The flow-matching search comes before any switch, and flow matching
   noise 0.03, trained with seeds 0-4 before it, is a finalist in its
   decision too (it doesn't count towards calling for the next 3). One seed
-  per trial, the config's (42), which isn't one of a finalist's: the
-  trial's own run is never counted among its recipe's seeds.
+  per trial, its own (`tuning.trial_seed`), which isn't one of a finalist's:
+  the trial's own run is never counted among its recipe's seeds.
 - A finalist is a recipe, not a checkpoint: an iterative model's seeds
   0-4, a closed-form model's one fit. Each seed is judged on its pooled
   rollouts (its network's own; no training window, no guard on an epoch's
@@ -305,9 +310,12 @@ there. What code and decisions must respect:
   Ray Tune search's trials (`scripts/training/tune.py`), the finalists' too
   once their recipes' seeds are trained, since a trial's own network is
   never served or tested: prune the ones that became neither finalists nor
-  the next three before training the seeds (~2 GB each). A scored trial has
+  the next three before training the seeds. A scored trial has
   deleted its local `model/` and `training_state/` itself, so only its logged
-  model is left; one that ended before that still has them. Trials ASHA
+  model is left, its codec a hard link to the logged codec's own file
+  (`tuning.share_codec`; pruning it frees the network alone, and a file in
+  the store is never edited in place); one that ended before that still has
+  them. Trials ASHA
   stopped have no logged model; they're already KILLED and tagged `pruned`,
   which is distinct from `checkpoint_pruned`. The same goes for a trial the
   search's time budget (`search.time_budget_s`) stopped, tagged `time_budget`
@@ -412,8 +420,10 @@ there. What code and decisions must respect:
   validations during training batch their members
   (`evaluation.monitor_batch`): early stopping needs their scores, not the
   served members, so several starts' trajectories share a call where the
-  model implements `predict_device_batch`; the scoring forecasts every
-  trajectory alone. `latent_flow`'s network still asks for float32 matmuls
+  model implements `predict_device_batch`. A search's trials, whose networks
+  are never served, are scored in batches too (`configs/tune.yaml`); every
+  other scoring forecasts each trajectory alone. `latent_flow`'s network
+  still asks for float32 matmuls
   (`jax.default_matmul_precision("float32")`): with TF32, the GPU's
   default, even a short forecast depends on its batch.
 - Neural models build on `models/neural.py`'s `AutoregressiveSurrogate` (a
@@ -462,8 +472,9 @@ there. What code and decisions must respect:
   (`run_parallel` for subprocess jobs, `map_tasks` for functions), with
   `--backend sequential|processes|ray` and `--workers` added via
   `add_backend_args`; don't add ad-hoc pools or call `ray.init` directly
-  (the layer disables Ray's `uv run` working-directory packaging, which would
-  otherwise upload the repo's ~20 GB of data).
+  (the layer disables Ray's `uv run` integration, which would otherwise start
+  the workers in a copy of the repo with an environment uv builds there: 1.2
+  GB per session, and without the `ray` extra the driver waits forever).
 - Functions run on a pool or Ray must live in `src/` (importable by workers)
   and be plain Python functions of picklable arguments.
 - Anything merged from parallel tasks must merge in a fixed order (see

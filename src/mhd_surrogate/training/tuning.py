@@ -48,16 +48,23 @@ around it.
 from __future__ import annotations
 
 import copy
+import filecmp
 import logging
 import math
 import os
 import shutil
+import zlib
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from mlflow.exceptions import MlflowException
+from mlflow.utils.file_utils import local_file_uri_to_path
+from mlflow.utils.uri import is_local_uri
+
 from mhd_surrogate.evaluation.sensitivity import CRPS, FRACTION
 from mhd_surrogate.training.finalists import FinalistRule, load_checkpoint
+from mhd_surrogate.training.mlflow_utils import run_models
 
 log = logging.getLogger(__name__)
 
@@ -75,19 +82,24 @@ TRIAL_LOG = "train.log"
 # checkpoint, as the logged model) or nothing needs any more (the weights to
 # resume from): ~1.1 GB of a latent model's ~2 GB, most of it the codec's copy.
 LOCAL_COPIES = ("model", "training_state")
+# Files smaller than this aren't worth a hard link (`link_copies`).
+MIN_LINKED_BYTES = 1_000_000
 # The outcome (`summary_rows`) of a trial a finalist's seed could be.
 PASSES = "passes"
 
 
 def search_space(space: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Ray Tune sampling domains from the search config's `space`:
-    {dotted.key: {type: loguniform|uniform|choice|randint, ...}}."""
+    {dotted.key: {type: loguniform|uniform|choice|randint|lograndint, ...}}.
+    A choice whose `values` are a mapping is between its names
+    (`trial_settings`)."""
     from ray import tune
 
     builders = {
         "loguniform": lambda s: tune.loguniform(s["low"], s["high"]),
         "uniform": lambda s: tune.uniform(s["low"], s["high"]),
         "randint": lambda s: tune.randint(s["low"], s["high"]),
+        "lograndint": lambda s: tune.lograndint(s["low"], s["high"]),
         "choice": lambda s: tune.choice(list(s["values"])),
     }
     domains = {}
@@ -100,30 +112,79 @@ def search_space(space: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     return domains
 
 
+def trial_settings(
+    params: Mapping[str, Any], space: Mapping[str, Mapping[str, Any]]
+) -> dict[str, Any]:
+    """The config keys a trial's sampled `params` set, {dotted.key: value}.
+    A parameter of the `space` is such a key itself, unless it is a choice
+    between named settings, whose `values` map each name to several keys set
+    together, for values that only work in combination (a network's width
+    and the rank of its codec)."""
+    settings: dict[str, Any] = {}
+    for name, value in params.items():
+        values = space[name].get("values")
+        settings.update(values[value] if isinstance(values, Mapping) else {name: value})
+    return settings
+
+
 def default_point(
     config: Mapping[str, Any], space: Mapping[str, Mapping[str, Any]]
 ) -> dict[str, Any]:
     """The configuration's own values of the searched keys, as a point for
     the search to evaluate first (so the hand-picked defaults are a trial,
-    and the search has a baseline to beat). Each value must lie in its
-    domain: a sampler can't evaluate a point outside it."""
+    and the search has a baseline to beat)."""
     point = {}
-    for dotted, spec in space.items():
+    for dotted in space:
         node: Any = config
         for part in dotted.split("."):
             if not isinstance(node, Mapping) or part not in node:
                 raise KeyError(f"{dotted}: not a key of the config")
             node = node[part]
+        point[dotted] = node
+    return checked_point(point, space)
+
+
+def checked_point(
+    point: Mapping[str, Any], space: Mapping[str, Mapping[str, Any]]
+) -> dict[str, Any]:
+    """`point`, {parameter: value}, if the search can evaluate it: a value
+    for every parameter of the `space` and for nothing else, each in its
+    domain. A sampler can't evaluate a point outside it, and would draw a
+    value for a parameter the point leaves out."""
+    if set(point) != set(space):
+        raise ValueError(f"a point needs exactly the parameters {list(space)}, got {list(point)}")
+    for name, spec in space.items():
+        value = point[name]
         if spec.get("type") == "choice":
-            inside = node in spec["values"]
-        else:  # randint's high is exclusive; the floats' isn't
-            inside = spec["low"] <= node and (
-                node < spec["high"] if spec.get("type") == "randint" else node <= spec["high"]
+            inside = value in spec["values"]
+        else:  # an integer range's high is exclusive; the floats' isn't
+            exclusive = spec.get("type") in ("randint", "lograndint")
+            inside = spec["low"] <= value and (
+                value < spec["high"] if exclusive else value <= spec["high"]
             )
         if not inside:
-            raise ValueError(f"{dotted}: default {node!r} is outside the search space {dict(spec)}")
-        point[dotted] = node
-    return point
+            raise ValueError(f"{name}: {value!r} is outside the search space {dict(spec)}")
+    return dict(point)
+
+
+def first_points(config: Mapping[str, Any], search: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The points a search evaluates before its sampler proposes any, from
+    its settings `search`: the values of the `config` itself
+    (`evaluate_defaults`; `default_point`), then its `start_points`,
+    configurations known to be good, which the sampler learns from like from
+    its own (`checked_point`)."""
+    space = search["space"]
+    points = [default_point(config, space)] if search["evaluate_defaults"] else []
+    return points + [checked_point(point, space) for point in search["start_points"]]
+
+
+def trial_seed(trial_id: str) -> int:
+    """The training seed of a search's trial: its own, drawn from its id.
+    With one seed for all of them, neighbouring configurations share its
+    luck, and the search looks for what passes with that seed rather than
+    for what passes often. At least 1000, so never one of the seeds a
+    finalist's recipe is trained with (`evaluation.finalist_seeds`)."""
+    return 1000 + zlib.crc32(trial_id.encode()) % 1_000_000
 
 
 def apply_overrides(config: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
@@ -169,16 +230,20 @@ def run_trial(
     params: dict[str, Any],
     *,
     base_config: dict[str, Any],
+    space: dict[str, dict[str, Any]],
     root: str,
     output_dir: str,
     tags: dict[str, str],
 ) -> None:
-    """One Ray Tune trial: a training run with `params` applied to
+    """One Ray Tune trial: a training run with `params`, sampled from the
+    search's `space`, and a seed of its own (`trial_seed`) applied to
     `base_config`, reporting every validation to Tune and, last, its final
-    scoring (`final_report`). Its MLflow run is tagged with whether it passes
-    what a finalist's seed has to (`finalist_checks`), and once it is scored
-    its local copies of what MLflow stores are deleted (`LOCAL_COPIES`):
-    without pruning every trial of a search ends with a checkpoint.
+    scoring (`final_report`). Its MLflow run is
+    tagged with whether it passes what a finalist's seed has to
+    (`finalist_checks`), and once it is scored its local copies of what
+    MLflow stores are deleted (`LOCAL_COPIES`) and its logged model shares
+    the codec's file (`share_codec`): without pruning every trial of a search
+    ends with a checkpoint.
 
     Runs in a Ray worker: works from the repo `root` (paths in the config
     are relative to it), and writes to `<output_dir>/<trial id>/`.
@@ -195,7 +260,10 @@ def run_trial(
     trial_dir = Path(output_dir) / context.get_trial_id()
     log_file = trial_dir / TRIAL_LOG
     setup_trial_logging(log_file)
-    cfg = OmegaConf.create(apply_overrides(base_config, params))
+    # `base_config` is resolved: the model's seed no longer follows the run's.
+    seed = trial_seed(context.get_trial_id())
+    seeds = {"seed": seed, "model.seed": seed}
+    cfg = OmegaConf.create(apply_overrides(base_config, trial_settings(params, space) | seeds))
     rule = search_rule(cfg)
     ids: dict[str, str] = {}
 
@@ -221,7 +289,61 @@ def run_trial(
     client.set_tag(ids["mlflow_run_id"], "finalist_checks", checks)
     for name in LOCAL_COPIES:
         shutil.rmtree(trial_dir / name, ignore_errors=True)
+    share_codec(client, ids["mlflow_run_id"], cfg.model.get("codec"))
     tune.report({**final, **ids})
+
+
+def share_codec(client: Any, run_id: str, codec: str | None) -> None:
+    """Store the codec of a latent model once for all of a search's trials:
+    the copy in the logged model of the MLflow run `run_id` becomes a hard
+    link to the file of the logged codec it was trained on (`codec`, its
+    `models:/<model id>`), the same bytes (`link_copies`). The copy is 0.9
+    GB at POD rank 750 and 1.8 at 1500, ~20 times the network, so a search
+    of a hundred trials would store a hundred of them. Nothing is lost: each
+    checkpoint stays complete, and deleting one leaves the others' file.
+    Skipped for a model without a logged codec and for an artifact store
+    that isn't this machine's disk; an error is only logged, since the trial
+    is trained and scored by now."""
+    if not codec or not codec.startswith("models:/"):
+        return
+    try:
+        original = _artifact_directory(client, codec.removeprefix("models:/"))
+        for model_id in run_models(run_id):
+            directory = _artifact_directory(client, model_id)
+            if original is not None and directory is not None:
+                freed = link_copies(directory, original)
+                log.info("codec of logged model %s shared: %d MB freed", model_id, freed // 10**6)
+    except OSError, MlflowException:
+        log.warning("the codec's copy of run %s wasn't shared", run_id, exc_info=True)
+
+
+def _artifact_directory(client: Any, model_id: str) -> Path | None:
+    """Where the logged model `model_id` keeps its artifacts on this
+    machine's disk; None if that is elsewhere."""
+    location = client.get_logged_model(model_id).artifact_location
+    return Path(local_file_uri_to_path(location)) if is_local_uri(location) else None
+
+
+def link_copies(directory: Path, originals: Path) -> int:
+    """Replace every file under `directory` that is a copy of one under
+    `originals` (the same name and bytes, at least `MIN_LINKED_BYTES`) by a
+    hard link to it; returns the bytes freed."""
+    by_name = {
+        p.name: p
+        for p in originals.rglob("*")
+        if p.is_file() and p.stat().st_size >= MIN_LINKED_BYTES
+    }
+    freed = 0
+    for path in [p for p in directory.rglob("*") if p.is_file() and p.name in by_name]:
+        original = by_name[path.name]
+        if path.samefile(original) or not filecmp.cmp(original, path, shallow=False):
+            continue
+        # Linked beside the copy, then moved over it: the file is never missing.
+        link = path.with_name(f"{path.name}.link")
+        link.hardlink_to(original)
+        link.replace(path)
+        freed += original.stat().st_size
+    return freed
 
 
 def search_rule(cfg: Any) -> FinalistRule:

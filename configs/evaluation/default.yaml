@@ -135,7 +135,8 @@
 #   never a scored member's, since early stopping chose the epoch on them.
 # member_batch: members sampled per call in the scoring, where 1 samples
 #   each alone. A member is the one served for its seed only when it is
-#   sampled alone on the serving device, so the scoring stays at 1.
+#   sampled alone on the serving device, so the scoring stays at 1 (but for
+#   a search's trials, whose networks are never served: tune.yaml).
 # monitor_batch: the same for the validations during training, where
 #   throughput matters: up to this many trajectories, of several starts,
 #   go in one call to a model that can take them (`predict_device_batch`).

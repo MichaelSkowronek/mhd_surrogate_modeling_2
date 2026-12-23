@@ -16,6 +16,7 @@ pruning: null            # every trial runs to its end. ASHA, e.g. {grace_period
                          # search")
 seed: 0                  # Optuna's sampler
 evaluate_defaults: true  # the first trial is the config's own values of the searched keys
+start_points: []         # other configurations to try before the sampler proposes any
 time_budget_s: null      # wall-clock cap on the whole search, in seconds (null: none). When it runs
                          # out, the running trial is stopped unscored (tagged time_budget) and no new
                          # ones start: size the search to finish within it; the cap is a backstop

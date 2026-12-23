@@ -614,15 +614,21 @@ validation's, so the model isn't overfitting at this budget.
 ### Hyperparameter search (Ray Tune: Optuna + ASHA)
 
 ```bash
-uv run --extra gpu --extra ray scripts/training/tune.py                      # 24 trials
-uv run --extra gpu --extra ray scripts/training/tune.py search.num_samples=8 model.training.max_epochs=30 \
-    search.time_budget_s=9000                                                 # capped at 2.5 h
+uv run --extra gpu --extra ray scripts/training/tune.py                          # flow matching
+uv run --extra gpu --extra ray scripts/training/tune.py search=unet model=unet   # the U-Net, 24 trials
+uv run --extra gpu --extra ray scripts/training/tune.py search=unet model=unet search.num_samples=8 \
+    model.training.max_epochs=30 search.time_budget_s=9000                       # capped at 2.5 h
 ```
 
-`scripts/training/tune.py` searches the space in `configs/search/unet.yaml`
-(learning rate, weight decay, width, depth, window, rollout steps) with Ray
-Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
-`search` group. Any training override works as it does for train.py.
+`scripts/training/tune.py` searches the space of a `configs/search/` file
+with Ray Tune: by default `latent_flow.yaml`'s ([The flow-matching
+search](#the-flow-matching-search)), or `unet.yaml`'s (learning rate,
+weight decay, width, depth, window, rollout steps). Its root config,
+`configs/tune.yaml`, is `config.yaml` plus a `search` group. Any training
+override works as it does for train.py. A test composes every search config
+and builds its model with the values it can propose
+(`tests/training/test_tuning.py`): a mistyped key would otherwise first show
+as failed trials.
 
 - **A trial is a training run.** `train.py`'s body moved to
   `training/run.py`'s `run_training`, and each trial calls it with the
@@ -633,6 +639,12 @@ Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
   (Code that runs on Ray workers has to be importable from `src/`, which is
   why the run body moved there.) Only the training dataset's scores, a
   sanity check, are left out (`configs/tune.yaml`).
+- **Settings that only work together are one choice.** The values of a
+  `choice` in the search's `space` may be named settings, each of several
+  config keys set together (`training/tuning.py:trial_settings`): the
+  flow-matching search chooses the codec and the network's width this way,
+  since a network [narrower than the codec's rank](#latent-flow-matching)
+  can't forecast. The result table shows the name.
 - **A trial's result is its final scoring** (since 2026-12-17). The last
   thing a trial reports to Tune is the selection rule as one number on its
   kept network's final scoring (`training/tuning.py:final_report`), read
@@ -673,13 +685,19 @@ Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
   others, and below it the 3 trials whose recipes get seeds 0-4 and the 3
   that follow if none of those is promotable (`evaluation.finalist_trials`),
   unless the search pruned.
-- **The defaults are the first trial.** With `search.evaluate_defaults`
-  (on by default), Optuna's first proposal is the config's own values of
-  the searched keys (`training/tuning.py:default_point`, passed as
-  `points_to_evaluate`): the hand-picked defaults are measured under the
-  same budget as everything else, and the search has a baseline to beat.
-  It counts as one of the `num_samples`, and a default outside its domain
-  is refused (a sampler can't evaluate it).
+- **The first trials can be given** (`training/tuning.py:first_points`,
+  passed as `points_to_evaluate`). With `search.evaluate_defaults` (on for
+  the U-Net), Optuna's first proposal is the config's own values of the
+  searched keys: the hand-picked defaults are measured under the same budget
+  as everything else, and the search has a baseline to beat.
+  `search.start_points` lists configurations known to be good, which the
+  flow-matching search [starts from](#the-flow-matching-search). Both count
+  among the `num_samples`, and a point outside the space is refused (a
+  sampler can't evaluate it).
+- **Every trial has a seed of its own**, drawn from its id
+  (`training/tuning.py:trial_seed`): with one seed for all, the search
+  would find what passes with that seed ([Which trials become
+  finalists](evaluation.md#which-trials-become-finalists)).
 - **MLflow.** The search is a parent run (`unet search`), holding the
   search config and, at the end, the best trial's values and scores
   (`best.*`), its run id (`best_run_id` tag), the result table
@@ -721,7 +739,12 @@ Tune. Its root config, `configs/tune.yaml`, is `config.yaml` plus a
   A scored trial's checkpoint is kept once, as its logged model: its local
   copy and its training state are deleted. A latent model's run stores
   ~2.0 GB, 838 MB of it the rank-750 codec, twice; kept once it is 0.9 GB,
-  and 24 trials that all finish take ~21 GB instead of ~47.
+  and 24 trials that all finish take ~21 GB instead of ~47. For a search of
+  a hundred trials or more that is still too much, so since 2026-12-23 the
+  codec inside a scored trial's logged model is a hard link to the logged
+  codec's own file, the same bytes (`training/tuning.py:share_codec`): a
+  trial adds its network alone, 20-270 MB. Every checkpoint stays complete,
+  and deleting one leaves the others' codec.
 
 Smoke-tested on the real data (4 trials, 4 epochs of 64 windows,
 `grace_period=1, reduction_factor=2`): two trials ran to the end with full
@@ -731,6 +754,8 @@ keep from a real search, and pruning the losers', follows CLAUDE.md's
 sweep rules.
 
 #### First search (2026-10-06)
+
+The U-Net's was the only search then, so its commands don't name it.
 
 ```bash
 uv run --extra gpu --extra ray scripts/training/tune.py search.num_samples=10 \
@@ -1164,7 +1189,12 @@ experiment, sweep `08-53-54`):
   training datasets' particular small scales better than an unseen one's.
 - **Which rank to use is not decided here.** Per the codec selection rule,
   it is the downstream latent model's `selection_score` that picks a codec,
-  not its reconstruction (which always prefers the larger rank). The four
+  not its reconstruction (which always prefers the larger rank). Since
+  2026-12-16 a limit comes before the score, though: a challenger's
+  later-window enstrophy error may be at most 0.234 ([The challenger
+  condition](evaluation.md#the-challenger-condition)), and the codec alone
+  loses 0.336 at rank 100 and 0.268 at 250. So the flow-matching search
+  chooses between 750 and 1500. The four
   codecs stay logged for that comparison; at ~1.2 MB per mode each run
   stores 0.1-1.8 GB twice (logged model and Hydra output), ~6 GB in all.
 
@@ -1280,6 +1310,31 @@ seed is one forecast, an ensemble the seeds 0, 1, ...
   the latent size: ~9.9M parameters at width 1024, depth 2, window 4 on the
   rank-750 codec. Untrained, its velocity is zero, so each mode random-walks
   with its own step RMS.
+- **At least as wide as the codec's rank.** A sample starts as unit noise
+  in all of the codec's modes, and the velocity that takes it out again (the
+  -z of d - z) comes through one linear layer from `width` features: a
+  narrower network can remove it in `width` directions at most, and what
+  it leaves is added to the forecast at every step. Zheng et al. 2025
+  (arXiv 2510.11690) found the same for diffusion transformers. Measured
+  2026-12-23 in the latents alone (noise 0.03, the other settings the
+  defaults, 5 epochs; 8 rollouts of 3000 steps from validation starts, the
+  largest 100-step mean of their fluctuation energy over the truth's
+  largest, 2 being the stability limit):
+
+  | codec rank | width | sampled change's mean square / the true one's | peak energy ratio, median | rollouts under 2 |
+  |---|---|---|---|---|
+  | 750 | 256 | 1.30 | 421 | 0 of 8 |
+  | 750 | 512 | 1.21 | 351 | 0 |
+  | 750 | 512, 15 epochs | 1.26 | 398 | 0 |
+  | 750 | 1024 | 1.03 | 2.6 | 1 |
+  | 750 | 1024, 15 epochs | 1.06 | 1.5 | 6 |
+  | 750 | 2048 | 0.94 | 8.1 | 0 |
+  | 1500 | 512 | 1.32 | 515 | 0 |
+  | 1500 | 1024 | 1.28 | 358 | 0 |
+  | 1500 | 2048 | 1.10 | 1.2 | 8 |
+
+  Below the rank more training doesn't help. Above it a network can be
+  stable, and the settings decide whether it is.
 - **Rounding, batches and devices.** A forecast amplifies rounding, so a
   member reproduces exactly only when it is computed the same way. The
   measurement used a briefly trained network (10 epochs at the defaults,
@@ -1336,3 +1391,91 @@ seed is one forecast, an ensemble the seeds 0, 1, ...
   and supplies `sample_latents(window, n_steps, seeds, first_step)`, on
   which its `predict`, `predict_members` and `predict_blocks` are all
   built, so a member draws the same noise whichever of them asks for it.
+
+#### The flow-matching search
+
+```bash
+uv run --extra gpu --extra ray scripts/training/tune.py
+```
+
+`configs/search/latent_flow.yaml` (2026-12-23, not run yet): 200 trials over
+eight settings, each trained to its end and scored in full ([Hyperparameter
+search](#hyperparameter-search-ray-tune-optuna--asha)). What it looks for is
+less overfitting that keeps the long rollouts usable: the recipes trained so
+far fit the training datasets' short leads twice as well as validation's
+([Every lead weighs alike](evaluation.md#the-crps-averaged-over-the-leads)),
+and the 7 datasets have only ~7,100 one-step pairs.
+
+| setting | values | why |
+|---|---|---|
+| `network`: codec and width | rank 750 with 1024 or 2048, rank 1500 with 2048 | of the 0.234 of the enstrophy a challenger may lose in its later windows, the codec alone takes 0.178 and 0.129; ranks 250 and 100 take more than all of it ([POD rank sweep](#pod-rank-sweep-2026-10-21)). One choice, since the width can't be below the rank ([above](#latent-flow-matching)) |
+| `depth` | 1-4 | the default, 2, was never varied |
+| `window` | 1, 2, 4, 8 | the default, 4, is Hankel DMD's: fewer frames are fewer inputs to overfit, more tell more about what the codec leaves out |
+| `input_noise_std` | 0.01-0.3, log | with 0.03, 4 of 5 seeds pass; without noise neither of 2 did; 0.1 and 0.3 were only judged on forecasts from frame 80 |
+| `training.max_epochs` | 2-30, whole, log | the length of the schedule: trained for 3 epochs instead of 30, seed 42 was better at every lead |
+| `training.learning_rate` | 5e-4 to 5e-3, log | around the default, 1e-3, and up, since a short schedule needs larger steps |
+| `training.weight_decay` | 0.01-1, log | at the default, 1e-4, it does nothing: even 0.01 shrinks the weights by 4% over 30 epochs, 0.3 by 69%, 1 by 98% |
+
+**Where the ranges come from.** The same day 42 configurations were tried
+in the latents alone, about a minute each: trained as a trial is, without
+validations, and judged by the rule's own checks, since a POD forecast's
+energy, enstrophy and mean velocity follow from its latents (noise 0.03's
+seeds come out as in their final scoring). Depth 2, window 4, noise 0.04,
+weight decay 0.3:
+
+| network | epochs, learning rate | usable | mean CRPS | enstrophy error, later windows (limit 0.234) |
+|---|---|---|---|---|
+| rank 750, width 1024 | 3, 3e-3 | 1.00 | 0.366 | 0.19, passes |
+| rank 750, width 1024 | 5, 3e-3 | 1.00 | 0.328 | 0.30 |
+| rank 750, width 1024 | 8, 2e-3 | 1.00 | 0.325 | 0.36 |
+| rank 750, width 2048 | 5, 3e-3 | 1.00 | 0.323 | 0.31 |
+| rank 1500, width 2048 | 5, 3e-3 | 1.00 | 0.363 | 0.09, passes |
+| rank 1500, width 2048 | 8, 2e-3 | 1.00 | 0.325 | 0.19, passes |
+| rank 1500, width 3072 | 8, 2e-3 | 1.00 | 0.325 | 0.19, passes |
+
+Schedules of 5 to 8 epochs are usable, and more skilful than noise 0.03's
+30 (0.337-0.343 for its passing seeds). But a network loses enstrophy as it
+trains, and rank 750, whose codec already takes 0.178, has little to spare:
+14 of its 24 configurations were usable, and 12 of those over the limit, by
+0.02-0.13. Of rank 1500's 18, 15 were usable and 1 of those over it; 11
+pass. A width of 3072 gained nothing over 2048. Run as real trials, the
+first row came out at 0.362 and rank 1500 with 8 epochs at 0.321, both with
+62 of 62 rollouts usable and within every limit.
+
+The ranges reach past the best of rank 1500 (8 epochs) on both sides. Varied
+one at a time from there, noise 0.02 or 0.1 and depth 1 changed little
+(0.324-0.327, all passing); 12 epochs, depth 3 and window 2 missed a limit;
+at window 8 no rollout was usable; and a weight decay of 1 cost 0.06 of CRPS.
+
+**It starts from four of them** (`start_points`): rank 1500 with 8 epochs as
+in the table, the same at depth 1, and at noise 0.02 and 0.1, all that
+passed in the space with a better CRPS than noise 0.03. They are where to
+start, not finalists: close to the later-window energy limit, the first of
+them passes with only 2 of the seeds 0-4 ([Which trials become
+finalists](evaluation.md#which-trials-become-finalists)).
+
+Left out: the sampling steps (8; nothing is trained on them, so the
+winner's network can be scored at other counts afterwards) and weight
+averaging (it gained the U-Net [nothing](#robustness-across-seeds-2026-10-08),
+and its average starts from the untrained network, most of which a
+schedule of 2 epochs, 512 steps, would keep). No trial runs the config's
+own defaults: they have no input noise, and noise 0.03, the recipe trained
+before the search, is a finalist whatever the search finds.
+
+**Size and time.** One trial at a time: the largest network's scoring takes 9.8
+of the GPU's 12 GB, and two trials would only share it. A trial takes 3 to
+40 minutes: up to a minute to encode the datasets, 19 s per epoch for the
+smallest network and 73 s for the largest, nearly all of it the validation,
+and 1.5 to 3.5 minutes for the final scoring in batches. That is 9 minutes
+on average over the space, so 200 trials take about 30 hours, or 40 if the
+sampler prefers the wide networks. There is no time cap. [Which trials
+become finalists](evaluation.md#which-trials-become-finalists) has why 200
+and not 24. A trial needs up to 9.4 GB of host memory and adds its network
+to the disk, about 25 GB for all of them.
+
+**While it runs**, leave the checkout alone: every trial is a new process
+that imports the code as it is then, so an edit, another branch or a plain
+`uv sync` (it removes the GPU packages) would change the later trials. Other
+work goes in a git worktree, off the GPU. Ctrl+C, once, ends the search
+early: the running trial is lost, the finished ones are ranked and the
+finalists picked from them.
