@@ -55,8 +55,8 @@ from mhd_surrogate.training.tuning import (  # noqa: E402
     MODE,
     PASSES,
     close_stopped_runs,
-    default_point,
     final_score_optuna,
+    first_points,
     pick_finalists,
     recording_asha,
     run_trial,
@@ -193,12 +193,9 @@ def _search(cfg: DictConfig, base_config: dict, output_dir: Path, sweep: str, pa
             tune_config=tune.TuneConfig(
                 metric=METRIC,
                 mode=MODE,
-                # Optuna's first trial is the configuration's own values, so
-                # the defaults are one of the trials.
                 search_alg=final_score_optuna(
-                    points_to_evaluate=[default_point(base_config, space)]
-                    if search.evaluate_defaults
-                    else None,
+                    points_to_evaluate=first_points(base_config, OmegaConf.to_container(search))
+                    or None,
                     seed=search.seed,
                 ),
                 scheduler=asha,  # None: every trial runs to its end

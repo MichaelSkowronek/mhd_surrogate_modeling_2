@@ -685,13 +685,19 @@ as failed trials.
   others, and below it the 3 trials whose recipes get seeds 0-4 and the 3
   that follow if none of those is promotable (`evaluation.finalist_trials`),
   unless the search pruned.
-- **The defaults are the first trial.** With `search.evaluate_defaults`
-  (on for the U-Net), Optuna's first proposal is the config's own values of
-  the searched keys (`training/tuning.py:default_point`, passed as
-  `points_to_evaluate`): the hand-picked defaults are measured under the
-  same budget as everything else, and the search has a baseline to beat.
-  It counts as one of the `num_samples`, and a default outside its domain
-  is refused (a sampler can't evaluate it).
+- **The first trials can be given** (`training/tuning.py:first_points`,
+  passed as `points_to_evaluate`). With `search.evaluate_defaults` (on for
+  the U-Net), Optuna's first proposal is the config's own values of the
+  searched keys: the hand-picked defaults are measured under the same budget
+  as everything else, and the search has a baseline to beat.
+  `search.start_points` lists configurations known to be good, which the
+  flow-matching search [starts from](#the-flow-matching-search). Both count
+  among the `num_samples`, and a point outside the space is refused (a
+  sampler can't evaluate it).
+- **Every trial has a seed of its own**, drawn from its id
+  (`training/tuning.py:trial_seed`): with one seed for all, the search
+  would find what passes with that seed ([Which trials become
+  finalists](evaluation.md#which-trials-become-finalists)).
 - **MLflow.** The search is a parent run (`unet search`), holding the
   search config and, at the end, the best trial's values and scores
   (`best.*`), its run id (`best_run_id` tag), the result table
@@ -1440,6 +1446,13 @@ The ranges reach past the best of rank 1500 (8 epochs) on both sides. Varied
 one at a time from there, noise 0.02 or 0.1 and depth 1 changed little
 (0.324-0.327, all passing); 12 epochs, depth 3 and window 2 missed a limit;
 at window 8 no rollout was usable; and a weight decay of 1 cost 0.06 of CRPS.
+
+**It starts from four of them** (`start_points`): rank 1500 with 8 epochs as
+in the table, the same at depth 1, and at noise 0.02 and 0.1, all that
+passed in the space with a better CRPS than noise 0.03. They are where to
+start, not finalists: close to the later-window energy limit, the first of
+them passes with only 2 of the seeds 0-4 ([Which trials become
+finalists](evaluation.md#which-trials-become-finalists)).
 
 Left out: the sampling steps (8; nothing is trained on them, so the
 winner's network can be scored at other counts afterwards) and weight

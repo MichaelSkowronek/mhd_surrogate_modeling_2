@@ -217,8 +217,8 @@ there. What code and decisions must respect:
   The flow-matching search comes before any switch, and flow matching
   noise 0.03, trained with seeds 0-4 before it, is a finalist in its
   decision too (it doesn't count towards calling for the next 3). One seed
-  per trial, the config's (42), which isn't one of a finalist's: the
-  trial's own run is never counted among its recipe's seeds.
+  per trial, its own (`tuning.trial_seed`), which isn't one of a finalist's:
+  the trial's own run is never counted among its recipe's seeds.
 - A finalist is a recipe, not a checkpoint: an iterative model's seeds
   0-4, a closed-form model's one fit. Each seed is judged on its pooled
   rollouts (its network's own; no training window, no guard on an epoch's

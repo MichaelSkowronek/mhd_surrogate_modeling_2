@@ -22,6 +22,7 @@ from mhd_surrogate.training.tuning import (
     default_point,
     final_report,
     final_score_optuna,
+    first_points,
     link_copies,
     pick_finalists,
     recording_asha,
@@ -32,6 +33,7 @@ from mhd_surrogate.training.tuning import (
     share_codec,
     summary_rows,
     trial_name,
+    trial_seed,
     trial_settings,
 )
 from mlflow import MlflowClient
@@ -137,6 +139,37 @@ def test_default_point_excludes_a_log_integer_ranges_upper_end():
         default_point({"model": {"epochs": 31}}, space)
 
 
+def test_a_search_starts_from_the_defaults_and_then_its_start_points():
+    config = {"model": {"window": 4}}
+    space = {"model.window": {"type": "choice", "values": [2, 4, 8]}}
+    search = {"space": space, "evaluate_defaults": True, "start_points": [{"model.window": 8}]}
+
+    assert first_points(config, search) == [{"model.window": 4}, {"model.window": 8}]
+    assert first_points(config, search | {"evaluate_defaults": False}) == [{"model.window": 8}]
+    assert first_points(config, search | {"evaluate_defaults": False, "start_points": []}) == []
+
+
+@pytest.mark.parametrize(
+    ("point", "message"),
+    [
+        ({"network": "medium", "model.window": 2}, "network: 'medium' is outside"),
+        ({"network": "small"}, "exactly the parameters"),
+        ({"network": "small", "model.window": 2, "model.depth": 1}, "exactly the parameters"),
+    ],
+)
+def test_a_start_point_the_search_cannot_evaluate_is_refused(point, message):
+    with pytest.raises(ValueError, match=message):
+        first_points({}, {"space": NAMED, "evaluate_defaults": False, "start_points": [point]})
+
+
+def test_each_trial_trains_with_a_seed_of_its_own():
+    seeds = [trial_seed(f"{n:08x}") for n in range(200)]
+
+    assert trial_seed("db5b4d9f") == trial_seed("db5b4d9f")
+    assert len(set(seeds)) > 195
+    assert all(1000 <= seed < 2**31 for seed in seeds)  # never a finalist's 0-4
+
+
 @pytest.mark.parametrize(
     ("config", "key"), [({"model": {"depth": 4}}, "model.window"), ({"model": 1}, "model.depth")]
 )
@@ -230,7 +263,8 @@ def trial(tmp_path, uri, monkeypatch):
             run_trial(
                 {"network": "large", "model.window": 2},
                 base_config={
-                    "model": {"name": "unet", "codec": None, "width": 8, "window": 4},
+                    "seed": 42,
+                    "model": {"name": "unet", "codec": None, "width": 8, "window": 4, "seed": 42},
                     "mlflow": {"tracking_uri": uri},
                 },
                 space=NAMED,
@@ -258,7 +292,9 @@ def test_run_trial_reports_each_validation_and_last_its_final_scoring(trial):
         validations, {"failures": ""}
     )
 
-    assert cfg.model == {"name": "unet", "codec": "rank 32", "width": 64, "window": 2}
+    sampled = {"codec": "rank 32", "width": 64, "window": 2}
+    assert cfg.seed == trial_seed("t1")
+    assert cfg.model == {"name": "unet", **sampled, "seed": trial_seed("t1")}
     assert output_dir == trial.dir
     assert log_file == output_dir / TRIAL_LOG
     assert run_name == "unet network=large model.window=2"
@@ -621,8 +657,11 @@ def test_every_value_a_search_config_can_propose_builds_its_model(name):
         tried = {key: ends(spec)[0] for key, spec in space.items()} | point
         tried = apply_overrides(config, trial_settings(tried, space))
         build_model(OmegaConf.to_container(OmegaConf.create(tried).model))
-    if cfg.search.evaluate_defaults:
-        default_point(config, space)
+    # The trials that come before the sampler's.
+    search = OmegaConf.to_container(cfg.search)
+    for point in first_points(config, search):
+        tried = apply_overrides(config, trial_settings(point, space))
+        build_model(OmegaConf.to_container(OmegaConf.create(tried).model))
 
 
 def test_the_default_search_is_flow_matchings_and_picks_finalists():

@@ -14,6 +14,20 @@ pruning: null            # every trial runs to its end: a search that prunes pic
 seed: 0                  # Optuna's sampler
 evaluate_defaults: false # the config's defaults have no input noise, a recipe that fails, and no codec
 time_budget_s: null      # no cap: Ctrl+C (once) ends the search early and ranks the finished trials
+# The first trials: the configurations of the quick runs that passed with a
+# better CRPS than noise 0.03 (docs/models.md, "The flow-matching search").
+start_points:
+  - &best
+    network: rank 1500 width 2048
+    model.depth: 2
+    model.window: 4
+    model.input_noise_std: 0.04
+    model.training.max_epochs: 8
+    model.training.learning_rate: 2.0e-3
+    model.training.weight_decay: 0.3
+  - {<<: *best, model.depth: 1}
+  - {<<: *best, model.input_noise_std: 0.02}
+  - {<<: *best, model.input_noise_std: 0.1}
 
 # Dotted config keys -> sampling domain (loguniform/uniform: low, high;
 # randint/lograndint: low, high exclusive; choice: values, or named settings,

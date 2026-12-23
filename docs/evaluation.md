@@ -1495,11 +1495,15 @@ pass drawn from a beta distribution with parameters (1, 2), (2, 2) or (4,
 configurations drawn at random, where the real sampler learns; 17.5 min a
 trial and 20 min a seed.)
 
-**One seed per trial.** Two seeds for each of 12 configurations, in the
-same time, leave half as many candidates: the recipe found is 0.003 of
-CRPS worse, and where a third of the seeds pass one is found in 74% of the
-searches, not 98%. The trial's own run, at the config's seed (42), isn't
-counted among its recipe's seeds 0-4: it was picked for coming out well.
+**One seed per trial, its own.** Two seeds for each of 12 configurations,
+in the same time, leave half as many candidates: the recipe found is 0.003
+of CRPS worse, and where a third of the seeds pass one is found in 74% of
+the searches, not 98%. The trial's own run isn't counted among its recipe's
+seeds 0-4: it was picked for coming out well. Its seed is drawn from its id
+(`training/tuning.py`'s `trial_seed`; until 2026-12-23 every trial had the
+config's, 42). With one seed for all of them, neighbouring configurations
+share its luck: the sampler looks for what passes with that seed, not for
+what passes often, and the finalists may all fail together.
 
 **200 trials, not 24** (2026-12-23), since the machine is free for 33
 hours and more. In the simulation above a search of 200 trials serves a
@@ -1510,6 +1514,42 @@ Only if skill and reliability pull apart (see *Skill against reliability*
 below) do the best of more trials come from less reliable recipes: at a
 correlation of 0.5 it is 88, 96 and 100%, at 0.8 68, 84 and 97%. Noise
 0.03, a finalist whatever the search finds, is there for that case.
+
+**The most skilful configurations sit at a limit** (2026-12-23). One of
+the best configurations found in sizing the search (rank 1500, 8 epochs;
+[The flow-matching search](models.md#the-flow-matching-search)) was run as a
+real trial with six seeds. It passes with seed 42, but with only 2 of the
+seeds 0-4: their later-window energy errors are 0.150, 0.131, 0.099, 0.075
+and 0.123 against the limit of 0.118, at a mean CRPS of 0.319-0.326. So
+passing there is partly luck, and the simulation above, which draws its
+configurations at random, doesn't show what that does to a search. A second
+one does: a toy landscape through the runs that sized the search, its
+effects uncertain by about 30% and the seeds' energy errors scattering by
+12-35%, searched by Optuna's own sampler, 200 trials, 40 searches per row
+and scatter. Served is the best promotable recipe, or noise 0.03 (0.338)
+where none beats it:
+
+| the search | a promotable recipe among 3 + 3 | true CRPS of the recipe served |
+|---|---|---|
+| seed 42 for every trial, the sampler alone | 93-94% | 0.331-0.332 |
+| a seed of its own for each trial | 94-98% | 0.331 |
+| seed 42, starting from the four best quick runs | 94-97% | 0.326-0.328 |
+| **its own seed, starting from the four best quick runs** | **97-100%** | **0.326-0.327** |
+| the same, a third group of three finalists | 99-100% | 0.326-0.327 |
+| the same, the trials held to limits 10% tighter | 99-100% | 0.330-0.331 |
+| the same, two seeds per trial that both have to pass | 100% | 0.328-0.330 |
+
+Left alone the sampler settles where it first finds trials that pass, short
+schedules at rank 750: in 28 of 40 searches at least two of the best three
+trials are there, with a true CRPS of 0.345. Started from four
+configurations that are better (`search.start_points`), it does so in 3 of
+40. Tighter limits and more seeds per trial make the finalists more reliable
+than they have to be, at the price of skill, and a third group adds next to
+nothing. The seeds of their own matter less than the starting points, but
+cost nothing. The runs behind the landscape were scored on fewer rollouts,
+and real trials' energy errors come out about 20% lower; lowered by as
+much, the search as it was finds a promotable recipe in 95% of the cases
+(0.331), the one chosen in all of them (0.325).
 
 No tie rule enters the pick. Trials within the CRPS margin are as
 undecided as finalists, but nothing is replaced on the strength of it: the
@@ -2333,7 +2373,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-22 | #144 | The switch deploys the served seed's own network: the canonical model's `train` stage retrains it under the limits it was early-stopped under and fails unless its checkpoint's hash is the served run's (`export.expect_sha256`), a fallback fixed in advance being the served checkpoint itself; a challenger's seeds must have been trained with deterministic kernels in one uninterrupted run; a checkpoint no longer stores its run's selection score, usable fraction or resume point; the test evaluation reads after the switch is deployed. Nothing required the seeds to be reproducible, said how the switch's `train` stage gets the served seed, or compared the deployed checkpoint with it. | A retrain that came out another network would have been deployed with only the gate's judgement, while the served-seed choice and the test evaluation's first question described the seed; measured, a deterministic seed retrains bit for bit even across a GPU driver update, and only its stored selection score kept the hash from matching. |
 | 2026-12-22 | #145 | A test read that stopped is repeated only with the same finalists, and a finished one never, its report there or not: the read's MLflow run is tagged with the finalists' content hash before it opens the data, and every earlier read in the tracking store, deleted runs and experiments included, is checked first. The CRPS over the first 40 leads gets no score of its own. Only the report file had recorded a read, and nothing compared a repeat's finalists with the first attempt's. | Some test scores are logged before the report, which nothing commits; between recipes the first 40 leads add nothing to the mean, and between a recipe's seeds their gaps lie beyond the starts' noise on validation, but no dataset that may be read tells whether they are the network's, and the reported lead scores show them already. |
 | 2026-12-23 | #147 | A recipe is promotable if at least 3 of its seeds 0-4 pass; it took 5 of 5, or 8 of 10 with seeds 5-9 after 4 of 5. The served seed is, of the passing seeds less than 0.08 behind the best strict fraction, the one with the lowest CRPS; seeds more than 0.005 behind the best CRPS were out before that. A sensitivity flip is recorded and the base rule decides; the recipes in it got seeds 5-9 first. The search comes before any switch, and its decision has flow matching noise 0.03 as a finalist beside Hankel DMD. One run of an iterative model is refused as a finalist. | Since #144 the switch deploys the served seed's own network, so the share of its recipe's seeds that pass doesn't describe what is served, while asking for nearly all of them would have left 15-52% of searches without a promotable recipe among the first three finalists. It makes noise 0.03 promotable, whose seeds were known, as they were at #125. The price: a later new draw of the winner fails the gate more often (24-41% against 18-26%), which leaves the deployed model in place. |
-| 2026-12-23 | #149 | The rule is frozen from here until the test evaluation has read the test dataset. The flow-matching search runs 200 trials over eight settings; 24 were planned, over six. Its trials are scored in batches. Corrected: the early leads do tell recipes apart, though they still get no score of their own. | What the search shows can't bend the rule it is judged by. The machine is free for 33 hours, and by the simulation 200 trials find a recipe 0.004-0.005 better than 24 do. A trial's network is never served, and batches give the same scores in a fifth of the time. Flow matching overfits the early leads, and a shorter schedule, which the search tries, improves every lead. |
+| 2026-12-23 | #149 | The rule is frozen from here until the test evaluation has read the test dataset. The flow-matching search runs 200 trials over eight settings; 24 were planned, over six. It starts from four configurations of quick runs, each trial has a seed of its own instead of 42, and its trials are scored in batches. Corrected: the early leads do tell recipes apart, though they still get no score of their own. | What the search shows can't bend the rule it is judged by. The machine is free for 33 hours, and by the simulation 200 trials find a recipe 0.004-0.005 better than 24 do. The most skilful configurations sit at the energy limit, where passing is partly luck, and with one seed for all trials the finalists would share it. A trial's network is never served, and batches give the same scores in a fifth of the time. Flow matching overfits the early leads, and a shorter schedule, which the search tries, improves every lead. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all

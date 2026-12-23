@@ -53,6 +53,7 @@ import logging
 import math
 import os
 import shutil
+import zlib
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -131,26 +132,59 @@ def default_point(
 ) -> dict[str, Any]:
     """The configuration's own values of the searched keys, as a point for
     the search to evaluate first (so the hand-picked defaults are a trial,
-    and the search has a baseline to beat). Each value must lie in its
-    domain: a sampler can't evaluate a point outside it."""
+    and the search has a baseline to beat)."""
     point = {}
-    for dotted, spec in space.items():
+    for dotted in space:
         node: Any = config
         for part in dotted.split("."):
             if not isinstance(node, Mapping) or part not in node:
                 raise KeyError(f"{dotted}: not a key of the config")
             node = node[part]
+        point[dotted] = node
+    return checked_point(point, space)
+
+
+def checked_point(
+    point: Mapping[str, Any], space: Mapping[str, Mapping[str, Any]]
+) -> dict[str, Any]:
+    """`point`, {parameter: value}, if the search can evaluate it: a value
+    for every parameter of the `space` and for nothing else, each in its
+    domain. A sampler can't evaluate a point outside it, and would draw a
+    value for a parameter the point leaves out."""
+    if set(point) != set(space):
+        raise ValueError(f"a point needs exactly the parameters {list(space)}, got {list(point)}")
+    for name, spec in space.items():
+        value = point[name]
         if spec.get("type") == "choice":
-            inside = node in spec["values"]
+            inside = value in spec["values"]
         else:  # an integer range's high is exclusive; the floats' isn't
             exclusive = spec.get("type") in ("randint", "lograndint")
-            inside = spec["low"] <= node and (
-                node < spec["high"] if exclusive else node <= spec["high"]
+            inside = spec["low"] <= value and (
+                value < spec["high"] if exclusive else value <= spec["high"]
             )
         if not inside:
-            raise ValueError(f"{dotted}: default {node!r} is outside the search space {dict(spec)}")
-        point[dotted] = node
-    return point
+            raise ValueError(f"{name}: {value!r} is outside the search space {dict(spec)}")
+    return dict(point)
+
+
+def first_points(config: Mapping[str, Any], search: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The points a search evaluates before its sampler proposes any, from
+    its settings `search`: the values of the `config` itself
+    (`evaluate_defaults`; `default_point`), then its `start_points`,
+    configurations known to be good, which the sampler learns from like from
+    its own (`checked_point`)."""
+    space = search["space"]
+    points = [default_point(config, space)] if search["evaluate_defaults"] else []
+    return points + [checked_point(point, space) for point in search["start_points"]]
+
+
+def trial_seed(trial_id: str) -> int:
+    """The training seed of a search's trial: its own, drawn from its id.
+    With one seed for all of them, neighbouring configurations share its
+    luck, and the search looks for what passes with that seed rather than
+    for what passes often. At least 1000, so never one of the seeds a
+    finalist's recipe is trained with (`evaluation.finalist_seeds`)."""
+    return 1000 + zlib.crc32(trial_id.encode()) % 1_000_000
 
 
 def apply_overrides(config: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
@@ -202,8 +236,9 @@ def run_trial(
     tags: dict[str, str],
 ) -> None:
     """One Ray Tune trial: a training run with `params`, sampled from the
-    search's `space`, applied to `base_config`, reporting every validation to
-    Tune and, last, its final scoring (`final_report`). Its MLflow run is
+    search's `space`, and a seed of its own (`trial_seed`) applied to
+    `base_config`, reporting every validation to Tune and, last, its final
+    scoring (`final_report`). Its MLflow run is
     tagged with whether it passes what a finalist's seed has to
     (`finalist_checks`), and once it is scored its local copies of what
     MLflow stores are deleted (`LOCAL_COPIES`) and its logged model shares
@@ -225,7 +260,10 @@ def run_trial(
     trial_dir = Path(output_dir) / context.get_trial_id()
     log_file = trial_dir / TRIAL_LOG
     setup_trial_logging(log_file)
-    cfg = OmegaConf.create(apply_overrides(base_config, trial_settings(params, space)))
+    # `base_config` is resolved: the model's seed no longer follows the run's.
+    seed = trial_seed(context.get_trial_id())
+    seeds = {"seed": seed, "model.seed": seed}
+    cfg = OmegaConf.create(apply_overrides(base_config, trial_settings(params, space) | seeds))
     rule = search_rule(cfg)
     ids: dict[str, str] = {}
 
