@@ -1,11 +1,12 @@
 """The canonical model's gate: does a retrain still meet the bar?
 
 The DVC pipeline retrains the canonical model whenever its code or params
-change, and a retrain is a new draw: the same recipe can come out unstable
-(a deterministic retrain of the noise-0.1 U-Net did, 2026-10-08). The `gate`
-stage (`scripts/evaluation/gate_checkpoint.py`, after `evaluate`) fails
-`dvc repro` unless the stored checkpoint's scores (`metrics.json`'s `val`)
-still pass what made it canonical (docs/evaluation.md, "The selection rule"):
+change, and a retrain that doesn't reproduce the last network is a new draw
+of its recipe, which can come out unstable (a deterministic retrain of the
+noise-0.1 U-Net did, 2026-10-08). The `gate` stage
+(`scripts/evaluation/gate_checkpoint.py`, after `evaluate`) fails `dvc
+repro` unless the stored checkpoint's scores (`metrics.json`'s `val`) still
+pass what made it canonical (docs/evaluation.md, "The selection rule"):
 
 - every score in `min_scores` at or above its limit: the absolute check,
   the share of the final scoring's pooled rollouts usable

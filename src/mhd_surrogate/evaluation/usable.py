@@ -22,9 +22,10 @@ spans those frames in its first 837 steps, one from a later start doesn't,
 so a fixed truth window would judge later starts against frames they don't
 cover, while the real bulk flow declines through every record (by ~0.6
 units per 1000 frames). The climatology judges every start's rollout alike.
-The first `window_steps` steps only, because they cover times since the
-records' start that the records still span; whether the decline goes on
-past 1248 frames can't be checked.
+The first `window_steps` steps only: later ones reach times since the
+records' start that no record shows (past frame 1248, which from starts
+after frame 411 the window itself passes), and whether the decline goes on
+there can't be checked.
 
 Also scored, and not part of `usable`: the band over the windows that
 cover the whole rollout, with each channel's largest offset over them, the

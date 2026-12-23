@@ -348,8 +348,8 @@ class RunSelection:
     epochs compare like with like. Neighboring windows share most of their
     rollouts, so a run's windows are far fewer independent chances to get
     lucky than its validations; and a network usable at an isolated epoch,
-    which a retrain (a new draw of the recipe) is unlikely to repeat,
-    doesn't reach the threshold: its neighbors' failures count against it. A
+    which another draw of the recipe is unlikely to repeat, doesn't reach
+    the threshold: its neighbors' failures count against it. A
     validation whose own rollouts' usable fraction falls short of the
     threshold doesn't count as reaching it
     (`metrics.usable_fraction_bonus`): its window's fraction speaks for its

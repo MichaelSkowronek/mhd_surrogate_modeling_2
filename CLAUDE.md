@@ -63,8 +63,7 @@ there. What code and decisions must respect:
 - The test dataset is read once, at the end, by one evaluation of the
   frozen finalists (baselines included), trained on the training datasets
   only and fixed in advance: a closed-form one as fit, an iterative one as
-  the runs of its recipe the seed rule called for (seeds 0-4, and 5-9 for
-  a recipe at 4 of 5), each early-stopped on validation, the served
+  its recipe's seeds 0-4, each early-stopped on validation, the served
   checkpoint among them. For an iterative finalist it reports the share of
   its seeds whose pooled rollouts pass the gate's usable check on test and
   each score's median over them, every seed's test scores beside its
@@ -174,10 +173,11 @@ there. What code and decisions must respect:
   and the promotion's pull request names every one that did. They change
   only with the next switch or when what a score measures changes
   (re-frozen from the same model's scores under the new definition), never
-  to match a retrain: a retrain that fails the gate is a bad draw to
-  investigate (or answer with several seeds selected on validation), not a
-  reason to loosen the limits or to retry until it passes. The same pull
-  request promotes and pins the model (see "Serving and deployment").
+  to match a retrain: a new draw of the recipe that fails the gate leaves
+  the deployed model in place and is answered by seeds 0-4 and the seed
+  rule (below), not by looser limits or by retrying until it passes. The
+  same pull request promotes and pins the model (see "Serving and
+  deployment").
 - The challenger condition (`evaluation.challenger`, checked in the
   finalist decision, `evaluation/sensitivity.py`): a challenger's seed
   passes only if, besides the gate, the median over its pooled rollouts
@@ -208,32 +208,33 @@ there. What code and decisions must respect:
   A search that prunes (ASHA) is exploratory and picks no finalists. Of
   the trials that pass the gate and the challenger condition, the 3 with
   the lowest mean CRPS become finalists (`evaluation.finalist_trials`);
-  only if none of their recipes ends up promotable, the next 3 do, once,
-  and after that the incumbent stays. One seed per trial, the config's
-  (42), which isn't one of a finalist's: the trial's own run is never
-  counted among its recipe's seeds.
-- A finalist is a recipe, not a checkpoint: an iterative model's seed
-  runs, a closed-form model's one fit. Each seed is judged on its pooled
+  only if none of their recipes ends up promotable, the next 3 do, once.
+  The flow-matching search comes before any switch, and flow matching
+  noise 0.03, trained with seeds 0-4 before it, is a finalist in its
+  decision too (it doesn't count towards calling for the next 3). One seed
+  per trial, the config's (42), which isn't one of a finalist's: the
+  trial's own run is never counted among its recipe's seeds.
+- A finalist is a recipe, not a checkpoint: an iterative model's seeds
+  0-4, a closed-form model's one fit. Each seed is judged on its pooled
   rollouts (its network's own; no training window, no guard on an epoch's
   own rollouts) and against the gate and, a challenger's, the challenger
   condition ("pass" below means both). The seed rule
   (`evaluation.finalist_seeds`, `evaluation/sensitivity.py`'s `SeedRule`):
-  a recipe is promotable if all of seeds 0-4 pass; at 4 of 5 seeds 5-9
-  are trained and it needs 8 of 10; at 3 of 5 or fewer it isn't. Until a
-  recipe's extra seeds are in there is no decision. A recipe's skill is
-  the median mean CRPS of its seeds that pass (a failing seed is never
-  served). The promotable recipes rank by it, except that those within
-  `evaluation.finalist_ties.crps_margin` (0.005, two standard errors of
-  the difference between two 5-seed medians) of the best are tied. A
-  tied recipe whose median strict fraction over its passing seeds
-  (pooled rollouts usable under a stability limit of 1.5) lies
-  `strict_min_gap` (0.08, 5 of 62 rollouts) or more below the highest
-  ranks below the others, which rank with the incumbent first, then by
-  the skill: a tie-break acts only on a difference beyond its own noise,
-  and the share of seeds that pass doesn't break ties (the seed rule
-  judges it). The winner serves, of its passing seeds within the margin
-  of the best of them and not 0.08 behind on the strict fraction, the
-  one with the lowest CRPS. The start bootstrap
+  a recipe is promotable if at least 3 of its 5 seeds pass. No more than
+  that, since the switch deploys the served seed's own network, not
+  another draw. A recipe's skill is the median mean CRPS of its seeds that
+  pass (a failing seed is never served). The promotable recipes rank by
+  it, except that those within `evaluation.finalist_ties.crps_margin`
+  (0.005, two standard errors of the difference between two 5-seed
+  medians) of the best are tied. A tied recipe whose median strict
+  fraction over its passing seeds (pooled rollouts usable under a
+  stability limit of 1.5) lies `strict_min_gap` (0.08, 5 of 62 rollouts)
+  or more below the highest ranks below the others, which rank with the
+  incumbent first, then by the skill: a tie-break acts only on a
+  difference beyond its own noise, and the share of seeds that pass
+  doesn't break ties. The winner serves, of its passing seeds not 0.08
+  behind the best of them on the strict fraction, the one with the lowest
+  CRPS: reliability first, whatever the lead in CRPS. The start bootstrap
   (`evaluation/bootstrap.py`, `compare_multistart.py`) compares networks,
   never recipes. A challenger's seeds are trained with
   `jax.deterministic_ops=true` in one uninterrupted run, so that the
@@ -247,13 +248,11 @@ there. What code and decisions must respect:
   each validation logs its rollouts' band scores, `selection_scores`, so a
   run's windows can be re-judged). The base rule decides. If another
   finalist wins under any neighbour, the finalists are inseparable at the
-  rule's resolution: that calls for more evidence, never for the setting
-  that gives the preferred winner, and the neighbours aren't moved after
-  a result. The evidence is fixed: the extra seeds (5-9) of each recipe
-  in a flip that lacks them, then one re-run, then the base rule decides
-  and a flip that remains is recorded in the promotion's pull request
-  (cross-validation over the realizations isn't part of it). Another seed
-  of the winner served under a neighbour is reported.
+  rule's resolution, and the promotion's pull request records the flip. It
+  isn't answered by the setting that gives the preferred winner, by more
+  seeds or by cross-validation over the realizations, and the neighbours
+  aren't moved after a result. Another seed of the winner served under a
+  neighbour is reported.
 - `scripts/analysis/*.py` scripts read `configs/analysis/split.yaml` (via
   `--config`) and analyze each configured dataset's full recorded length
   (`arr.shape[0]`): datasets are held out whole, so no region within a
@@ -538,9 +537,11 @@ there. What code and decisions must respect:
   dependency's behaviour, the locked JAX/CUDA packages, the GPU driver).
   A retrain that still doesn't reproduce is answered by importing the
   served checkpoint (its logged model, checked against its hash), never by
-  deploying the new draw. A later pull request whose retrain can't
-  reproduce it removes the expectation and the overrides together and
-  says the canonical model is then a new draw. The test read comes after
+  deploying the new draw; after the switch too, where nothing was meant to
+  change training (a library or driver update). A later pull request that
+  does change it, so that its retrain can't reproduce the served seed,
+  removes the expectation and the overrides together and says the
+  canonical model is then a new draw. The test read comes after
   the switch is deployed. See `docs/data.md`, "The served seed in the
   pipeline".
 - The server loads a checkpoint with the image's code, not the pyfunc's

@@ -287,10 +287,11 @@ content (see "Logged models" in [Experiment tracking
 (MLflow)](training.md#experiment-tracking-mlflow)), so re-running the
 pipeline doesn't store another ~900 MB copy each time.
 
-**A retrain has to pass the gate.** A retrain is a new draw of its recipe:
-a deterministic retrain of the noise-0.1 U-Net (2026-10-08) came out
-stable for only 400 of the 837 validation steps, where three earlier draws of
-the same recipe had been stable throughout (see [Robustness across
+**A retrain has to pass the gate.** A retrain that doesn't reproduce the
+last network is a new draw of its recipe: a deterministic retrain of the
+noise-0.1 U-Net (2026-10-08) came out stable for only 400 of the 837
+validation steps, where three earlier draws of the same recipe had been
+stable throughout (see [Robustness across
 seeds](models.md#robustness-across-seeds-2026-10-08)), and nothing
 in `train` or `evaluate` would have noticed -- whatever the retrain produced
 would have become the canonical model, `metrics.json` and all. The `gate`
@@ -319,13 +320,17 @@ every retrain be a margin worse than the one before, and the bar would
 drift down.
 Replacing the canonical model stays a decision made on validation runs;
 the gate only checks that a retrain of it still meets the bar that decision
-set. It checks, it doesn't fix: for a recipe that passes on some draws only,
-the remedy is several seeds selected on validation, not retrying until the
-gate is green. The retrain that makes an iterative model canonical isn't a
-new draw: it reproduces the served seed ([The served seed in the
-pipeline](#the-served-seed-in-the-pipeline)). (Hankel DMD's fit is
-deterministic, so for it the gate guards against code changes; its 31
-rollouts take ~3 min of the `evaluate` stage, the gate itself a second.)
+set. The retrain that makes an iterative model canonical isn't a new draw:
+it reproduces the served seed ([The served seed in the
+pipeline](#the-served-seed-in-the-pipeline)). One after a change to
+training is, and may well fail, since a recipe is promotable with 3 of its
+5 seeds passing. The deployed model then stays, and what answers the
+failure is what chose the model: seeds 0-4 of the changed recipe and the
+seed rule ([Recipes, not
+checkpoints](evaluation.md#recipes-not-checkpoints)), not retrying until
+the gate is green. (Hankel DMD's fit is deterministic, so for it the gate
+guards against code changes; its 31 rollouts take ~3 min of the `evaluate`
+stage, the gate itself a second.)
 
 **Deps are exactly what's imported.** Each stage's code deps are the modules
 its entry point imports, transitively -- not the whole package -- so editing
@@ -414,7 +419,10 @@ hash still differed, through its metadata alone: it stored the kept
 validation's selection score, whose scale #142 changed. A checkpoint now
 keeps only what describes the network, not the run (`base.checkpoint_info`;
 the selection score, the usable fraction and the epoch a run resumed at
-stay MLflow metrics).
+stay MLflow metrics). Noise 0.03's seeds predate that: if it wins the
+decision after the search, its served seed is retrained once at the
+switch's code first (~20 min), and the hash to expect is that run's, once
+its logged losses and scores match the old run's bit for bit.
 
 Between training the seeds and the switch, nothing that changes training
 lands: no change to a `train` dependency's behaviour and no upgrade of the
@@ -430,7 +438,10 @@ The expected hash and the limit overrides stay after the switch, and a
 refactor does, as for Hankel DMD now. A pull request whose retrain can't,
 because it changes what training does, removes both together and says so:
 from then on the canonical model is a new draw that the gate alone has
-judged, not the network the test evaluation read.
+judged, not the network the test evaluation read. A retrain that doesn't
+reproduce although nothing was meant to change training (a library or
+driver update) is no reason for a new draw: the served checkpoint stays,
+imported as at the switch.
 
 ### Reproducibility
 

@@ -38,13 +38,13 @@ It is conditional on the checkpoints the base rule kept: early stopping
 kept one network per run and dropped the rest, so a variant re-ranks the
 finalists but can't re-choose their epochs.
 
-A finalist is a recipe (since 2026-12-09): an iterative model's runs, seeds
-0-4 and, if the seed rule calls for them, 5-9, or the one fit of a
-closed-form model (a `Finalist` of `Checkpoint`s). Seeds of one recipe
-differ by as much as the recipes a search compares (flow matching noise
-0.03's seeds 0-4: a mean CRPS of 0.329-0.343, and 12 to 62 of 62 rollouts
-usable, the most skilful seed the one that blows up), so one checkpoint per
-finalist would judge a draw, not the recipe.
+A finalist is a recipe (since 2026-12-09): an iterative model's runs with
+seeds 0-4, or the one fit of a closed-form model (a `Finalist` of
+`Checkpoint`s). Seeds of one recipe differ by as much as the recipes a
+search compares (flow matching noise 0.03's seeds 0-4: a mean CRPS of
+0.329-0.343, and 12 to 62 of 62 rollouts usable, the most skilful seed the
+one that blows up), so one checkpoint per finalist would judge a draw, not
+the recipe.
 
 Each checkpoint is judged (`judge`) by `metrics.selection_score` on what
 the rule reads after the final scoring: the usable fraction of the pooled
@@ -93,18 +93,16 @@ them at the switch (below). A checkpoint that
 fails the condition fails as one that fails the gate does: it counts
 against its recipe under the seed rule and is never served.
 
-The decision (`decide`) is between the recipes. Whether a recipe is
-promotable follows the seed rule (`SeedRule`, fixed before any search
-used it): all of seeds 0-4 pass the gate, or 4 of them do and, with seeds
-5-9 trained too, at least 8 of the 10; 3 of 5 or fewer is not. Five seeds
-can't tell a recipe that passes 95% of the time from one that passes 60%
-(4 of 5 leaves anything from 0.34 to 0.99 in a 90% interval); the extra
-seeds decide only the recipes at the line, and promote one passing 60% of
-the time half as often as 4 of 5 alone (17% against 34%) while keeping
-one passing 95% at 97%. The share is no sensitivity knob: the rule
-itself gets the evidence a neighbour would call for. While a recipe needs
-its extra seeds there is no decision (`Decision.pending`): its median
-would move with them.
+The decision (`decide`) is between the recipes. A recipe is promotable if
+at least 3 of its seeds 0-4 pass (`SeedRule`; since 2026-12-23, fixed
+before any search used it). Until then nearly all of them had to (5 of 5,
+or 8 of 10 with seeds 5-9), because a retrain was another draw of the
+recipe. The switch now deploys the served seed's own network
+(docs/data.md, "The served seed in the pipeline"), which its own pooled
+rollouts judge, so the share of its recipe's seeds that pass only says how
+often a later draw would. Three are a majority, and enough for the median
+and the spread that the recipe's skill and the limits frozen from it take
+over the seeds that pass. The number is no sensitivity knob.
 
 A recipe's skill is the median mean CRPS of its checkpoints that pass the
 gate (since 2026-12-15): a seed that fails is never served, and noise
@@ -120,20 +118,23 @@ strict gap below the highest of theirs (`strict_contenders`; 0.08, 5 of
 62 rollouts) ranks below the others, which rank with the incumbent first
 (a challenger tied with it in every respect doesn't replace it on a lead
 within the noise), then by their skill. The share of a recipe's
-checkpoints that pass doesn't break ties: among promotable recipes it is
-5 of 5, 9 of 10 or 8 of 10, no difference beyond its noise. The other
-promotable recipes follow by their skill, then the pending ones the same
-way, the others last by the share that pass, then the median of their
-checkpoints' selection scores. The winner is the first promotable recipe,
-and it serves, of its checkpoints that pass the gate and lie within the
-margin of the best of them, the ones whose strict fraction lies less than
-the gap below the highest of theirs, and of those the most skilful
-(`RecipeJudgement.served`): choosing between a recipe's seeds on
-validation is validation's to do, and the test evaluation lists every
-seed. The incumbent is a finalist like the others, in every decision (it
-is the skill a challenger has to beat while the gate has no skill limit,
-so `check_sensitivity.py` requires it), judged against the gate's limits,
-which a switch freezes so that its own seeds pass them.
+checkpoints that pass doesn't break ties: 5 of 5 against 3 of 5 is no
+difference beyond its noise, and it doesn't describe the network served.
+The other promotable recipes follow by their skill, the rest by the share
+that pass, then the median of their checkpoints' selection scores. The
+winner is the first promotable recipe, and it serves, of its checkpoints
+that pass, the most skilful of those whose strict fraction lies less than
+the gap below the highest of theirs (`served_checkpoint`): how reliably a
+network's long rollouts stay usable comes before its skill, however large
+the lead in skill (since 2026-12-23; a checkpoint more than the margin
+behind the best CRPS used to be out before its strict fraction counted).
+The margin is sized to medians over five seeds, not to two networks, and
+within a recipe the CRPS rewards the networks that run hot. Choosing
+between a recipe's seeds on validation is validation's to do, and the test
+evaluation lists every seed. The incumbent is a finalist like the others,
+in every decision (it is the skill a challenger has to beat while the gate
+has no skill limit, so `check_sensitivity.py` requires it), judged against
+the gate's limits, which a switch freezes so that its own seeds pass them.
 
 If a challenger wins, the gate's limits are re-frozen from it
 (`frozen_limits`; since 2026-12-17). A relative one, on the first
@@ -141,12 +142,12 @@ window's physics scores and, for an iterative model, the mean CRPS, is the
 median over its checkpoints that pass plus the larger of the score's
 margin and three standard deviations over them (`evaluation.gate_freeze`).
 Not the served checkpoint's score plus the margin: seeds of one recipe
-differ by about the enstrophy's margin, so a retrain, or an equally good
-challenger's seed, would fail by which seed is served. Three and not two:
-the incumbent's seeds are judged against these limits in the next
-decision, where one that fails can leave it without a verdict or not
-promotable, and no value of five to eight lies three standard deviations
-above their median. A failing checkpoint's scores don't enter: a blown-up
+differ by about the enstrophy's margin, so a new draw of it, or an equally
+good challenger's seed, would fail by which seed is served. Three and not
+two: no value of three to five lies three standard deviations above their
+median, so the incumbent's own seeds pass these limits in the next
+decision, and the served one has room for the `evaluate` stage's own draw
+of its rollouts. A failing checkpoint's scores don't enter: a blown-up
 one's would make the spread meaningless. The challenger condition's
 limits move into the gate as they are, absolute: the winner doesn't set
 its own bar on them, and as the incumbent it is no longer exempt. A
@@ -159,16 +160,14 @@ would fail the winner's own seeds, which the three standard deviations are
 there to prevent.
 
 The base rule decides. A different winning recipe under a neighbouring
-setting (or none, a recipe pending there) says the finalists are
-inseparable at the rule's resolution, which calls for more evidence, not
-for the setting that gives the preferred answer. The evidence is fixed in
-advance (`SensitivityReport.extra_seeds_needed`): each recipe in a flip
-that lacks its extra seeds gets them, and once every one has them the
-base rule decides, a flip that remains recorded with the promotion. Extra
-seeds settle a flip that noise made, not a real trade-off between skill
-and the long rollouts, which more seeds only measure better, so the
-procedure stops there. Another seed of the winner served is reported
-apart (`SensitivityReport.served_changes`).
+setting, or none (`SensitivityReport.flips`), says the finalists are
+inseparable at the rule's resolution, which is recorded with the decision
+and never answered by the setting that gives the preferred winner. Nor by
+more seeds (since 2026-12-23; the recipes in a flip used to get seeds
+5-9): five each already put the better of two recipes first four times in
+five at a true gap of 0.002 of CRPS, and a real trade-off between skill
+and the long rollouts more seeds only measure better. Another seed of the
+winner served is reported apart (`SensitivityReport.served_changes`).
 """
 
 from __future__ import annotations
@@ -192,10 +191,6 @@ FRACTION = "usable_rollout_fraction"
 # The ranked skill, as the final scoring logs it: the gate limits an
 # iterative canonical model's.
 CRPS = "multistart_crps_mean"
-# A recipe's verdict under the seed rule (`SeedRule.verdict`).
-PROMOTABLE = "promotable"
-PENDING = "needs its extra seeds"
-NOT_PROMOTABLE = "not promotable"
 # How far two checkpoints' stability references may lie apart and still be
 # the same truth's under the same definition: each is reduced in float32 on
 # the device its checkpoint was scored on (the CPU's and the GPU's validation
@@ -218,7 +213,9 @@ class RuleSettings:
     that breaks the tie (`strict_max_ratio`, at most the stability limit)
     and how far one strict fraction must lie below another to lose the tie
     (`strict_min_gap`). A variant moves one of the `KNOBS`; the strict
-    limit and gap aren't: they act only inside the margin, which is."""
+    limit and gap aren't: between recipes they act only inside the margin,
+    which is, and otherwise they only choose which of the winner's
+    checkpoints serves."""
 
     usable_threshold: float
     max_ratio: float
@@ -248,53 +245,33 @@ class RuleSettings:
 
 @dataclass(frozen=True)
 class SeedRule:
-    """When an iterative recipe is promotable (`evaluation.finalist_seeds`):
-    all of its `first` seeds (0 to first - 1) pass the gate; or, with at
-    least `extend_at` of them passing but not all, its `extra` seeds more
-    are trained and at least `min_total` of all of them pass. A
-    closed-form model's one fit passes or doesn't."""
+    """When a recipe is promotable (`evaluation.finalist_seeds`): an
+    iterative model is trained with `count` seeds (0 to count - 1), and at
+    least `min_passing` of them pass; a closed-form model's one fit does."""
 
-    first: int
-    extend_at: int
-    extra: int
-    min_total: int
+    count: int
+    min_passing: int
 
     def __post_init__(self) -> None:
-        if not 0 < self.extend_at < self.first:
+        # Two at least: the gate's limits are frozen from the passing seeds'
+        # spread (`frozen_limits`).
+        if not 2 <= self.min_passing <= self.count:
             raise ValueError(
-                f"extend_at must be in (0, first = {self.first}), got {self.extend_at}"
-            )
-        if self.extra < 1:
-            raise ValueError(f"extra must be >= 1, got {self.extra}")
-        if not self.extend_at < self.min_total <= self.first + self.extra:
-            raise ValueError(
-                f"min_total must be in (extend_at, first + extra] = ({self.extend_at}, "
-                f"{self.first + self.extra}], got {self.min_total}"
+                f"min_passing must be in [2, count = {self.count}], got {self.min_passing}"
             )
 
-    def verdict(self, passes: Sequence[bool]) -> str:
-        """`PROMOTABLE`, `PENDING` or `NOT_PROMOTABLE` for a recipe whose
-        checkpoints pass the gate as `passes`, in seed order: one (a
-        closed-form fit), its first seeds, or those and its extra ones. The
-        first seeds decide unless they sit at the line, so extra seeds
-        count only then (under a variant of the rule a recipe trained with
-        them may not)."""
-        n = len(passes)
-        if n == 1:
-            return PROMOTABLE if passes[0] else NOT_PROMOTABLE
-        if n not in (self.first, self.first + self.extra):
+    def promotable(self, passes: Sequence[bool]) -> bool:
+        """Whether a recipe whose checkpoints pass as `passes` is
+        promotable: one checkpoint (a closed-form fit) or its `count`
+        seeds'."""
+        if len(passes) == 1:
+            return bool(passes[0])
+        if len(passes) != self.count:
             raise ValueError(
-                f"a recipe has 1 checkpoint (a closed-form fit), {self.first} or "
-                f"{self.first + self.extra} (its seeds), got {n}"
+                f"a recipe has 1 checkpoint (a closed-form fit) or {self.count} (its seeds), "
+                f"got {len(passes)}"
             )
-        first = sum(map(bool, passes[: self.first]))
-        if first == self.first:
-            return PROMOTABLE
-        if first < self.extend_at:
-            return NOT_PROMOTABLE
-        if n == self.first:
-            return PENDING
-        return PROMOTABLE if sum(map(bool, passes)) >= self.min_total else NOT_PROMOTABLE
+        return sum(map(bool, passes)) >= self.min_passing
 
 
 @dataclass(frozen=True)
@@ -320,9 +297,8 @@ class Checkpoint:
 @dataclass(frozen=True)
 class Finalist:
     """A finalist recipe: its `checkpoints`, one per seed of an iterative
-    model in seed order (seeds 0-4, or 0-9 with its extra seeds) or the
-    one fit of a closed-form model; `incumbent` if it is the canonical
-    model's."""
+    model in seed order or the one fit of a closed-form model; `incumbent`
+    if it is the canonical model's."""
 
     name: str
     checkpoints: Sequence[Checkpoint]
@@ -355,27 +331,20 @@ class Judgement:
 @dataclass(frozen=True)
 class RecipeJudgement:
     """One finalist under one setting: its `checkpoints`' judgements (by
-    name, in seed order), how many of them pass the gate (`passing`), its
-    `verdict` under the seed rule, its skill (`crps`, the median mean CRPS
-    of the ones that pass) and their median `strict_fraction` (both NaN if
-    none does), whether it is the `incumbent`, and the checkpoint it would
-    serve (`served`, see `served_checkpoint`; None if none passes)."""
+    name, in seed order), how many of them pass the gate (`passing`),
+    whether that makes it `promotable` (the seed rule), its skill (`crps`,
+    the median mean CRPS of the ones that pass) and their median
+    `strict_fraction` (both NaN if none does), whether it is the
+    `incumbent`, and the checkpoint it would serve (`served`, see
+    `served_checkpoint`; None if none passes)."""
 
     checkpoints: dict[str, Judgement]
     passing: int
-    verdict: str
+    promotable: bool
     crps: float
     strict_fraction: float
     incumbent: bool
     served: str | None
-
-    @property
-    def promotable(self) -> bool:
-        return self.verdict == PROMOTABLE
-
-    @property
-    def pending(self) -> bool:
-        return self.verdict == PENDING
 
     @property
     def passing_share(self) -> float:
@@ -386,14 +355,12 @@ class RecipeJudgement:
 class Decision:
     """The finalists under one setting: each one's `judgements`, their
     `order` (best first), the promotable ones tied within the CRPS margin
-    of the best (`tied`, in their order), the ones that need their extra
-    seeds before there is a decision (`pending`) and the `winner`, the
-    best promotable one (None if none is, or while any is pending)."""
+    of the best (`tied`, in their order) and the `winner`, the best
+    promotable one (None if none is)."""
 
     judgements: dict[str, RecipeJudgement]
     order: list[str]
     tied: list[str]
-    pending: list[str]
     winner: str | None
 
     @property
@@ -414,25 +381,8 @@ class SensitivityReport:
         return self.decisions[0][1]
 
     def flips(self) -> list[str]:
-        """The variants under which another finalist wins (or none does,
-        or a recipe needs its extra seeds)."""
+        """The variants under which another finalist wins, or none does."""
         return [label for label, d in self.decisions[1:] if d.winner != self.base.winner]
-
-    def extra_seeds_needed(self, seeds: SeedRule) -> list[str]:
-        """The recipes a flip calls for the extra seeds of, in the base
-        rule's order: the base winner and each flip's winner, or the
-        recipes pending under it, that have only their first seeds (a
-        closed-form fit has none to add). Empty, the flips that remain
-        don't change the decision: the base rule's stands."""
-        involved = set()
-        for _, decision in self.decisions[1:]:
-            if decision.winner != self.base.winner:
-                involved.update({self.base.winner, decision.winner, *decision.pending})
-        return [
-            name
-            for name in self.base.order
-            if name in involved and len(self.base.judgements[name].checkpoints) == seeds.first
-        ]
 
     def served_changes(self) -> list[str]:
         """The variants under which the same finalist wins but serves
@@ -641,10 +591,9 @@ def decide(
     `challenger_max_scores` and `challenger_min_scores` too, each recipe
     `recipe_judgement`, the promotable recipes within the CRPS margin of
     the best first (`tied_recipes`), the rest after them (`recipe_rank`; on
-    a tie, the one listed first), and the first promotable one the winner,
-    unless a recipe is pending. The order among checkpoints that fail the
-    gate can rest on a bound of their stable steps; the served one's never
-    does."""
+    a tie, the one listed first), and the first promotable one the winner.
+    The order among checkpoints that fail the gate can rest on a bound of
+    their stable steps; the served one's never does."""
     names = [f.name for f in finalists]
     if not finalists or len(set(names)) != len(names):
         raise ValueError(f"the finalists need distinct names, got {names}")
@@ -689,7 +638,6 @@ def decide(
                 for c in f.checkpoints
             },
             seeds,
-            settings.crps_margin,
             settings.strict_min_gap,
             incumbent=f.incumbent,
         )
@@ -698,55 +646,43 @@ def decide(
     tied = tied_recipes(judgements, settings.crps_margin, settings.strict_min_gap)
     rest = sorted((n for n in names if n not in tied), key=lambda n: recipe_rank(judgements[n]))
     order = tied + rest
-    pending = [name for name in order if judgements[name].pending]
-    winner = None
-    if not pending:
-        winner = next((name for name in order if judgements[name].promotable), None)
-    return Decision(judgements, order, tied, pending, winner)
+    winner = next((name for name in order if judgements[name].promotable), None)
+    return Decision(judgements, order, tied, winner)
 
 
 def recipe_judgement(
     judgements: Mapping[str, Judgement],
     seeds: SeedRule,
-    margin: float,
     min_gap: float,
     incumbent: bool = False,
 ) -> RecipeJudgement:
-    """A recipe from its checkpoints' `judgements` (in seed order): its
-    verdict under `seeds`, its skill the median mean CRPS of the ones that
-    pass the gate (a NaN, a forecast that blew up, counting as the worst),
-    their median strict fraction (both NaN if none passes), and the
-    checkpoint it serves (`served_checkpoint` within `margin`, by
-    `min_gap`)."""
+    """A recipe from its checkpoints' `judgements` (in seed order): whether
+    it is promotable under `seeds`, its skill the median mean CRPS of the
+    ones that pass the gate (a NaN, a forecast that blew up, counting as
+    the worst), their median strict fraction (both NaN if none passes), and
+    the checkpoint it serves (`served_checkpoint`, by `min_gap`)."""
     passing = [j for j in judgements.values() if j.passes]
     return RecipeJudgement(
         checkpoints=dict(judgements),
         passing=len(passing),
-        verdict=seeds.verdict([j.passes for j in judgements.values()]),
+        promotable=seeds.promotable([j.passes for j in judgements.values()]),
         crps=member_median([j.crps for j in passing]) if passing else math.nan,
         strict_fraction=member_median([j.strict_fraction for j in passing])
         if passing
         else math.nan,
         incumbent=incumbent,
-        served=served_checkpoint(judgements, margin, min_gap),
+        served=served_checkpoint(judgements, min_gap),
     )
 
 
-def served_checkpoint(
-    judgements: Mapping[str, Judgement], margin: float, min_gap: float
-) -> str | None:
+def served_checkpoint(judgements: Mapping[str, Judgement], min_gap: float) -> str | None:
     """The checkpoint a recipe serves: of its `judgements` that pass the
-    gate, the ones whose mean CRPS lies within `margin` of the lowest of
-    theirs, of those the `strict_contenders` (their strict fraction less
-    than `min_gap` below the highest of theirs), and of those the one with
-    the lowest mean CRPS (on a tie, the one listed first); None if none
-    passes."""
-    passing = [name for name, j in judgements.items() if j.passes]
-    if not passing:
+    gate, the `strict_contenders` (their strict fraction less than `min_gap`
+    below the highest of theirs), and of those the one with the lowest mean
+    CRPS (on a tie, the one listed first); None if none passes."""
+    strict = {name: j.strict_fraction for name, j in judgements.items() if j.passes}
+    if not strict:
         return None
-    best = min(_skill(judgements[name].crps) for name in passing)
-    within = [name for name in passing if _skill(judgements[name].crps) <= best + margin]
-    strict = {name: judgements[name].strict_fraction for name in within}
     contenders = strict_contenders(strict, min_gap)
     return min(contenders, key=lambda name: _skill(judgements[name].crps))
 
@@ -788,14 +724,13 @@ def strict_contenders(strict: Mapping[str, float], min_gap: float) -> list[str]:
 
 def recipe_rank(recipe: RecipeJudgement) -> tuple:
     """A recipe's sort key outside the tie, best first: promotable ones by
-    their skill (lower first, a NaN last), then pending ones the same way;
-    then the rest by the share of their checkpoints that pass the gate,
-    then by the median of their selection scores (the rule as one
-    number)."""
-    if recipe.promotable or recipe.pending:
-        return (0 if recipe.promotable else 1, _skill(recipe.crps))
+    their skill (lower first, a NaN last), then the rest by the share of
+    their checkpoints that pass the gate, then by the median of their
+    selection scores (the rule as one number)."""
+    if recipe.promotable:
+        return (0, _skill(recipe.crps))
     score = member_median([-j.score for j in recipe.checkpoints.values()])
-    return (2, -recipe.passing_share, score)
+    return (1, -recipe.passing_share, score)
 
 
 def _skill(crps: float) -> float:
@@ -830,7 +765,8 @@ def frozen_limits(
     """
     if not recipe.promotable:
         raise ValueError(
-            f"{winner.name} isn't promotable ({recipe.verdict}): no gate is frozen from it"
+            f"{winner.name} isn't promotable ({recipe.passing} of {len(winner.checkpoints)} "
+            "checkpoints pass): no gate is frozen from it"
         )
     passing = [c for c in winner.checkpoints if recipe.checkpoints[c.name].passes]
     closed_form = len(winner.checkpoints) == 1

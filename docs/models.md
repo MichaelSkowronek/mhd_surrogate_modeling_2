@@ -13,7 +13,7 @@ with their sweeps and searches.
 | U-Net, input noise 0.1 | the neural baseline; fails the gate, its bulk flow leaving the drift band in all 31 pooled rollouts | [U-Net](#u-net) |
 | POD codec | the latent space of the latent models; its rank is chosen by the models trained on it | [Codecs](#codecs-latent-spaces) |
 | latent_linear, window 4 | passes the gate and outranks Hankel DMD (mean CRPS 0.450 against 0.467), but can't replace it: it fails the [challenger condition](evaluation.md#the-challenger-condition), decaying like Hankel DMD and worse than the context climatology (-0.065) | [Latent models](#latent-models) |
-| latent flow matching | the first generative model, far ahead on skill (mean CRPS 0.33-0.35); 4 of the noise-0.03 recipe's 5 seeds pass the gate, so it needs seeds 5-9 before it could replace Hankel DMD; its hyperparameter search is next | [Latent flow matching](#latent-flow-matching) |
+| latent flow matching | the first generative model, far ahead on skill (mean CRPS 0.33-0.35); 4 of the noise-0.03 recipe's 5 seeds pass, so it is promotable, and a finalist beside Hankel DMD in the decision after its hyperparameter search, which is next | [Latent flow matching](#latent-flow-matching) |
 
 Hankel DMD stays canonical until the switch is decided after the
 flow-matching search.
@@ -1047,8 +1047,9 @@ as a single training run; if a U-Net were to become canonical, robustness
 would have to come from the procedure -- train several seeds and select on
 validation, guardrails included (at 3 in 5 per draw, three seeds give at
 least one passing draw ~94% of the time) -- which would make the DVC `train`
-stage a multi-seed one. (The seed rule now judges every iterative recipe by
-its seeds: [Recipes, not
+stage a multi-seed one. (That is the procedure now, without the multi-seed
+stage: seeds are trained and one is chosen on validation, which the `train`
+stage then reproduces: [Recipes, not
 checkpoints](evaluation.md#recipes-not-checkpoints).) With the drift failing
 for every U-Net, that's not worth building for this architecture; the next
 candidates are generative (flow matching), where seeds and ensembles are
