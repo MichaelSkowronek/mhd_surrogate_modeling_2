@@ -13,10 +13,10 @@ with their sweeps and searches.
 | U-Net, input noise 0.1 | the neural baseline; fails the gate, its bulk flow leaving the drift band in all 31 pooled rollouts | [U-Net](#u-net) |
 | POD codec | the latent space of the latent models; its rank is chosen by the models trained on it | [Codecs](#codecs-latent-spaces) |
 | latent_linear, window 4 | passes the gate and outranks Hankel DMD (mean CRPS 0.450 against 0.467), but can't replace it: it fails the [challenger condition](evaluation.md#the-challenger-condition), decaying like Hankel DMD and worse than the context climatology (-0.065) | [Latent models](#latent-models) |
-| latent flow matching | the first generative model, far ahead on skill (mean CRPS 0.33-0.35); 4 of the noise-0.03 recipe's 5 seeds pass, so it is promotable, and a finalist beside Hankel DMD in the decision after its hyperparameter search, which is next | [Latent flow matching](#latent-flow-matching) |
+| latent flow matching | the first generative model, far ahead on skill (mean CRPS 0.33-0.35); 4 of the noise-0.03 recipe's 5 seeds pass, so it is promotable. Its [search](#the-flow-matching-search) found three recipes at 0.316-0.317, each from one trial; their seeds 0-4 come next, then the decision between them, noise 0.03 and Hankel DMD | [Latent flow matching](#latent-flow-matching) |
 
-Hankel DMD stays canonical until the switch is decided after the
-flow-matching search.
+Hankel DMD stays canonical until the switch is decided on the finalists'
+seeds.
 
 Their current scores, by the current rule, are in [Reference
 checkpoints](evaluation.md#reference-checkpoints).
@@ -1398,8 +1398,9 @@ seed is one forecast, an ensemble the seeds 0, 1, ...
 uv run --extra gpu --extra ray scripts/training/tune.py
 ```
 
-`configs/search/latent_flow.yaml` (2026-12-23, not run yet): 200 trials over
-eight settings, each trained to its end and scored in full ([Hyperparameter
+`configs/search/latent_flow.yaml` (2026-12-23;
+[results](#results-of-the-search-2026-12-24)): 200 trials over eight
+settings, each trained to its end and scored in full ([Hyperparameter
 search](#hyperparameter-search-ray-tune-optuna--asha)). What it looks for is
 less overfitting that keeps the long rollouts usable: the recipes trained so
 far fit the training datasets' short leads twice as well as validation's
@@ -1467,11 +1468,11 @@ of the GPU's 12 GB, and two trials would only share it. A trial takes 3 to
 40 minutes: up to a minute to encode the datasets, 19 s per epoch for the
 smallest network and 73 s for the largest, nearly all of it the validation,
 and 1.5 to 3.5 minutes for the final scoring in batches. That is 9 minutes
-on average over the space, so 200 trials take about 30 hours, or 40 if the
-sampler prefers the wide networks. There is no time cap. [Which trials
-become finalists](evaluation.md#which-trials-become-finalists) has why 200
-and not 24. A trial needs up to 9.4 GB of host memory and adds its network
-to the disk, about 25 GB for all of them.
+on average over the space, so 200 trials were expected to take 30 to 40
+hours; they took 21, most of them on short schedules. There is no time cap.
+[Which trials become finalists](evaluation.md#which-trials-become-finalists)
+has why 200 and not 24. A trial needs up to 9.4 GB of host memory and adds
+its network to the disk, 38 GB for all of them.
 
 **While it runs**, leave the checkout alone: every trial is a new process
 that imports the code as it is then, so an edit, another branch or a plain
@@ -1479,3 +1480,64 @@ that imports the code as it is then, so an edit, another branch or a plain
 work goes in a git worktree, off the GPU. Ctrl+C, once, ends the search
 early: the running trial is lost, the finished ones are ranked and the
 finalists picked from them.
+
+##### Results of the search (2026-12-24)
+
+All 200 trials ran to their end in 21 hours (MLflow run 2f3dc6e9, sweep
+`tune-2026-12-23-23-26-36`): 121 pass, 65 have enough usable rollouts but
+miss a limit (the later-window energy in 42 of them, the enstrophy in 31, the
+skill over the context in 2), and 14 fall short of 80% usable. The three
+finalists and the three that follow if none of their recipes is promotable,
+all at rank 750, width 2048 and window 8:
+
+| | trial | depth | input noise | epochs | learning rate | weight decay | mean CRPS | later energy (0.118) | later enstrophy (0.234) | strict fraction |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 83a49139 | 4 | 0.278 | 4 | 3.2e-3 | 0.16 | 0.3157 | 0.086 | 0.199 | 0.98 |
+| 2 | 8a09a0a3 | 4 | 0.297 | 5 | 3.4e-3 | 0.15 | 0.3167 | 0.107 | 0.171 | 0.95 |
+| 3 | 96820df8 | 4 | 0.274 | 5 | 4.6e-3 | 0.09 | 0.3168 | 0.1175 | 0.156 | 0.90 |
+| 4 | 24c8e037 | 3 | 0.199 | 5 | 3.0e-3 | 0.26 | 0.3173 | 0.099 | 0.226 | 0.98 |
+| 5 | c3653fe5 | 3 | 0.270 | 4 | 3.8e-3 | 0.02 | 0.3177 | 0.083 | 0.213 | 1.00 |
+| 6 | da7b5d38 | 3 | 0.218 | 5 | 2.6e-3 | 0.38 | 0.3178 | 0.090 | 0.230 | 0.92 |
+
+All 62 rollouts of each of the six are usable. Noise 0.03's passing seeds
+have a mean CRPS of 0.337-0.343, the starting points 0.322-0.325 (the first
+of them fails, its energy error at 0.198).
+
+**What the search found** is another region than the runs that sized it: a
+long window (8) with strong input noise (0.2-0.3), a deeper network and 4 or
+5 epochs. In those runs rank 1500 with window 8 at noise 0.04 had no usable
+rollout, and rank 750's skilful networks lost too much enstrophy; at window 8
+they lose less the stronger the noise (median error 0.23 at noise 0.15-0.2,
+0.17 from 0.28).
+
+**What to expect of the finalists.** Each score is the best of many draws.
+Of the 45 trials close to them (depth 4, window 8, noise from 0.24, 4 or 5
+epochs) 35 pass, 25 of 29 with 4 epochs and 10 of 16 with 5, at a median CRPS
+of 0.323. So a finalist's seeds should come out nearer to 0.32 than to 0.316.
+The three are nearly one recipe, and the third sits on the energy limit.
+
+**What it leaves open**, for a later search:
+
+- The best trials lie at the edge of three ranges: window 8, depth 4 and
+  noise 0.3 are the largest values it could try. For depth and noise there is
+  no sign that more would help. Of the 122 trials at window 8 with a good
+  schedule (4 or 5 epochs, learning rate from 2e-3, weight decay under 0.5),
+  depth 4 scores like depth 3 (median CRPS 0.3233 against 0.3230, 90%
+  interval of the difference -0.003 to +0.001) and noise from 0.25 like less
+  (0.3226 against 0.3238, -0.003 to +0.002), though more of its trials pass
+  (75% against 66%). Longer windows are an open question: the last 150
+  trials all had window 8, so nothing shows whether the score was still
+  improving.
+- From its 33rd trial on the sampler proposed nothing but rank 750 with width
+  2048. Rank 1500 got 17 trials, one of them at window 8 (noise 0.06, no
+  usable rollout), so rank 1500 with a long window and strong noise is
+  untested. Width 1024 was never tried. Replayed on the logged scores, the
+  sampler proposes the same 200 trials: it is its choice, not a fault.
+- Early stopping has little to go by on short schedules. The training
+  window pools the validations of 5 epochs, so the half-trained network's
+  rollouts are still in it: the kept epoch counted as outside the limits in
+  199 trials, 121 of which pass their final scoring, and in 88 trials an
+  epoch before the last was kept.
+
+How skill and reliability went together over the trials is in [Which trials
+become finalists](evaluation.md#which-trials-become-finalists).

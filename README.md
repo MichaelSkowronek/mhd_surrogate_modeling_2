@@ -46,7 +46,8 @@ model, latent flow matching, is far ahead on skill (a mean CRPS of
 0.33-0.35 against Hankel DMD's 0.47), with 4 of one recipe's 5 seeds
 through the gate (see [Where the models
 stand](docs/models.md#where-the-models-stand)). Its hyperparameter search
-is next; Hankel DMD stays canonical until the switch is decided after it.
+found recipes at 0.316-0.317, whose seeds are trained next; Hankel DMD stays
+canonical until the switch is decided on them.
 
 Serving is built: the canonical model is promoted from the experiment
 store to a model registry on the tracking server and served by a FastAPI
