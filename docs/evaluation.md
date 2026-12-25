@@ -1594,6 +1594,23 @@ nothing in this search, whose pick, second three and end are fixed; a
 later search reruns the simulation with what it shows before fixing its
 number of finalists.
 
+Measured on the 200 trials (2026-12-24; rank correlations, with 5-95%
+bootstrap intervals over the trials, which aren't independent draws):
+
+| mean CRPS against | trials | correlation |
+|---|---|---|
+| the usable fraction | all 200 | -0.41 (-0.50 to -0.31) |
+| the spread-skill ratio | the 121 that pass | +0.21 (+0.04 to +0.35) |
+| the strict fraction | the 121 that pass | -0.26 (-0.40 to -0.11) |
+
+Over the whole search skill and reliability don't pull apart: the trials with
+the lower CRPS have more usable rollouts, by the strict limit too. The first
+part of the worry does show among the skilful ones, a split made after seeing
+the results: of the 76 that pass with a CRPS under 0.33, the lower ones spread
+their members more (-0.46, -0.62 to -0.27), as the eight checkpoints did. But
+their strict fraction isn't lower for it (-0.10, -0.29 to +0.09). How many of
+each finalist's seeds pass is still to come.
+
 **The recipe measured before the search is a finalist** (since
 2026-12-23). Noise 0.03, with 4 of its 5 seeds passing, is promotable
 before the search has run a trial. Were it left out, whatever the search
