@@ -87,7 +87,10 @@ there. What code and decisions must respect:
   units (the training std) from the DVC pipeline's training datasets, and
   the CRPS skill scores against references computed then on the test
   dataset (the same training members against the test truth, each test
-  start's own context). The test dataset's length isn't documented and
+  start's own context). Only its noise seeds are its own
+  (`final_evaluation.TEST_SEED_OFFSET`): the canonical network forgets its
+  start, so with validation's seeds it would nearly repeat its validation
+  rollouts. The test dataset's length isn't documented and
   must not be read to plan it (the retired split's manifest, in the git
   history, has it: don't use it).
 - The test evaluation is `scripts/evaluation/evaluate_finalists.py` with
@@ -546,7 +549,9 @@ there. What code and decisions must respect:
   (which the switch re-freezes), and `export.expect_sha256=<its run's
   checkpoint_sha256>`, which fails the stage otherwise. Between training
   the seeds and the switch nothing that changes training lands (a `train`
-  dependency's behaviour, the locked JAX/CUDA packages, the GPU driver).
+  dependency's behaviour, the locked JAX/CUDA packages, the GPU driver);
+  the packages and the driver stay until the test read, whose dry run
+  fails unless the validation scores come out again.
   A retrain that still doesn't reproduce is answered by importing the
   served checkpoint (its logged model, checked against its hash), never by
   deploying the new draw; after the switch too, where nothing was meant to

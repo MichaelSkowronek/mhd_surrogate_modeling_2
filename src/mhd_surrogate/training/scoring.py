@@ -155,6 +155,7 @@ def score_dataset(
     model_id: str | None,
     check: UsableCheck | None = None,
     references: dict | None = None,
+    seed_offset: int = 0,
 ) -> Evaluation:
     """Score `model` on one dataset under the forecast protocol and log the
     scalar scores as `<prefix>.*` metrics and the RMSE curve as `<prefix>.rmse`,
@@ -170,7 +171,8 @@ def score_dataset(
     `references`, the CRPS skill scores against each: the scalars, and per
     lead as `<prefix>.multistart_<name>` and `<prefix>.rollout_<name>`
     (`crpss` against the climatology, `context_crpss` against the context
-    climatology)."""
+    climatology). `seed_offset` shifts a stochastic model's seeds
+    (`evaluate.evaluate`; the test dataset's only)."""
     dx, dy = grid_spacing(series.shape[2], series.shape[3])
     start = time.perf_counter()
     result = evaluate(
@@ -192,6 +194,7 @@ def score_dataset(
         check=check,
         rollout_members=cfg.evaluation.rollouts.members,
         references=references,
+        seed_offset=seed_offset,
     )
     eval_seconds = time.perf_counter() - start
     log.info("evaluated on %s in %.1f s", name, eval_seconds)

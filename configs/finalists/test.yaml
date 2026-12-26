@@ -1,0 +1,68 @@
+# The test evaluation's finalists (docs/evaluation.md, "The test
+# evaluation"): the recipes the decision of 2026-12-25 was made between, the
+# model the winner replaced, and the closed-form baselines. The U-Net isn't
+# among them: it fails the gate in every rollout, and one checkpoint of its
+# recipe is left where five would be scored.
+#
+# recipes: by name, `runs` the MLflow runs that scored its checkpoints in
+#   full on validation (seeds 0-4 of an iterative model, one run of a
+#   closed-form one) and `passed` the seeds that passed the gate and the
+#   challenger condition there (none for a baseline that fails them).
+# served: the deployed checkpoint. replaced: the canonical model before it.
+#
+# The read, once, from a clean checkout of `main`:
+#   uv run --extra gpu scripts/evaluation/evaluate_finalists.py \
+#       finalists=test scored_dataset=re16k_t400_5
+frozen: true
+recipes:
+  latent_flow_search_1:
+    runs:
+      - b69b580cecea45879090fcc8d6aa4711
+      - 68163fb49be141fdbb89761dd7b18ad5
+      - 67ba16a64b844e23ac9be1f524f8f808
+      - 7044099119d648e89084a3ff5a70e8cd
+      - f1375c658f814c9b80918c6c57242cbb
+    passed: [0, 1, 2, 3, 4]
+  latent_flow_search_2:
+    runs:
+      - 90ed8fcc926347e49986b1d07e91b0e2
+      - 683bfbf0d37340f8a73f97c0562cf483
+      - 26a8b58639e0407983cc2ddb0a88bc3a
+      - 99158307379140e09305f92d27d767a6
+      - 091ecebe4b6e408b8040ea3c2ba275c3
+    passed: [0, 2, 4]
+  latent_flow_search_3:
+    runs:
+      - 4bd158bce1404135b04c73d102802560
+      - 7c0dc1e7c7914b03a86c91dde176a41f
+      - af6b3290f7eb45ff8f85b3fcc978973c
+      - aba795ca16b346e4b6f0931017b3ac23
+      - bd5d6678b9bb48c9969a6864b92b2055
+    passed: [1, 2]
+  latent_flow_noise_0.03:
+    runs:
+      - 799980aee6604553a4b497b92def60d2
+      - 6742fa5171d1476f90b51f9048074587
+      - e934093582a3433e88d49edbc719d90b
+      - 245e4e797b41418d996ebce8a16c010b
+      - 48e1702f24f1485c877672217bbdb80b
+    passed: [0, 1, 2, 3]
+  hankel_dmd:
+    runs: [45b9a45d369748a09497c06c5037d5d2]
+    passed: [0]
+  latent_linear:
+    runs: [1bf28c8eee164315975ab67686e15c80]
+    passed: []
+  dmd:
+    runs: [bcb7e0d47d29455b8810509be1743306]
+    passed: []
+  mean_field:
+    runs: [7b328550295547068fb4d9b8cae3ea22]
+    passed: []
+  persistence:
+    runs: [2271550d3c3d43f6b74fa39cc26695bc]
+    passed: []
+served:
+  recipe: latent_flow_search_1
+  seed: 0
+replaced: hankel_dmd

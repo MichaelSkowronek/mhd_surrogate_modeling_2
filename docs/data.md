@@ -377,13 +377,15 @@ question for the few canonical artifacts: exactly what produced this, and is
 it still up to date? `dvc exp run` is deliberately not used for sweeps, so
 there aren't two experiment systems to look in. The final evaluation (score
 the frozen finalists' checkpoints on test, see [The test
-evaluation](evaluation.md#the-test-evaluation)) will become a stage too,
-running `scripts/evaluation/evaluate_finalists.py`, added only once the
-finalists are frozen and marked `frozen: true`, so `dvc repro` can never
-re-read the test set by accident. (The script itself refuses a read from
-uncommitted code and a second read, which it finds in MLflow even when the
-report is gone; a read that stopped before its report is repeated with the
-same finalists only.)
+evaluation](evaluation.md#the-test-evaluation)) becomes a stage too, marked
+`frozen: true`, but only with its report. DVC (3.67.1) never runs a frozen
+stage's command, not even with `-f`, so `dvc repro` can't re-read the test
+dataset by accident; it can't make the report either, and fails as long as
+that is missing. So `scripts/evaluation/evaluate_finalists.py` is run by
+hand, and `dvc commit` then records the report and what it was made from.
+(The script itself refuses a read from uncommitted code and a second read,
+which it finds in MLflow even when the report is gone; a read that stopped
+before its report is repeated with the same finalists only.)
 
 ### The served seed in the pipeline
 
@@ -432,6 +434,11 @@ answered by deploying the served checkpoint itself, imported from its
 logged model and checked against its hash in place of the retrain. Never by
 the new draw, and nothing is decided again: the network the decision chose
 is the one served.
+
+The packages and the driver stay as they are beyond the switch, until the
+test read ([The test evaluation](evaluation.md#the-test-evaluation)): the
+dry run before it fails unless the finalists' validation scores come out
+again, and a driver update has moved scores in the 6th digit.
 
 The expected hash and the limit overrides stay after the switch, and a
 `train` dependency's change then must still reproduce the served seed: a

@@ -171,6 +171,7 @@ def evaluate(
     check: UsableCheck | None = None,
     rollout_members: int = 2,
     references: Mapping | None = None,
+    seed_offset: int = 0,
     chunk_t: int = DEFAULT_CHUNK_T,
     nperseg: int = NPERSEG,
 ) -> Evaluation:
@@ -216,10 +217,12 @@ def evaluate(
     A stochastic model forecasts an ensemble of `n_members` (a deterministic
     model has one member, whatever `n_members`) from the context's end, seeds
     0, 1, ..., and from every start, each start's own seeds
-    (`protocol.start_seeds`; the context's end is start 0), sampled
-    `member_batch` per
-    call where the model can, the first from the context's end alone,
-    which is timed (`predict_seconds`). Every score of a trajectory
+    (`protocol.start_seeds`; the context's end is start 0), all of them plus
+    `seed_offset`, sampled `member_batch` per call where the model can, the
+    first from the context's end alone, which is timed (`predict_seconds`).
+    The seeds are numbered by the start alone, so the offset is for a
+    dataset whose rollouts must not replay another's noise, the test
+    dataset (`training/final_evaluation.py`). Every score of a trajectory
     -- the RMSE, the diagnostics, the stability scores -- is the median
     over the members (`metrics.member_median`; each member is one
     trajectory, as `predict` gives it: the ensemble *mean* would be smooth
@@ -241,7 +244,10 @@ def evaluate(
         reference.check_scores(len(frames), context_steps, scale)
     _, targets = split_context(frames, context_steps)
     starts = skill_starts(len(frames), context_steps, stride, leads)
-    seeds = start_seeds(len(starts), ensemble_size(model, n_members))
+    seeds = [
+        [seed_offset + seed for seed in own]
+        for own in start_seeds(len(starts), ensemble_size(model, n_members))
+    ]
     stream = MemberBlocks(
         model, frames, context_steps, seeds[0], chunk_t, member_batch, time_first=True
     )

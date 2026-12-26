@@ -8,6 +8,11 @@
 #   by the MLflow store's record of it); any training or validation dataset
 #   is a stand-in for it, a dry run (docs/evaluation.md, "The test
 #   evaluation").
+# test_seeds: a stand-in's rollouts draw the noise seeds the test dataset's
+#   do (final_evaluation.py's TEST_SEED_OFFSET) instead of the ones its
+#   logged scores were drawn with, so only the deterministic finalists'
+#   scores have to come out again: a dry run of what the test read does.
+#   The test dataset always draws its own.
 # report_dir: where the test dataset's report goes (a stand-in's stays in
 #   the run's output directory). While it holds one, the test dataset is
 #   refused, as it is after a finished read whose report is gone.
@@ -21,6 +26,7 @@ defaults:
   - _self_
 
 scored_dataset: ${data.val_dataset}
+test_seeds: false
 report_dir: reports/test_evaluation
 
 jax:
