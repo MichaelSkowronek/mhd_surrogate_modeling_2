@@ -127,7 +127,7 @@ src/mhd_surrogate/   importable package, split by pipeline stage
 scripts/             CLI entry points, same split (plus viz/)
   data/              explore_data, convert_to_zarr, compute_stats, compute_climatology
   analysis/          check_*.py, run_all_checks, benchmark_backends
-  viz/               make_video, make_all_videos, make_forecast_video
+  viz/               make_video, make_all_videos, make_forecast_video, make_saved_forecast_video
   training/          train, tune, train_codec
   evaluation/        check_rollout_stability, evaluate_checkpoint, gate_checkpoint, compare_multistart, compute_reference_crps,
                      compute_context_reference_crps, check_sensitivity, evaluate_finalists

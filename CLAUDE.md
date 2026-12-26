@@ -104,7 +104,9 @@ there. What code and decisions must respect:
   dry run, which fails unless the finalists' logged scores come out again.
   A change to what the final scoring or the script does is dry-run on a
   stand-in (validation, `re16k_t400_0`) before the read, to a smoke
-  experiment.
+  experiment. It also saves three forecasts and the truth as fields
+  (`forecasts.zarr`), for pictures and videos only: nothing is scored,
+  chosen or trained from them.
 - The rule in short: candidates rank first by the usable fraction of
   their 3000-step rollouts against 0.8 (usable: stable over all 3000
   steps, `evaluation/usable.py`, and over their first 837 in the

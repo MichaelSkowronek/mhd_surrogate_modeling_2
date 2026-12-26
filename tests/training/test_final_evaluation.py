@@ -5,8 +5,10 @@ import json
 import math
 import shutil
 import subprocess
+from dataclasses import replace
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import zarr
 from hydra import compose, initialize_config_dir
@@ -33,6 +35,7 @@ from mhd_surrogate.training.final_evaluation import (
     finalists_digest,
     render,
     run_final_evaluation,
+    save_forecasts,
     seed_median,
 )
 from mhd_surrogate.training.run import run_training
@@ -277,6 +280,48 @@ def test_the_tables_show_every_recipe_and_checkpoint_as_validation_and_test():
     assert "stand-in" not in text and "the exploratory analysis read it" in text
 
 
+class Echo:
+    """A model whose forecast is its seed (a stochastic one) or -1."""
+
+    window = 1
+
+    def __init__(self, name, stochastic):
+        self.name, self.stochastic = name, stochastic
+
+    def predict(self, context, n_steps, seed=-1):
+        return np.full((n_steps, *context.shape[1:]), seed, dtype=np.float32)
+
+
+def test_the_served_and_the_replaced_models_forecasts_are_saved_with_the_truth(
+    tmp_path, monkeypatch
+):
+    series = np.random.default_rng(0).normal(size=(12, 2, 3, 4)).astype(np.float32)
+    cfg = OmegaConf.create(
+        {"data": {"context_steps": 4}, "evaluation": {"rollouts": {"members": 2}}}
+    )
+    checkpoints = [replace(c, path=c.recipe) for c in CHECKPOINTS]
+    monkeypatch.setattr(
+        final_evaluation, "load_model", lambda path: Echo(f"a {path}", stochastic=path == "flow")
+    )
+
+    save_forecasts(checkpoints, finalists(), series, cfg, 100, tmp_path / "forecasts.zarr")
+
+    saved = zarr.open_group(store=str(tmp_path / "forecasts.zarr"), mode="r")
+    np.testing.assert_allclose(saved["truth"][:], series[4:], rtol=1e-3, atol=1e-6)
+    # Of the flow's four seeds the served one alone, its first members' seeds shifted.
+    assert saved.attrs["forecasts"] == [
+        {"array": "dmd_0", "model": "a dmd", "member": 0},
+        {"array": "flow_0", "model": "a flow", "member": 0},
+        {"array": "flow_1", "model": "a flow", "member": 1},
+    ]
+    assert [np.unique(saved[name]).tolist() for name in ("dmd_0", "flow_0", "flow_1")] == [
+        [-1],
+        [100],
+        [101],
+    ]
+    assert saved["flow_1"].shape == saved["truth"].shape
+
+
 def test_a_stand_in_must_reproduce_the_logged_scores():
     again = {c.name: {**c.validation, "new_score": 1.0} for c in CHECKPOINTS}
     check_reproduced(CHECKPOINTS, again, "val")
@@ -424,6 +469,10 @@ def test_the_test_dataset_gets_its_report_once_with_its_scores_linked(scored_run
     # Never validation's noise, without a setting to forget.
     assert drawn_seeds(space, "test") == [[[TEST_SEED_OFFSET + 1000 * k] for k in range(10)]] * 2
     assert "draw their own noise" in (space / "report" / "report.md").read_text()
+    # The fields for its pictures are kept: persistence repeats the context's last frame.
+    fields = zarr.open_group(store=str(space / "out" / "forecasts.zarr"), mode="r")
+    assert fields["truth"].shape[0] == 202
+    np.testing.assert_allclose(fields["persistence_0"][-1], wave(206, 3.0)[3], rtol=1e-3, atol=1e-6)
     written = json.loads((space / "report" / "report.json").read_text())
     assert written["served"] == "persistence" and len(written["verdicts"]) == 2
     # 206 frames, 4 of context, 20 leads, every 20 frames: starts 4 to 184.
