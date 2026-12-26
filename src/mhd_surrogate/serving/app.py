@@ -97,6 +97,7 @@ def create_app(model: ForecastModel, fetched: FetchedModel, settings: ServeSetti
     limits = Limits(
         max_steps=max_steps,
         max_members=settings.max_members,
+        max_total_steps=settings.max_total_steps,
         max_context_frames=settings.max_context_frames,
         default_block_steps=settings.default_block_steps,
         max_block_steps=settings.max_block_steps,
@@ -156,7 +157,7 @@ def create_app(model: ForecastModel, fetched: FetchedModel, settings: ServeSetti
         request: Request, params: Annotated[ForecastParams, Query()]
     ) -> StreamingResponse:
         block_steps = params.block_steps or limits.default_block_steps
-        _check_limits(params, block_steps, limits)
+        _check_limits(params, ensemble_size(model, params.n_members), block_steps, limits)
         media_type = request.headers.get("content-type", "").split(";")[0].strip()
         if media_type != MEDIA_TYPE:
             raise HTTPException(415, f"send the context as {MEDIA_TYPE}, not {media_type!r}")
@@ -211,12 +212,22 @@ class _Slots:
         self.metrics.inflight.dec()
 
 
-def _check_limits(params: ForecastParams, block_steps: int, limits: Limits) -> None:
+def _check_limits(
+    params: ForecastParams, n_forecast: int, block_steps: int, limits: Limits
+) -> None:
+    """Refuse (422) a request beyond `limits`, of whose members the model
+    forecasts `n_forecast` (`protocol.ensemble_size`)."""
+    total = n_forecast * params.n_steps
+    max_total = limits.max_total_steps
     problems = [
         message
         for broken, message in [
             (params.n_steps > limits.max_steps, f"n_steps above {limits.max_steps}"),
             (params.n_members > limits.max_members, f"more than {limits.max_members} members"),
+            (
+                max_total is not None and total > max_total,
+                f"{n_forecast} member(s) x {params.n_steps} steps is above {max_total} in total",
+            ),
             (block_steps > limits.max_block_steps, f"block_steps above {limits.max_block_steps}"),
         ]
         if broken

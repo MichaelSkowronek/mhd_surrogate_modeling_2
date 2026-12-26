@@ -204,9 +204,13 @@ Measured on this machine's CPU with the canonical flow matching
   100-step block 5 s; `/healthz` answers within 0.07 s meanwhile. Hankel
   DMD, a matrix product a block, took 11 s for the 3000 steps.
 - A request's members are forecast one after another, and others get 503
-  until it ends. The deployment allows 4 (`MHD_SERVE_MAX_MEMBERS`), about
-  8.5 min over 3000 steps; the server's default of 16 would be 34 min. A
-  client that wants more sends several requests with other seeds. One that
+  until it ends, so the deployment limits members times steps
+  (`MHD_SERVE_MAX_TOTAL_STEPS`) to 12,000, about 8.5 min: 4 members of 3000
+  steps, or all 16 a request may have of 750. Without it 16 of 3000 would
+  take 34 min. A limit on the members alone, 4 (#151), also refused the
+  ensemble the skill scores describe, 8 members of 237 steps, which takes 80
+  s. A client that wants more sends several requests with seeds of its own
+  (without seeds the same context gets the same members again). One that
   gives up frees the pod within a block (4 s).
 - The server is ready 4-6 s after it starts and holds 1.9 GiB. It peaks at
   2.6 GiB streaming 100-step blocks and at 3.7 GiB in the largest a request
