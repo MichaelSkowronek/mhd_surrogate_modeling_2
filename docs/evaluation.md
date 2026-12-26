@@ -220,6 +220,16 @@ checkpoint, binds nothing. The pull request with its report makes it a DVC
 stage marked `frozen: true` ([Training and evaluation
 stages](data.md#training-and-evaluation-stages)).
 
+**It also saves three forecasts as fields,** since nothing may read the test
+dataset later and pictures and videos need more than scores: two members of
+the served checkpoint and Hankel DMD's forecast, from the end of the context
+to the end of the record, with the truth ([Forecast
+videos](eda.md#forecast-videos)). Which ones they are is fixed here, so none
+is picked for its looks, and nothing is scored or chosen from them. They are
+saved before the scoring, so that a failure there costs a minute, not the
+night, and stay in the run's output directory (`forecasts.zarr`, 1.6 GB on
+validation), unversioned.
+
 On any other dataset it is a dry run, which fails unless every score that
 the finalists' runs logged for that dataset comes out again. The first
 were run before the search (2026-12-17, #139). The ones of the 25 finalists

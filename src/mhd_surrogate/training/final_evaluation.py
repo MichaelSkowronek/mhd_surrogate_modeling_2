@@ -32,6 +32,9 @@ gives each recipe's medians over its seeds, and answers the two questions
 fixed in advance (`Verdict`): does the served checkpoint still give usable
 rollouts, and is its recipe still more skilful than the model it replaced?
 A failed one changes nothing: it is reported.
+
+Before it scores anything it saves a few forecasts as fields, for pictures
+and videos (`save_forecasts`).
 """
 
 from __future__ import annotations
@@ -47,6 +50,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import zarr
 from mlflow.entities import Run, RunStatus, ViewType
 from mlflow.store.entities.paged_list import PagedList
 from mlflow.utils.mlflow_tags import MLFLOW_GIT_COMMIT
@@ -54,7 +58,14 @@ from omegaconf import DictConfig, OmegaConf
 
 import mlflow
 from mhd_surrogate.evaluation.metrics import member_median
-from mhd_surrogate.evaluation.protocol import check_readable, is_stochastic, skill_starts
+from mhd_surrogate.evaluation.protocol import (
+    check_readable,
+    ensemble_size,
+    forecast,
+    is_stochastic,
+    skill_starts,
+    start_seeds,
+)
 from mhd_surrogate.evaluation.reference import (
     CLIMATOLOGY,
     CONTEXT,
@@ -84,6 +95,8 @@ CONFIG = ("data", "normalization", "evaluation", "jax", "finalists", "scored_dat
 FINALISTS_TAG = "finalists_sha256"
 REPORT_JSON = "report.json"
 REPORT_MARKDOWN = "report.md"
+# The saved forecasts, in the run's output directory: too large for the report's.
+FORECASTS = "forecasts.zarr"
 # The metrics' prefix on the test dataset; a stand-in's is `standin.<name>`,
 # so that no dry run's scores read as test scores.
 TEST = "test"
@@ -360,6 +373,46 @@ def build_references(root, name: str, cfg: DictConfig, scale: np.ndarray) -> dic
     }
 
 
+def save_forecasts(
+    located: Sequence[Located],
+    finalists: Finalists,
+    series,
+    cfg: DictConfig,
+    seed_offset: int,
+    path: Path,
+) -> None:
+    """Save the fields that pictures and videos show
+    (`scripts/viz/make_saved_forecast_video.py`) as the zarr group `path`:
+    the truth after the context and its forecast, the scored one
+    (`protocol.forecast`), by the served checkpoint, as many members as the
+    pooled rollouts have, and by the replaced model.
+
+    They are kept here because nothing may read the test dataset later. Which
+    forecasts they are is fixed, so that none is picked for its looks. In half
+    precision: that moves the vorticity by 0.05% of its range."""
+    context_steps = cfg.data.context_steps
+    group = zarr.open_group(store=str(path), mode="w")
+
+    def save(name: str, frames: np.ndarray) -> None:
+        group.create_array(name, data=frames.astype(np.float16), chunks=(8, *frames.shape[1:]))
+
+    save("truth", np.asarray(series[context_steps:]))
+    saved = []
+    for checkpoint in located:
+        if (checkpoint.recipe, checkpoint.seed) not in (finalists.served, (finalists.replaced, 0)):
+            continue
+        model = load_model(checkpoint.path)
+        n_members = ensemble_size(model, cfg.evaluation.rollouts.members)
+        for member, seed in enumerate(start_seeds(1, n_members)[0]):
+            array = f"{checkpoint.recipe}_{member}"
+            save(array, forecast(model, series, context_steps, seed_offset + seed)[0])
+            saved.append({"array": array, "model": model.name, "member": member})
+        del model
+        gc.collect()
+    group.attrs.update({"context_steps": context_steps, "forecasts": saved})
+    log.info("saved %d forecasts as fields: %s", len(saved), path)
+
+
 def run_final_evaluation(cfg: DictConfig, output_dir: Path, log_file: Path | None) -> dict:
     """Score `cfg.finalists` on `cfg.scored_dataset` and write the report: the body
     of `scripts/evaluation/evaluate_finalists.py`. Returns the report.
@@ -406,6 +459,8 @@ def run_final_evaluation(cfg: DictConfig, output_dir: Path, log_file: Path | Non
         root, stats = open_data(cfg)
         scale = np.asarray(stats.effective_std(cfg.normalization.std_mode))
         log.info("reading %s%s", name, ", the test dataset: once" if is_test else ", a stand-in")
+        # First: if it fails, the read stops before hours of scoring, not after.
+        save_forecasts(located, finalists, root[name], cfg, seed_offset, output_dir / FORECASTS)
         references = build_references(root, name, cfg, scale)
         if name == cfg.data.val_dataset:
             check_references(references, references_from_config(cfg.evaluation, cfg.data))
