@@ -159,9 +159,9 @@ there. What code and decisions must respect:
   usable (absolute; a rollout that blows up or drifts is a broken
   forecast, whichever check it fails; the training window isn't gated)
   and the median over them of the energy and enstrophy errors and of the
-  spectrum distances is within its relative limit. The gate has no skill
-  limit while the canonical model is closed-form; an iterative one's
-  multi-start mean CRPS gets a relative limit too.
+  spectrum distances is within its relative limit. An iterative canonical
+  model's multi-start mean CRPS has a relative limit too (a closed-form
+  one's has none).
 - When a model becomes canonical, the DVC `gate` stage's limits
   (`configs/evaluation/default.yaml`, `gate.max_scores` and
   `gate.min_scores`) are frozen from its recipe: a relative one is the
@@ -183,28 +183,25 @@ there. What code and decisions must respect:
   rule (below), not by looser limits or by retrying until it passes. The
   same pull request promotes and pins the model (see "Serving and
   deployment").
-- The challenger condition (`evaluation.challenger`, checked in the
-  finalist decision, `evaluation/sensitivity.py`): a challenger's seed
-  passes only if, besides the gate, the median over its pooled rollouts
-  of the energy and enstrophy errors in their later windows against the
-  real flow's level (`rollout_<quantity>_later_clim_error`) is at most
-  0.118 and 0.234 (flow matching noise 0.03's passing seeds' median plus
-  0.03), the median over them of each channel's largest bulk-flow offset
-  over the windows covering a rollout
-  (`rollout_<channel>_largest_clim_offset`) is at most 5 units (from the
-  real records, above any continuation of the bulk flow's decline
-  through them), and its multi-start skill score against the context
-  climatology (`multistart_context_crpss_mean`) is at least 0.02 (three
+- The challenger condition: since the switch to flow matching (2026-12-25)
+  its limits are the gate's, for the canonical model as for a candidate,
+  and `evaluation.challenger` is empty. A seed passes only if the median
+  over its pooled rollouts of the energy and enstrophy errors in their later
+  windows against the real flow's level (`rollout_<quantity>_later_clim_error`)
+  is at most 0.118 and 0.234 (flow matching noise 0.03's passing seeds' median
+  plus 0.03), the median over them of each channel's largest bulk-flow offset
+  over the windows covering a rollout (`rollout_<channel>_largest_clim_offset`)
+  is at most 5 units (from the real records, above any continuation of the bulk
+  flow's decline through them), and its multi-start skill score against the
+  context climatology (`multistart_context_crpss_mean`) is at least 0.02 (three
   standard deviations of a forecast replaying its context frames, 0 in
-  expectation). Frozen before the search so that its winner doesn't set
-  its own bar, and changed, like the gate's limits, only when what a
-  score measures changes. The incumbent is exempt (Hankel DMD: 0.298,
-  0.776, 0.05 and -0.104), so these aren't in the gate's limits until a
-  challenger that met them is canonical, and no
-  closed-form challenger, decaying like it, can replace it. The incumbent
-  is a finalist in every decision (`check_sensitivity.py`'s required
-  `--incumbent`): while the gate has no skill limit, its CRPS is the skill
-  a challenger has to beat.
+  expectation). Frozen before the search so that its winner didn't set its own
+  bar, and changed, like the gate's limits, only when what a score measures
+  changes. No closed-form model meets them, decaying like Hankel DMD (0.298,
+  0.776, 0.05 and -0.104), which was exempt as the incumbent. The incumbent is
+  a finalist in every decision (`check_sensitivity.py`'s required
+  `--incumbent`): its CRPS is the skill a challenger has to beat, the gate's
+  limit on it being looser.
 - A search's trials (`training/tuning.py`) are ranked by their final
   scoring, never by their best validation, a trial that fails the gate or
   the challenger condition below every one that passes, and a search that
@@ -324,7 +321,9 @@ there. What code and decisions must respect:
 - Codecs aren't pruned by reconstruction scores alone (the latent models
   choose between them). Once no latent model will train on a codec any
   more, its checkpoint may go, since latent checkpoints carry a copy, but
-  its run record stays: latent runs' `model.codec` param points to it.
+  its run record stays: latent runs' `model.codec` param points to it. The
+  canonical model's codec stays as long as that model is canonical: its
+  folder in `mlruns/` is a dep of the `train` stage.
 - Never use `mlflow gc`, not even with `--run-ids`: besides the given runs,
   it permanently purges every deleted logged model in the store (including
   the pruned ones' records). To delete a run outright, delete its logged
@@ -360,7 +359,8 @@ there. What code and decisions must respect:
   clean. Sync the worktree's fresh `.venv` with `uv sync --extra gpu` first:
   without it JAX silently falls back to CPU, whose float32 results differ
   from the GPU-produced canonical outputs (a spurious `metrics.json` diff and
-  a new ~GB checkpoint in the cache).
+  a new ~GB checkpoint in the cache). The `train` stage runs in the main
+  checkout only: it takes the codec from the MLflow store there.
 - See `docs/data.md`'s "Data versioning (DVC)" section for the full
   rationale.
 
@@ -409,15 +409,17 @@ there. What code and decisions must respect:
   index (`flow.step_noise`), never from a key carried along the rollout;
   its carried state is the latents it returns. Streamed blocks then equal
   one call bitwise, which `serve_parity` relies on.
-- A forecast amplifies rounding: a `latent_flow` member 1e-6 apart at
-  step 1 is a whole std apart by step ~400, whether the difference comes
-  from the device or from sampling in a batch. A member is the one served
-  for its seed only when sampled alone (`evaluation.member_batch: 1`) on
-  the device that serves it. So a canonical generative model's `evaluate`
-  stage, whose pooled rollouts the gate judges, runs on the serving device
-  (the CPU for now); otherwise the gate checks other forecasts than the
-  ones served. The
-  validations during training batch their members
+- A forecast can amplify rounding: with the default recipe a `latent_flow`
+  member 1e-6 apart at step 1 is a whole std apart by step ~400, whether
+  the difference comes from the device or from sampling in a batch, so a
+  member is the one served for its seed only when sampled alone
+  (`evaluation.member_batch: 1`) on the device that serves it. The
+  canonical network forgets such differences: its pooled rollouts are the
+  same to 1e-5 std on the CPU, which serves it, and on the GPU, where its
+  `evaluate` stage runs. Measure that again whenever the canonical network
+  changes: one whose rollouts differ is scored on the serving device,
+  since the gate would otherwise check other forecasts than the ones
+  served. The validations during training batch their members
   (`evaluation.monitor_batch`): early stopping needs their scores, not the
   served members, so several starts' trajectories share a call where the
   model implements `predict_device_batch`. A search's trials, whose networks
@@ -443,10 +445,9 @@ there. What code and decisions must respect:
   reconstruction RMSE, which always favors the larger latent space.
 - Training entry points share `training/run.py`'s `run_training`
   (`train.py` and every Ray Tune trial call it). A change to what a run
-  does goes there, not into `train.py`. NN-only code
-  (`training/trainer.py`, `training/tuning.py`, the neural models) stays
-  out of the DVC `train` stage's deps while a non-neural model is
-  canonical: the deps list exactly what `train.py` imports (checked by
+  does goes there, not into `train.py`. The DVC `train` stage's deps are
+  exactly what `train.py` imports for the canonical model, not the search's
+  code (`training/tuning.py`) or the other models (checked by
   `tests/training/test_dvc_train_stage.py`, which does the same for the
   `evaluate`, `gate` and `serve_parity` stages' entry points). Code
   early stopping needs goes in `evaluation/selection.py` (and what it
@@ -570,9 +571,10 @@ there. What code and decisions must respect:
   seed explicitly (the parity checks: seed 0). A pull request that
   changes serving code runs `dvc repro serve_parity` and commits `dvc.lock`
   and the verdict with it; a new serving module needs no dvc.yaml edit.
-  `parity_tolerance` is not loosened to pass a model: a neural model
-  matches exactly on the CPU (the U-Net baseline: 0), so a failure is a
-  real difference, fixed in the model's `predict_blocks`.
+  `parity_tolerance` is not loosened to pass a model: a neural model's
+  state matches exactly on the CPU (the U-Net baseline: 0; a latent model's
+  frames differ by the rounding of decoding them in blocks, 8.7e-6), so a
+  failure is a real difference, fixed in the model's `predict_blocks`.
 - MLflow clients outside the compose network (the host, pods) set
   `MLFLOW_ENABLE_PROXY_MULTIPART_UPLOAD=false` and
   `MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD=false`: for artifacts of 500 MB or

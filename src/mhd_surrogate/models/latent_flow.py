@@ -39,11 +39,14 @@ linear head back to the latent size. The head is zero-initialized, as the
 U-Net's: an untrained network's velocity is zero, so its samples are the
 noise itself, each mode stepping like a random walk of its own step size.
 Its matmuls run in full float32 on the GPU too, not the GPU's default
-TF32, with which even a short forecast depends on its batch. A long one
-does anyway: a forecast amplifies rounding (a whole std apart within a
-few hundred steps), so a member reproduces exactly only when sampled the
-same way, alone on the CPU as serving samples it (docs/models.md,
-"Latent flow matching"). Alone, float32 costs nothing (sampling a member is
+TF32, with which even a short forecast depends on its batch. With the
+default recipe, or input noise 0.03 (below), a long one does anyway: the
+forecast amplifies rounding (a whole std apart within a few hundred steps),
+so a member reproduces only when sampled the same way, alone and on the same
+device. The canonical model forgets small differences instead (its strong
+input noise is the likely reason): its members are the same to 1e-5 std on
+the CPU and the GPU, alone or in a batch (docs/models.md, "Latent flow
+matching"). Alone, float32 costs nothing (sampling a member is
 memory-bound); batched, a few percent.
 
 `sampling_steps` Euler steps per forecast step (8 by default) is a

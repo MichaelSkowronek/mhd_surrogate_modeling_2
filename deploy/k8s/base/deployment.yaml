@@ -17,6 +17,10 @@ spec:
       maxUnavailable: 0
   template:
     spec:
+      # A stopping pod finishes the forecast it is streaming. The longest a
+      # request may ask for takes about 8.5 min (MHD_SERVE_MAX_MEMBERS), and
+      # Kubernetes' default would cut it after 30 s.
+      terminationGracePeriodSeconds: 600
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -71,6 +75,11 @@ spec:
               value: /models
             - name: MHD_SERVE_JAX_CACHE_DIR
               value: /cache
+            # A request's members are forecast one after another, 2.1 min
+            # each over 3000 steps on this CPU, and others get 503 until it
+            # ends. The server's default, 16, would allow 34 min.
+            - name: MHD_SERVE_MAX_MEMBERS
+              value: "4"
             - name: HOME
               value: /tmp
           ports:
@@ -95,13 +104,15 @@ spec:
             timeoutSeconds: 5
             failureThreshold: 3
           # No CPU limit: a forecast uses every core it gets, and a limit
-          # would only throttle it.
+          # would only throttle it. Memory: the flow-matching model holds
+          # 1.9 GiB, and streaming peaks at 2.6 GiB in blocks of 100 steps,
+          # 3.7 GiB in the largest a request may ask for (500).
           resources:
             requests:
               cpu: "2"
-              memory: 2Gi
-            limits:
               memory: 3Gi
+            limits:
+              memory: 5Gi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

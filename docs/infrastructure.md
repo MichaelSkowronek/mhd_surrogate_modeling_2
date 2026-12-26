@@ -382,7 +382,7 @@ Kubernetes pod -- sets `MLFLOW_ENABLE_PROXY_MULTIPART_UPLOAD=false` and
 server like every smaller artifact; `scripts/serving/promote.py` sets both.
 Without them an upload fails on the unresolvable name and a download keeps
 retrying it. `train.py mlflow=server` from the host with a checkpoint that
-large (Hankel DMD's 865 MB) needs them exported too.
+large (the canonical model's codec alone is 878 MB) needs them exported too.
 
 The default image is CPU-only; `app-gpu` adds the CUDA build of JAX (see
 [GPU image](#gpu-image)).

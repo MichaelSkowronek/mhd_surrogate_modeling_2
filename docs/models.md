@@ -9,14 +9,11 @@ with their sweeps and searches.
 |---|---|---|
 | persistence, mean field | the baselines every model has to beat | [Baselines](#baselines) |
 | DMD, rank 750 | the first model with dynamics, replaced by Hankel DMD | [DMD](#dmd) |
-| Hankel DMD, 4 delays, rank 1000 | **canonical**: the DVC pipeline's model, the one served | [Hankel DMD](#hankel-dmd) |
+| Hankel DMD, 4 delays, rank 1000 | canonical until 2026-12-25, the model flow matching had to beat | [Hankel DMD](#hankel-dmd) |
 | U-Net, input noise 0.1 | the neural baseline; fails the gate, its bulk flow leaving the drift band in all 31 pooled rollouts | [U-Net](#u-net) |
-| POD codec | the latent space of the latent models; its rank is chosen by the models trained on it | [Codecs](#codecs-latent-spaces) |
-| latent_linear, window 4 | passes the gate and outranks Hankel DMD (mean CRPS 0.450 against 0.467), but can't replace it: it fails the [challenger condition](evaluation.md#the-challenger-condition), decaying like Hankel DMD and worse than the context climatology (-0.065) | [Latent models](#latent-models) |
-| latent flow matching | the first generative model, far ahead on skill (mean CRPS 0.33-0.35); 4 of the noise-0.03 recipe's 5 seeds pass, so it is promotable. Its [search](#the-flow-matching-search) found three recipes at 0.316-0.317, each from one trial; their seeds 0-4 come next, then the decision between them, noise 0.03 and Hankel DMD | [Latent flow matching](#latent-flow-matching) |
-
-Hankel DMD stays canonical until the switch is decided on the finalists'
-seeds.
+| POD codec, rank 750 | the latent space of the canonical model; its rank was chosen by the models trained on it | [Codecs](#codecs-latent-spaces) |
+| latent_linear, window 4 | passed Hankel DMD's gate and outranked it (mean CRPS 0.450 against 0.467), but couldn't replace it: it fails the [challenger condition](evaluation.md#the-challenger-condition), decaying like Hankel DMD and worse than the context climatology (-0.065) | [Latent models](#latent-models) |
+| latent flow matching | **canonical** since 2026-12-25: the DVC pipeline's model, the one served. The winner of its [search](#the-flow-matching-search), all 5 of whose recipe's seeds pass, at a median mean CRPS of 0.321; the served one, seed 0, has 0.318 ([The switch](#the-switch-2026-12-25)) | [Latent flow matching](#latent-flow-matching) |
 
 Their current scores, by the current rule, are in [Reference
 checkpoints](evaluation.md#reference-checkpoints).
@@ -388,13 +385,14 @@ wins the tie-break on RMSE at lead 10 (0.571 vs 0.574 and 0.612). Its
 physics scores are all within the guardrails of the incumbent, plain DMD
 rank 750 (energy -0.002, enstrophy -0.004, spectra slightly better). As with
 the rank sweep, the margin over 2 delays is realization noise; the rule, not
-the margin, decides. It replaces plain DMD as the canonical model (the DVC
-`train` stage); the checkpoint is ~890 MB, the rank-750 spatial basis plus a
-12 MB delay basis. That makes it the largest model here by parameter count:
-224M, 98% of them the spatial basis (292k entries x 750 modes), against the
-default U-Net's 7.8M. A linear model of a 292k-entry state pays for its
-modes in full resolution; the network shares its 3x3 kernels across the
-grid.
+the margin, decides. It replaced plain DMD as the canonical model (the DVC
+`train` stage) until 2026-12-25, when flow matching replaced it ([The
+switch](#the-switch-2026-12-25)); the checkpoint is ~890 MB, the rank-750
+spatial basis plus a 12 MB delay basis. That makes it the largest model here by
+parameter count: 224M, 98% of them the spatial basis (292k entries x 750
+modes), against the default U-Net's 7.8M. A linear model of a 292k-entry state
+pays for its modes in full resolution; the network shares its 3x3 kernels
+across the grid.
 
 ## U-Net
 
@@ -560,10 +558,7 @@ point plus input noise 0.1 and the full 30-epoch schedule for every run
 (patience 30, so early stopping never ends a run: stable steps flip between
 epochs, and an early stop keeps an early lucky epoch and misses the
 annealed ones; the best epoch is still the one kept). The
-U-Net isn't a DVC stage: only the canonical model is, and the U-Net becomes
-canonical only if it beats Hankel DMD on validation. `training/trainer.py` and
-`training/tuning.py` aren't dependencies of the current `train` stage, so
-working on them doesn't mark Hankel DMD stale.
+U-Net isn't a DVC stage: only the canonical model is.
 
 ### Precision check (bf16 vs float32)
 
@@ -1171,7 +1166,7 @@ experiment, sweep `08-53-54`):
 | 1500 | 99.2% | 0.108 / 0.081 | 0.004 / 0.129 | 0.56 / 0.55 | 0.96 / 0.001 | 439M | 67 s |
 
 - **The codec isn't the bottleneck.** Even rank 100 loses less in its
-  reconstruction than the canonical Hankel DMD's forecast does: its spectrum
+  reconstruction than Hankel DMD's forecast does: its spectrum
   distance (1.73) and enstrophy error (0.34) are well under Hankel DMD's
   validation scores (2.62, 0.73), and the coherent `u_y` oscillation
   survives every rank (period error <= 0.003, 90-96% of its peak power).
@@ -1242,7 +1237,7 @@ POD codec at rank 750) it trains in ~30 s, and its checkpoint, codec
 included, streams a stable 3000-step rollout. Judged from many starts it
 turned out a contender after all: with a 4-frame window it outranks
 Hankel DMD (all 31 pooled rollouts usable, mean CRPS 0.450 against 0.467,
-skill horizon 11 against 9) and passes the gate.
+skill horizon 11 against 9) and passed the gate frozen from it.
 
 ### Latent flow matching
 
@@ -1251,15 +1246,15 @@ uv run --extra gpu scripts/training/train.py model=latent_flow model.codec=model
 uv run --extra gpu scripts/training/train.py model=latent_flow model.codec=models:/<id> model.sampling_steps=1
 ```
 
-**`latent_flow`** (`models/latent_flow.py`) is the first generative model,
-and deliberately a cheap one: the project's probabilistic baseline, there to
-put the ensemble machinery (the CRPS, member medians, the gate's seeded
-rollouts, seeded serving) to work on a real sampler before
-anything expensive is built on it. It samples the next step of a codec's
-latents by flow matching (`models/flow.py`; Lipman et al. 2023, "Flow
-Matching for Generative Modeling"; Liu et al. 2023, "Flow Straight and
-Fast") and rolls the forecast out autoregressively, one sample per step; a
-seed is one forecast, an ensemble the seeds 0, 1, ...
+**`latent_flow`** (`models/latent_flow.py`) is the first generative model
+and, since 2026-12-25, the canonical one. It was built as a deliberately
+cheap one, the project's probabilistic baseline, to put the ensemble machinery
+(the CRPS, member medians, the gate's seeded rollouts, seeded serving) to work
+on a real sampler before anything expensive was built on it. It samples the
+next step of a codec's latents by flow matching (`models/flow.py`; Lipman et
+al. 2023, "Flow Matching for Generative Modeling"; Liu et al. 2023, "Flow
+Straight and Fast") and rolls the forecast out autoregressively, one sample per
+step; a seed is one forecast, an ensemble the seeds 0, 1, ...
 
 - **What it samples.** The change of each latent mode over one step, in
   units of its RMS over the training pairs: d = (a_{t+1} - a_t) / s. The
@@ -1300,15 +1295,18 @@ seed is one forecast, an ensemble the seeds 0, 1, ...
 - **It streams exactly.** The state carried from step to step is the
   latents themselves (float32), standardized afresh for each network call,
   so the latent window `predict_blocks` carries between blocks is that
-  state: a streamed forecast is one call's forecast bit for bit on the CPU,
-  not up to a round trip through the standardization, which a long chaotic
-  rollout would amplify (and `serve_parity` would catch).
+  state: a streamed forecast's latents are one call's bit for bit on the
+  CPU, not up to a round trip through the standardization, which a long
+  chaotic rollout would amplify (and `serve_parity` would catch). Only the
+  frames differ, by the rounding of decoding them a block at a time (below
+  1e-5 std), and nothing is fed back from them.
 - **The network.** A residual MLP: a linear layer from the flattened context
   and x_t to `width` features, `depth` blocks (LayerNorm, a scale and shift
   from Fourier features of the flow time -- FiLM -- and two linear layers
   with a GELU), and a LayerNorm and a zero-initialized linear head back to
   the latent size: ~9.9M parameters at width 1024, depth 2, window 4 on the
-  rank-750 codec. Untrained, its velocity is zero, so each mode random-walks
+  rank-750 codec, 53.2M at the canonical model's width 2048, depth 4 and
+  window 8. Untrained, its velocity is zero, so each mode random-walks
   with its own step RMS.
 - **At least as wide as the codec's rank.** A sample starts as unit noise
   in all of the codec's modes, and the velocity that takes it out again (the
@@ -1335,8 +1333,9 @@ seed is one forecast, an ensemble the seeds 0, 1, ...
 
   Below the rank more training doesn't help. Above it a network can be
   stable, and the settings decide whether it is.
-- **Rounding, batches and devices.** A forecast amplifies rounding, so a
-  member reproduces exactly only when it is computed the same way. The
+- **Rounding, batches and devices.** With the default recipe a forecast
+  amplifies rounding (the canonical network's doesn't: below), so a member
+  reproduces exactly only when it is computed the same way. The
   measurement used a briefly trained network (10 epochs at the defaults,
   no validation), seed 0 for 3000 steps from the validation context, in
   float32:
@@ -1352,9 +1351,9 @@ seed is one forecast, an ensemble the seeds 0, 1, ...
 
   The std is each mode's over the training latents, taken for the worst
   mode at each step. A difference of ~1e-6 at step 1 doubles about every
-  20 steps. So a member is the one served for its seed only when it is
-  sampled alone on the CPU, as serving samples it. On the GPU or in a
-  batch, after a few hundred steps it is another sample of the same
+  20 steps. So such a network's member is the one served for its seed only
+  when it is sampled alone on the CPU, as serving samples it. On the GPU or
+  in a batch, after a few hundred steps it is another sample of the same
   distribution. The network still asks for float32 in every matmul
   (`jax.default_matmul_precision`), because with TF32, the GPU's default,
   even a short forecast depends on its batch: untrained, member 0 in a
@@ -1362,6 +1361,22 @@ seed is one forecast, an ensemble the seeds 0, 1, ...
   costs nothing for a member alone, whose sampling is memory-bound
   (1.0 s), 8% for 8 batched (1.75 -> 1.88 s), and ~0.2 s per training
   epoch (2.6 -> 3.4 ms per step).
+- **The canonical network forgets such differences** (2026-12-25). With the
+  same seed, noise of 1e-6 std added to the context leaves a difference of
+  3e-7 std from step 100 on, and noise of 0.1 std one of 0.008 at step 100
+  and 0.002 at step 800. The networks of its recipe's other four seeds
+  forget the small one too; noise 0.03's seed 1 is 1.3 std off after it by
+  step 400. So all 62 of the canonical network's pooled rollouts are the
+  same on the CPU and on the GPU: over the 3000 steps no mode differs by
+  more than 9.3e-6 std, and sampled in a batch by ~3e-7. That is why its
+  `evaluate` stage runs on the GPU (34 min instead of about 5 h) and still
+  judges the forecasts the CPU serves. It forgets its start as well, within
+  about 1000 steps: from then on two forecasts differ by their noise, not by
+  where they began (seeds from the context, under [Forecast
+  API](serving.md#forecast-api)). The likely cause is its strong input noise
+  (0.28 of a step's RMS against 0.03), which trains a network to undo a
+  disturbance of its context; it wasn't tested. The next canonical network
+  has to be measured again.
 - **Training.** `training/trainer.py`, unchanged: one-step pairs (a window
   and the step after it) from the training datasets' latents, ~20 MB for
   all 7 at rank 750; early stopping on the validation selection score of
@@ -1541,3 +1556,75 @@ The three are nearly one recipe, and the third sits on the energy limit.
 
 How skill and reliability went together over the trials is in [Which trials
 become finalists](evaluation.md#which-trials-become-finalists).
+
+##### The switch (2026-12-25)
+
+Each finalist was trained with seeds 0-4, and the [seed
+rule](evaluation.md#recipes-not-checkpoints) decided between them, noise 0.03
+and Hankel DMD, the incumbent. The scores are medians over a recipe's seeds
+that pass:
+
+| recipe | seeds that pass | mean CRPS | skill horizon | CRPS at leads 1 / 10 / 40 / 100 / 237 | strict fraction |
+|---|---|---|---|---|---|
+| **1 (83a49139)** | 5 of 5 | **0.3211** | 100 | 0.110 / 0.241 / 0.288 / 0.319 / 0.373 | 0.95 |
+| 2 (8a09a0a3) | 3 of 5 | 0.3235 | 93 | 0.112 / 0.244 / 0.288 / 0.324 / 0.373 | 0.94 |
+| 3 (96820df8) | 2 of 5, not promotable | 0.3280 | 92.5 | 0.112 / 0.246 / 0.288 / 0.325 / 0.385 | 0.96 |
+| noise 0.03 | 4 of 5 | 0.3377 | 65.5 | 0.123 / 0.268 / 0.303 / 0.340 / 0.389 | 0.99 |
+| Hankel DMD | its one fit | 0.4665 | 9 | 0.151 / 0.326 / 0.411 / 0.476 / 0.541 | 1.00 |
+
+**Finalist 1 wins and serves its seed 0.** Finalist 2 is within the 0.005
+that ties recipes, neither is 0.08 behind on the strict fraction and neither
+is the incumbent, so the lower CRPS decides. Seed 0 has the lowest CRPS of
+the winner's seeds (0.3183, a skill horizon of 105), and all its 62 rollouts
+are usable by the strict limit too. All eight neighbouring settings of the
+rule give the same winner and the same seed. The finalists' medians lie
+0.005-0.011 above their trials' scores, each of which was the best of many
+draws.
+
+**The steps that led there**, each one network on the validation dataset:
+
+| | usable rollouts | mean CRPS | skill horizon | CRPS at leads 1 / 10 / 40 / 100 / 237 |
+|---|---|---|---|---|
+| latent_linear, the best linear model | 31 of 31 | 0.450 | 11 | 0.126 / 0.312 / 0.394 / 0.456 / 0.525 |
+| flow matching at its defaults (run 1) | 31 of 62 | 0.332 | 77 | 0.121 / 0.268 / 0.300 / 0.333 / 0.379 |
+| with input noise 0.03 (seed 1) | 62 of 62 | 0.337 | 72 | 0.123 / 0.272 / 0.308 / 0.335 / 0.389 |
+| the search's winner (seed 0) | 62 of 62 | 0.318 | 105 | 0.110 / 0.240 / 0.287 / 0.317 / 0.365 |
+
+Sampling a nonlinear model brought the skill, input noise the stability, and
+the search a better forecast at every lead. The winner also overfits less: at
+leads 1 and 10 its CRPS on the validation dataset is 1.4 times that on a
+training dataset (`re16k_t400_0`), noise 0.03's 1.8 and 2.0 times (medians
+over the seeds that pass).
+
+**Eight sampling steps are enough.** The winner's network scored again with
+other numbers of Euler steps (a report: another number is another recipe):
+
+| sampling steps | usable rollouts | mean CRPS | skill horizon | later energy (0.118) | later enstrophy (0.234) |
+|---|---|---|---|---|---|
+| 4 | 55 of 62 | 0.329 | 93 | 0.411 | 0.427 |
+| **8** | 62 of 62 | 0.318 | 105 | 0.080 | 0.187 |
+| 16 | 62 of 62 | 0.322 | 97 | 0.083 | 0.221 |
+
+With 4 the rollouts run hot: their energy peaks at 1.6 times the truth's
+(median), against 1.2 with 8. With 16 they lose a little more enstrophy, and
+the forecast takes twice as long for a CRPS 0.0035 higher, a small difference
+next to those between the recipe's seeds (0.318-0.346). The search chose this
+network by its scores at 8.
+
+**Its limit: the real flow is chaotic, this network isn't.** In a chaotic
+flow a small disturbance grows. With the same noise, a context disturbed by
+1% of a std is only 0.006 std off after 100 steps and 0.003 after 800 here
+(noise 0.03's seed 1: 0.7 and 1.1). Its forecasts vary through the noise
+drawn at every step, not through differences that grow. The scores judge them
+with that noise, so they hold, but how a disturbance of the flow develops
+can't be studied with this network.
+
+**For a later search: early stopping hardly sees which epoch is best on so
+short a schedule.** All 4 or 5 validations share one window, which the
+half-trained network's rollouts keep under 80% usable (44% for the served
+seed), so an epoch's own 8 rollouts decide, by how many are usable and
+whether their medians are within the limits. The seven networks kept at epoch
+4 all pass, at a mean CRPS of 0.318-0.325; of the eight kept at epoch 3 or 5
+three pass, and the eight have 0.325-0.366. The validations' own CRPS is
+lowest at epoch 4 in 14 of the 15 seeds. Of the winner's, seeds 1 and 4 were
+kept at epoch 3 (0.342 and 0.346), the others at epoch 4 (0.318-0.321).

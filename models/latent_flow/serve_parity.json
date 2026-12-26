@@ -1,6 +1,6 @@
 {
   "val": {
-    "max_difference": 5.23152e-06,
+    "max_difference": 8.7192e-06,
     "passed": 1.0,
     "steps": 3000.0,
     "tolerance": 0.0001

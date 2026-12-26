@@ -25,7 +25,7 @@ The model comes from MLflow (--model-id) or a checkpoint directory
 dataset is refused.
 
 Usage:
-    uv run scripts/evaluation/check_rollout_stability.py --checkpoint models/hankel_dmd/model
+    uv run scripts/evaluation/check_rollout_stability.py --checkpoint models/latent_flow/model
     uv run --extra gpu scripts/evaluation/check_rollout_stability.py --model-id m-... \\
         --start 380 --members 2
     uv run --extra gpu scripts/evaluation/check_rollout_stability.py --model-id m-... \\

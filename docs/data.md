@@ -234,16 +234,19 @@ uv run dvc metrics diff     # ... compared with the last commit
 
 DVC is more than data versioning: `dvc.yaml` is a pipeline of stages with
 declared dependencies, parameters and outputs, and four stages extend it
-from the data to the **canonical model** and how it is served -- currently
-Hankel DMD at the delays and rank its validation sweep selected (see [Delay
-sweep](models.md#delay-sweep)):
+from the data to the **canonical model** and how it is served -- since
+2026-12-25 latent flow matching, the served seed of the search's winner (see
+[The switch](models.md#the-switch-2026-12-25)):
 
 - **`train`** fits the model (`train.py ... evaluation.final=false`) and
   stores its checkpoint at a fixed path (`export.dir`): `models/<model>/model`,
   cached and pushed like the stats. Its deps are the data, the stats, the
-  code `train.py` imports and the config keys that change the fitted model
+  code `train.py` imports, the config keys that change the fitted model
   (the model's own, the split, and for a model trained iteratively what early
-  stopping scores on).
+  stopping scores on) and a latent model's codec, by its folder in the
+  experiment store (`mlruns/`). That store isn't in git or DVC, so a fresh
+  clone can score and serve the canonical model, whose checkpoint `dvc pull`
+  brings with a copy of the codec, but can't retrain it.
 - **`evaluate`** scores that stored checkpoint
   (`scripts/evaluation/evaluate_checkpoint.py`) exactly as a training run
   scores itself at the end, and writes `models/<model>/metrics.json`,
@@ -265,27 +268,28 @@ sweep](models.md#delay-sweep)):
   serves must be the model's own. It writes
   `models/<model>/serve_parity.json`, kept in git, which must say `passed`.
 
-The split is about what a change costs. A new score or a fix in the
-diagnostics re-runs `evaluate` on the stored checkpoint (about a minute)
-instead of refitting the model (minutes for Hankel DMD, half an hour or more
-for a neural network), and the `metrics.json` diff then shows the change's
-effect on the *same* model. What early stopping needs from the evaluation
-code (`evaluation/selection.py`: the selection score, the stability check
-and the rollouts' drift band, with the climatology it reads) is a `train`
-dep, and so are the gate's and the challenger condition's upper limits it
-holds a validation to (`gate.max_scores` and `challenger.max_scores` are
-`train` params too; [The limits in the
-ranking](evaluation.md#the-limits-in-the-ranking)); the rest (diagnostics, ensemble scores, the full `evaluate`) is only
-`evaluate`'s, because `run.py` imports the final scoring
-(`training/scoring.py`) by name and only when a run scores itself, which the
-`train` stage doesn't. Both stages still log to MLflow like any run: the
-`train` run tags itself and its logged model with the checkpoint's content
-hash (`checkpoint_sha256`), and the `evaluate` run finds that logged model
-by it and links its scores to it. A re-run that reproduces the checkpoint
-bit for bit doesn't log it again: it reuses the logged model of identical
-content (see "Logged models" in [Experiment tracking
-(MLflow)](training.md#experiment-tracking-mlflow)), so re-running the
-pipeline doesn't store another ~900 MB copy each time.
+The split is about what a change touches. A new score or a fix in the
+diagnostics re-runs `evaluate` on the stored checkpoint instead of refitting
+the model, and the `metrics.json` diff then shows the change's effect on the
+*same* model. (It doesn't save time for the canonical flow matching, whose
+`evaluate` samples each forecast alone: 34 min on the GPU, against 5 for
+`train`.) What early stopping needs from the evaluation code
+(`evaluation/selection.py`: the selection score, the stability check and the
+rollouts' drift band, with the climatology it reads) is a `train` dep, and so
+are the gate's and the challenger condition's upper limits it holds a
+validation to (`gate.max_scores` and `challenger.max_scores` are `train` params
+too; [The limits in the ranking](evaluation.md#the-limits-in-the-ranking)); the
+rest (diagnostics, ensemble scores, the full `evaluate`) is only `evaluate`'s,
+because `run.py` imports the final scoring (`training/scoring.py`) by name and
+only when a run scores itself, which the `train` stage doesn't. Both stages
+still log to MLflow like any run: the `train` run tags itself and its logged
+model with the checkpoint's content hash (`checkpoint_sha256`), and the
+`evaluate` run finds that logged model by it and links its scores to it. A
+re-run that reproduces the checkpoint bit for bit doesn't log it again: it
+reuses the logged model of identical content (see "Logged models" in
+[Experiment tracking (MLflow)](training.md#experiment-tracking-mlflow)), so
+re-running the pipeline doesn't store another copy each time (1.1 GB, most of
+it the codec).
 
 **A retrain has to pass the gate.** A retrain that doesn't reproduce the
 last network is a new draw of its recipe: a deterministic retrain of the
@@ -313,24 +317,20 @@ lock records, and `gate.json` must say `passed`. So a commit is green only if
 the gate passed on exactly the committed model and scores.
 
 The limits are **frozen when a model becomes canonical** (from its
-validation scores then, [currently Hankel DMD's plus the
-margins](evaluation.md#the-gates-limits-at-a-switch)), not taken
-from the last `metrics.json`: limits that followed each retrain would let
-every retrain be a margin worse than the one before, and the bar would
-drift down.
-Replacing the canonical model stays a decision made on validation runs;
-the gate only checks that a retrain of it still meets the bar that decision
-set. The retrain that makes an iterative model canonical isn't a new draw:
-it reproduces the served seed ([The served seed in the
-pipeline](#the-served-seed-in-the-pipeline)). One after a change to
-training is, and may well fail, since a recipe is promotable with 3 of its
-5 seeds passing. The deployed model then stays, and what answers the
-failure is what chose the model: seeds 0-4 of the changed recipe and the
-seed rule ([Recipes, not
-checkpoints](evaluation.md#recipes-not-checkpoints)), not retrying until
-the gate is green. (Hankel DMD's fit is deterministic, so for it the gate
-guards against code changes; its 31 rollouts take ~3 min of the `evaluate`
-stage, the gate itself a second.)
+recipe's validation scores then: [the present
+ones](evaluation.md#the-gates-limits-at-a-switch)), not taken from the last
+`metrics.json`: limits that followed each retrain would let every retrain be a
+margin worse than the one before, and the bar would drift down. Replacing the
+canonical model stays a decision made on validation runs; the gate only checks
+that a retrain of it still meets the bar that decision set. The retrain that
+makes an iterative model canonical isn't a new draw: it reproduces the served
+seed ([The served seed in the pipeline](#the-served-seed-in-the-pipeline)). One
+after a change to training is, and may well fail, since a recipe is promotable
+with 3 of its 5 seeds passing. The deployed model then stays, and what answers
+the failure is what chose the model: seeds 0-4 of the changed recipe and the
+seed rule ([Recipes, not checkpoints](evaluation.md#recipes-not-checkpoints)),
+not retrying until the gate is green. (The gate itself takes a second: the
+rollouts it judges are the `evaluate` stage's.)
 
 **Deps are exactly what's imported.** Each stage's code deps are the modules
 its entry point imports, transitively -- not the whole package -- so editing
@@ -419,10 +419,10 @@ hash still differed, through its metadata alone: it stored the kept
 validation's selection score, whose scale #142 changed. A checkpoint now
 keeps only what describes the network, not the run (`base.checkpoint_info`;
 the selection score, the usable fraction and the epoch a run resumed at
-stay MLflow metrics). Noise 0.03's seeds predate that: if it wins the
-decision after the search, its served seed is retrained once at the
-switch's code first (~20 min), and the hash to expect is that run's, once
-its logged losses and scores match the old run's bit for bit.
+stay MLflow metrics).
+
+At the switch of 2026-12-25 the `train` stage gave the winner's seed 0 back
+bit for bit in 5 minutes, and `evaluate` its run's scores to all 6 digits.
 
 Between training the seeds and the switch, nothing that changes training
 lands: no change to a `train` dependency's behaviour and no upgrade of the
@@ -435,13 +435,12 @@ is the one served.
 
 The expected hash and the limit overrides stay after the switch, and a
 `train` dependency's change then must still reproduce the served seed: a
-refactor does, as for Hankel DMD now. A pull request whose retrain can't,
-because it changes what training does, removes both together and says so:
-from then on the canonical model is a new draw that the gate alone has
-judged, not the network the test evaluation read. A retrain that doesn't
-reproduce although nothing was meant to change training (a library or
-driver update) is no reason for a new draw: the served checkpoint stays,
-imported as at the switch.
+refactor does. A pull request whose retrain can't, because it changes what
+training does, removes both together and says so: from then on the canonical
+model is a new draw that the gate alone has judged, not the network the test
+evaluation read. A retrain that doesn't reproduce although nothing was meant to
+change training (a library or driver update) is no reason for a new draw: the
+served checkpoint stays, imported as at the switch.
 
 ### Reproducibility
 

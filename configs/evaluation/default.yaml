@@ -86,7 +86,8 @@
 #   Of those that reach it, the ones whose pooled rollouts' medians are
 #   within the `gate`'s and the `challenger` condition's `max_scores` rank
 #   above the others (selection.py's monitored_limits: all but the
-#   spectra's, which a validation doesn't score), and a search's trial
+#   spectra's and the mean CRPS's, which a validation doesn't score the
+#   way the final scoring does), and a search's trial
 #   whose final scoring passes both ranks above one that doesn't. The same
 #   threshold judges the pooled rollouts (`gate`) and the finalists.
 #
@@ -134,32 +135,33 @@
 #   start, with seeds 1000 k + 500 + m: the same at every validation, and
 #   never a scored member's, since early stopping chose the epoch on them.
 # member_batch: members sampled per call in the scoring, where 1 samples
-#   each alone. A member is the one served for its seed only when it is
-#   sampled alone on the serving device, so the scoring stays at 1 (but for
-#   a search's trials, whose networks are never served: tune.yaml).
+#   each alone, as the service does. A member's bits depend on the batch
+#   and the device it is sampled in, and a model that amplifies rounding
+#   then forecasts something else, so the scoring stays at 1 (but for a
+#   search's trials, whose networks are never served: tune.yaml).
 # monitor_batch: the same for the validations during training, where
 #   throughput matters: up to this many trajectories, of several starts,
 #   go in one call to a model that can take them (`predict_device_batch`).
 #   A model that holds its frames on the device bounds it
 #   (`max_device_batch`).
 #   None of these four changes a deterministic model's scores (it has one
-#   member). Once a stochastic model is canonical they become DVC params,
-#   monitor_batch one of the train stage.
+#   member). While a stochastic model is canonical they are DVC params:
+#   the monitor's two of the train stage, the others of the evaluate stage.
 #
 # gate: the bar the canonical model must still meet when the pipeline
 #   retrains it (evaluation/gate.py, the `gate` stage), checked on
 #   metrics.json alone: every `min_scores` score at or above its limit,
 #   every `max_scores` one at or below it ("The selection rule").
-#   `min_scores` is absolute: at least 80% of the pooled rollouts usable.
+#   At least 80% of the pooled rollouts must be usable. The first four of
 #   `max_scores` apply to medians over the pooled rollouts' first
-#   `drift_band.window_steps` steps. They are frozen when a model becomes
-#   canonical (`gate_freeze`) and change only with the next switch or when
-#   what a score measures changes. Current: Hankel DMD's pooled medians
-#   0.2276, 0.6854, 2.691 and 2.147 plus the margins, rounded by hand to
-#   the nearest third decimal (#112; `gate_freeze`, which came later,
-#   rounds up to the fourth), so the enstrophy and x-spectrum limits lie
-#   0.0004 and 0.0001 under their sums; they stay until the next switch.
-#   There is no skill limit while the canonical model is closed-form.
+#   `drift_band.window_steps` steps. With the mean CRPS's they are frozen
+#   when a model becomes canonical (`gate_freeze`) and change only with the
+#   next switch or when what a score measures changes. Current: from seeds
+#   0-4 of the flow-matching search's winner, which all pass: their medians
+#   0.0405, 0.1409, 0.8405, 0.7986 and 0.3211 plus the margin for the energy
+#   error and three standard deviations over the seeds for the others. The
+#   other four and `multistart_context_crpss_mean` are the challenger
+#   condition's, moved here unchanged at that switch (`challenger`).
 #   Early stopping holds a validation's window to `max_scores` too
 #   (`usable_threshold`), so they are params of the train stage as well.
 #
@@ -174,9 +176,10 @@
 #   empty while an iterative model is canonical. 0.03 and 0.05 are about
 #   what a different realization of the flow scores, 0.005 is
 #   `finalist_ties.crps_margin`; three standard deviations, so that none of
-#   the seeds fails the limits taken from them and the served one's
-#   `evaluate` stage has room for its own draw of the rollouts ("The gate's
-#   limits at a switch"). Not read by training, the scoring or the gate.
+#   the seeds fails the limits taken from them and the served one has room
+#   should its `evaluate` stage draw other rollouts than its run did ("The
+#   gate's limits at a switch"). Not read by training, the scoring or the
+#   gate.
 #
 # challenger: the challenger condition (evaluation/sensitivity.py), which a
 #   finalist's checkpoint other than the incumbent's must meet besides the
@@ -200,12 +203,12 @@
 #   context frames scores 0 in expectation, with a standard deviation of
 #   0.0068 where its members keep their frames over all leads (0.0012
 #   where they draw anew at every lead), and 0.02 is three of those.
-#   The incumbent is exempt (Hankel DMD: 0.298, 0.776, 0.05, 0.04 and
-#   -0.104), so they aren't the gate's limits until a challenger that met
-#   them is canonical (`gate_freeze`). Not a `sensitivity` knob ("The
-#   challenger condition"). Early stopping holds a validation's window to
-#   `max_scores` too (`usable_threshold`), so they are params of the train
-#   stage; not read by the scoring.
+#   The incumbent was exempt (Hankel DMD: 0.298, 0.776, 0.05, 0.04 and
+#   -0.104), so they weren't the gate's limits until a challenger that met
+#   them was canonical: they are now, and this is empty (`gate_freeze`).
+#   Not a `sensitivity` knob ("The challenger condition"). Early stopping
+#   holds a validation's window to `max_scores` too (`usable_threshold`), so
+#   they are params of the train stage; not read by the scoring.
 #
 # reference: the probabilistic climatology, the reference of the CRPS skill
 #   scores (`multistart_crpss_*`, reported; evaluation/reference.py). Its
@@ -281,12 +284,18 @@ context_reference:
   path: data/processed/context_reference_crps.json
 gate:
   max_scores:
-    rollout_energy_rel_error: 0.258
-    rollout_enstrophy_rel_error: 0.715
-    rollout_spectrum_x_lsd: 2.741
-    rollout_spectrum_y_lsd: 2.197
+    rollout_energy_rel_error: 0.0705
+    rollout_enstrophy_rel_error: 0.3045
+    rollout_spectrum_x_lsd: 0.979
+    rollout_spectrum_y_lsd: 0.9553
+    multistart_crps_mean: 0.3623
+    rollout_energy_later_clim_error: 0.118
+    rollout_enstrophy_later_clim_error: 0.234
+    rollout_u_x_largest_clim_offset: 5.0
+    rollout_u_y_largest_clim_offset: 5.0
   min_scores:
     usable_rollout_fraction: 0.8
+    multistart_context_crpss_mean: 0.02
 gate_freeze:
   seed_sds: 3
   margins:
@@ -296,13 +305,8 @@ gate_freeze:
     rollout_spectrum_y_lsd: 0.05
     multistart_crps_mean: 0.005
 challenger:
-  max_scores:
-    rollout_energy_later_clim_error: 0.118
-    rollout_enstrophy_later_clim_error: 0.234
-    rollout_u_x_largest_clim_offset: 5.0
-    rollout_u_y_largest_clim_offset: 5.0
-  min_scores:
-    multistart_context_crpss_mean: 0.02
+  max_scores: {}
+  min_scores: {}
 sensitivity:
   usable_threshold: [0.7, 0.9]
   max_ratio: [1.5, 3.0]

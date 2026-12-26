@@ -10,6 +10,10 @@ package and fail if any of their files isn't covered by a dep.
 The model registry imports models lazily, by import path, so the import
 graph doesn't reach the model the stages train and score: the closure adds
 that model's module, looked up from the `train` stage's `model=` override.
+A latent model reaches its codec the same way (`models/codec.py`'s
+`CODECS`), by the name the codec's checkpoint records; that checkpoint is
+in the MLflow store, which CI doesn't have, so the closure adds every
+registered codec's module.
 Likewise `run.py` imports the final scoring (`training/scoring.py`) by name,
 only when a run scores itself; the `train` stage doesn't
 (`evaluation.final=false`), which is what keeps the evaluation-only code out
@@ -22,7 +26,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from mhd_surrogate.models.registry import MODELS
+from mhd_surrogate.models.codec import CODECS
+from mhd_surrogate.models.registry import MODELS, model_class
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = "mhd_surrogate"
@@ -64,12 +69,19 @@ def train_stage() -> dict:
     return stage("train")
 
 
-def trained_model_module(cmd: str) -> str:
-    """The module of the model a train command builds: its `model=` override
-    names a `configs/model/` file, whose `name` is a registry entry."""
+def trained_model_config(cmd: str) -> dict:
+    """The `configs/model/` file a train command's `model=` override names."""
     (choice,) = [arg.partition("=")[2] for arg in cmd.split() if arg.startswith("model=")]
-    config = yaml.safe_load((ROOT / "configs" / "model" / f"{choice}.yaml").read_text())
-    return MODELS[config["name"]].partition(":")[0]
+    return yaml.safe_load((ROOT / "configs" / "model" / f"{choice}.yaml").read_text())
+
+
+def trained_model_modules(cmd: str) -> set[str]:
+    """The modules a train command's model is built from by name: the
+    config's `name` is a registry entry, and a model that takes a `codec`
+    loads that by name too."""
+    config = trained_model_config(cmd)
+    paths = [MODELS[config["name"]], *(CODECS.values() if "codec" in config else ())]
+    return {path.partition(":")[0] for path in paths}
 
 
 def import_closure(entry_point: Path, model: bool = True) -> set[Path]:
@@ -78,7 +90,7 @@ def import_closure(entry_point: Path, model: bool = True) -> set[Path]:
     files: set[Path] = set()
     todo = list(imported_modules(entry_point))
     if model:
-        todo.append(trained_model_module(train_stage()["cmd"]))
+        todo.extend(trained_model_modules(train_stage()["cmd"]))
     seen: set[str] = set()
     while todo:
         module = todo.pop()
@@ -145,6 +157,19 @@ def test_the_model_stages_use_deterministic_kernels():
         assert "jax.deterministic_ops=true" in stage(name)["cmd"].split()
 
 
+def test_an_iterative_canonical_model_is_held_to_its_skill_and_the_challenger_condition():
+    """What a switch to an iterative model does to the limits
+    (`evaluation.gate_freeze`): the gate gets one on the mean CRPS, and the
+    challenger condition's, which the model met, move into it."""
+    evaluation = yaml.safe_load((ROOT / "configs" / "evaluation" / "default.yaml").read_text())
+    name = trained_model_config(train_stage()["cmd"])["name"]
+
+    assert model_class(name).iterative
+    assert "multistart_crps_mean" in evaluation["gate"]["max_scores"]
+    assert "multistart_context_crpss_mean" in evaluation["gate"]["min_scores"]
+    assert evaluation["challenger"] == {"max_scores": {}, "min_scores": {}}
+
+
 def test_the_gate_checks_what_evaluate_scored_and_nothing_else():
     """The gate judges the evaluate stage's scores of the stored checkpoint
     (its pooled rollouts among them): metrics.json is its one data dep, so
@@ -160,20 +185,24 @@ def test_the_gate_checks_what_evaluate_scored_and_nothing_else():
 
 
 def test_closure_finds_transitive_imports():
-    """Sanity check of the helper: the trained model (Hankel DMD, reached only
-    through the registry) imports the DMD model, which train.py never names;
-    models nothing imports stay out."""
+    """Sanity check of the helper: the trained model (flow matching, reached
+    only through the registry) imports the flow's math, which train.py never
+    names; models nothing imports stay out."""
     closure = train_import_closure()
 
-    assert ROOT / "src" / PACKAGE / "models" / "dmd.py" in closure
+    assert ROOT / "src" / PACKAGE / "models" / "flow.py" in closure
     assert ROOT / "src" / PACKAGE / "analysis" / "fields.py" in closure
     assert ROOT / "src" / PACKAGE / "models" / "baselines.py" not in closure
 
 
-def test_trained_model_module_follows_the_model_override():
-    cmd = "uv run scripts/training/train.py model=persistence export.dir=x"
+def test_trained_model_modules_follow_the_model_override():
+    cmd = "uv run scripts/training/train.py model={} export.dir=x"
 
-    assert trained_model_module(cmd) == "mhd_surrogate.models.baselines"
+    assert trained_model_modules(cmd.format("persistence")) == {"mhd_surrogate.models.baselines"}
+    assert trained_model_modules(cmd.format("latent_flow")) == {
+        "mhd_surrogate.models.latent_flow",
+        "mhd_surrogate.models.pod_codec",
+    }
 
 
 def test_serve_parity_serves_what_train_stored_on_the_cpu():

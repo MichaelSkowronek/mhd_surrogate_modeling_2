@@ -13,10 +13,16 @@ from mhd_surrogate.training.gating import run_gate
 
 ROOT = Path(__file__).resolve().parents[2]
 VAL_SCORES = {
-    "rollout_energy_rel_error": 0.1,
+    "rollout_energy_rel_error": 0.05,
     "rollout_enstrophy_rel_error": 0.1,
     "rollout_spectrum_x_lsd": 0.1,
     "rollout_spectrum_y_lsd": 0.1,
+    "multistart_crps_mean": 0.3,
+    "multistart_context_crpss_mean": 0.2,
+    "rollout_energy_later_clim_error": 0.1,
+    "rollout_enstrophy_later_clim_error": 0.1,
+    "rollout_u_x_largest_clim_offset": 0.3,
+    "rollout_u_y_largest_clim_offset": 0.1,
     "usable_rollout_fraction": 1.0,
     "rollouts": 31.0,
     "usable_rollouts": 31.0,
@@ -110,12 +116,13 @@ def test_the_evaluate_stage_writes_every_score_a_switch_will_gate(tmp_path):
     """The limits a switch freezes are on scores the gate finds in
     metrics.json, where it would fail a missing one."""
     evaluation = config(tmp_path).evaluation
-    metrics = json.loads((ROOT / "models/hankel_dmd/metrics.json").read_text())["val"]
+    limits = evaluation.gate, evaluation.challenger
+    metrics = json.loads((ROOT / "models/latent_flow/metrics.json").read_text())["val"]
 
     frozen = {
         *evaluation.gate_freeze.margins,
-        *evaluation.challenger.max_scores,
-        *evaluation.challenger.min_scores,
+        *(score for section in limits for score in section.max_scores),
+        *(score for section in limits for score in section.min_scores),
     }
 
     assert frozen <= set(metrics)

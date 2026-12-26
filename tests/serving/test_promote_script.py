@@ -5,7 +5,7 @@ from promote import KIND_OVERLAY, checkpoint_md5, pin_model, pinned_md5
 
 ROOT = Path(__file__).resolve().parents[2]
 # The canonical model's checkpoint (promote.py's default --model-dir).
-CANONICAL = "models/hankel_dmd/model"
+CANONICAL = "models/latent_flow/model"
 OVERLAY = """configMapGenerator:
   - name: serving-model
     literals:
@@ -17,13 +17,13 @@ stages:
   train:
     cmd: train
     outs:
-    - path: models/hankel_dmd/model
+    - path: models/latent_flow/model
       hash: md5
       md5: f00.dir
   gate:
     cmd: gate
     outs:
-    - path: models/hankel_dmd/gate.json
+    - path: models/latent_flow/gate.json
       hash: md5
       md5: ba5
 """

@@ -35,10 +35,10 @@ key turns on JAX's persistent compilation cache
 script): compiled executables and XLA's autotuning results go to
 `.jax_cache/` (gitignored, capped at 2 GB, least recently used evicted
 first) and later runs load them instead of recompiling. With a warm cache
-the canonical Hankel DMD fit takes 93 s instead of 141 s, the whole
-`train.py` run 182 s instead of 224 s. Entries are keyed by the program,
-its shapes, the device, the compile flags and the jax version, so an
-upgrade or a different GPU misses rather than reuses a stale entry.
+Hankel DMD's fit takes 93 s instead of 141 s, the whole `train.py` run 182 s
+instead of 224 s. Entries are keyed by the program, its shapes, the device, the
+compile flags and the jax version, so an upgrade or a different GPU misses
+rather than reuses a stale entry.
 
 A cache hit reuses exactly the executable some earlier cold compile built
 -- which is not the same as saying every cold compile builds the same one.
@@ -222,17 +222,16 @@ instead of storing another copy (`training/mlflow_utils.py`'s
 `log_checkpoint_once`; codecs too) -- it's tagged `reused_logged_model`,
 lists the model among its outputs and links its scores to it. That's every
 re-run of the deterministic DVC `train` stage, which had stored another ~900
-MB copy of Hankel DMD's checkpoint each time (seven identical copies of the
-current one by 2026-10-21). The model belongs to the run that logged it, so
-pruning that run's checkpoint also takes it from any run reusing it. Models
-are not registered in the Model Registry automatically: registering every
-experiment would bury the meaningful versions, so only the shortlist and the
-test-set finalists (see [The test
-evaluation](evaluation.md#the-test-evaluation)) get registered,
-deliberately. The model that is served is registered in a registry of its
-own, on the tracking server (see [Promotion](serving.md#promotion)). No
-input example is logged: one real frame is ~1 MB as JSON, and the signature
-already pins the shapes.
+MB copy of Hankel DMD's checkpoint each time (seven identical copies by
+2026-10-21). The model belongs to the run that logged it, so pruning that run's
+checkpoint also takes it from any run reusing it. Models are not registered in
+the Model Registry automatically: registering every experiment would bury the
+meaningful versions, so only the shortlist and the test-set finalists (see [The
+test evaluation](evaluation.md#the-test-evaluation)) get registered,
+deliberately. The model that is served is registered in a registry of its own,
+on the tracking server (see [Promotion](serving.md#promotion)). No input
+example is logged: one real frame is ~1 MB as JSON, and the signature already
+pins the shapes.
 
 `src/mhd_surrogate/training/tracking.py`'s `tracked_run` owns the run
 lifecycle so entry points don't repeat it: it selects the experiment, starts

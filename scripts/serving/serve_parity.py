@@ -12,7 +12,7 @@ dataset is never opened.
 Usage:
     uv run dvc repro serve_parity
     JAX_PLATFORMS=cpu uv run scripts/serving/serve_parity.py \\
-        checkpoint=models/hankel_dmd/model export.dir=models/hankel_dmd
+        checkpoint=models/latent_flow/model export.dir=models/latent_flow
 """
 
 from __future__ import annotations

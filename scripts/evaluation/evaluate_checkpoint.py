@@ -7,8 +7,7 @@ check) exactly as a training run scores itself at the end
 (`training/scoring.py`), logs the scores to an MLflow run of its own, linked
 to the training run's logged model by the checkpoint's content hash, and
 writes `<export.dir>/metrics.json`. Splitting the two means a change to the
-evaluation code re-scores the stored model in a minute instead of
-retraining it.
+evaluation code re-scores the stored model instead of retraining it.
 
 The test dataset is never opened (see configs/data/re16k.yaml).
 

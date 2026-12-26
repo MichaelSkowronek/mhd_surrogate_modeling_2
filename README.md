@@ -30,7 +30,9 @@ against real data. The two baselines every model has to beat, persistence
 and the mean field, are fitted, checkpointed and scored on the validation
 dataset through the training entry point (see [Baselines](docs/models.md#baselines)). The canonical
 model, the one the DVC pipeline trains, scores, gates and serves, is
-time-delay (Hankel) DMD with 4 frames of context (see [Hankel DMD](docs/models.md#hankel-dmd)).
+latent flow matching: a generative model that samples the flow's next step,
+as the coefficients of 750 POD modes, from the last 8 frames (see [Latent
+flow matching](docs/models.md#latent-flow-matching)).
 
 Candidates are judged on the validation dataset by one rule (see
 [The selection rule](docs/evaluation.md#the-selection-rule)): first by
@@ -38,16 +40,15 @@ whether 80% of their 3000-step rollouts stay bounded with their bulk flow
 within the training records' range, then by the CRPS of forecasts from 31
 starts, every 20 frames. Physics guardrails on the same rollouts decide
 whether a candidate may replace the canonical model, and an iteratively
-trained one is judged by its recipe's seeds, not by one checkpoint. Under
-that rule the neural baseline, a U-Net, fails the gate (its bulk flow
-leaves that range in all its rollouts), a linear model in a POD codec's
-latent space passes it and outranks Hankel DMD, and the first generative
-model, latent flow matching, is far ahead on skill (a mean CRPS of
-0.33-0.35 against Hankel DMD's 0.47), with 4 of one recipe's 5 seeds
-through the gate (see [Where the models
-stand](docs/models.md#where-the-models-stand)). Its hyperparameter search
-found recipes at 0.316-0.317, whose seeds are trained next; Hankel DMD stays
-canonical until the switch is decided on them.
+trained one is judged by its recipe's seeds, not by one checkpoint. By
+that rule the winner of a 200-trial search over flow-matching recipes
+replaced time-delay (Hankel) DMD on 2026-12-25: all 5 seeds of its recipe
+pass, at a median mean CRPS of 0.321 against Hankel DMD's 0.467 (see [The
+switch](docs/models.md#the-switch-2026-12-25)). The neural baseline, a
+U-Net, fails the gate: its bulk flow leaves that range in all its rollouts
+(see [Where the models stand](docs/models.md#where-the-models-stand)).
+What is left is the one evaluation on the test dataset (see [The test
+evaluation](docs/evaluation.md#the-test-evaluation)).
 
 Serving is built: the canonical model is promoted from the experiment
 store to a model registry on the tracking server and served by a FastAPI
