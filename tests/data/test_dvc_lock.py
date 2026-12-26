@@ -6,10 +6,11 @@ claim to come from exactly those. A PR that changes a stage's code or
 params without re-running it leaves them claiming to come from code that no
 longer exists (CLAUDE.md: dvc.lock is committed with the change that
 produced it). This test asks DVC itself, dependency by dependency, so it
-needs no data: the data deps (`data/...`) and the deps another stage
-produces (the `evaluate` stage's checkpoint) are left out -- CI has neither,
-and their staleness is `dvc status`'s to report (an upstream stage's code
-and params are checked here as its own deps).
+needs no data: the data deps (`data/...`), the canonical model's codec in the
+MLflow store (`mlruns/...`) and the deps another stage produces (the
+`evaluate` stage's checkpoint) are left out -- CI has none of them, and their
+staleness is `dvc status`'s to report (an upstream stage's code and params
+are checked here as its own deps).
 
 Needs the DVC repository (`.dvc/`), so it's skipped in the Docker image,
 which copies dvc.yaml and dvc.lock but not `.dvc/`.
@@ -45,7 +46,7 @@ def stale_code_and_params_deps() -> dict[str, dict]:
         for stage in repo.index.stages:
             for dep in stage.deps:
                 path = str(dep.def_path)
-                if path.startswith("data/") or path in produced:
+                if path.startswith(("data/", "mlruns/")) or path in produced:
                     continue
                 status = dep.status()
                 if status:

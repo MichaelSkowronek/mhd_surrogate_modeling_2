@@ -55,9 +55,17 @@ stages:
       md5: 603bc434b437b41486a9ecc5639b0df7
       size: 377
   train:
-    cmd: uv run scripts/training/train.py model=hankel_dmd 
-      export.dir=models/hankel_dmd evaluation.final=false 
-      jax.deterministic_ops=true
+    cmd: uv run scripts/training/train.py model=latent_flow 
+      model.codec=models:/m-e4da0bb75e3c4880b4ed76c7fc360742 model.width=2048 
+      model.depth=4 model.window=8 model.input_noise_std=0.2779104246944666 
+      model.training.max_epochs=4 
+      model.training.learning_rate=0.003205706516950427 
+      model.training.weight_decay=0.15949882135289226 seed=0 
+      evaluation.gate.max_scores.rollout_energy_rel_error=0.258 
+      evaluation.gate.max_scores.rollout_enstrophy_rel_error=0.715 
+      export.dir=models/latent_flow 
+      export.expect_sha256=1538cd3b11bf8cc5573d690b69edde9fa7eb2c1f43ac43b1341db12fe933b7a3
+      evaluation.final=false jax.deterministic_ops=true
     deps:
     - path: configs/analysis/grid.yaml
       hash: md5
@@ -76,6 +84,12 @@ stages:
       md5: 2dc98618c845bdf17445bc3b15f59ca7.dir
       size: 9441145296
       nfiles: 293
+    - path: 
+        mlruns/6/models/m-e4da0bb75e3c4880b4ed76c7fc360742/artifacts/artifacts/codec
+      hash: md5
+      md5: 31073c8a3ac04fbedfb7d4236a8a5cc8.dir
+      size: 878232516
+      nfiles: 2
     - path: scripts/training/train.py
       hash: md5
       md5: 2bbb1cf3485f0b57415d5f8a26014eb8
@@ -148,14 +162,26 @@ stages:
       hash: md5
       md5: 352af264324d5c5313e08f861fa93486
       size: 9306
-    - path: src/mhd_surrogate/models/dmd.py
+    - path: src/mhd_surrogate/models/codec.py
       hash: md5
-      md5: 9264ddb4fa9088b140d3dad6b523a6a9
-      size: 9780
-    - path: src/mhd_surrogate/models/hankel_dmd.py
+      md5: 1a173f2032d74e252aff38c3c95d0dd4
+      size: 3978
+    - path: src/mhd_surrogate/models/flow.py
       hash: md5
-      md5: 35f475ed04a3ca0c80ca865544ce3c9d
-      size: 11242
+      md5: 499822a96537be08be1192f6dff8c71e
+      size: 3792
+    - path: src/mhd_surrogate/models/latent.py
+      hash: md5
+      md5: 475cf0a0ab209bc0607e9339df468199
+      size: 14616
+    - path: src/mhd_surrogate/models/latent_flow.py
+      hash: md5
+      md5: 430de92004a0e51ca147ac951ee8d142
+      size: 17955
+    - path: src/mhd_surrogate/models/pod_codec.py
+      hash: md5
+      md5: 2263696bfd7366742b021999a13ee716
+      size: 6682
     - path: src/mhd_surrogate/models/registry.py
       hash: md5
       md5: b4f69d8a38a8ec825131c195260f1a4f
@@ -172,6 +198,10 @@ stages:
       hash: md5
       md5: 92d5723c2643e117d0ff24db07112d71
       size: 1929
+    - path: src/mhd_surrogate/training/mlflow_codec.py
+      hash: md5
+      md5: 7f26e0022a0e40756a478b7ed7b2b7ef
+      size: 2748
     - path: src/mhd_surrogate/training/mlflow_model.py
       hash: md5
       md5: 33922c69712ed392218ff097437e8db4
@@ -192,6 +222,10 @@ stages:
       hash: md5
       md5: f7ac0ed45b5a5cb13688f36dcdbd59d1
       size: 5213
+    - path: src/mhd_surrogate/training/trainer.py
+      hash: md5
+      md5: 6a394115df79f423183528a47e3d386f
+      size: 20318
     - path: src/mhd_surrogate/utils/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -226,11 +260,7 @@ stages:
         val_dataset: re16k_t400_6
         zarr_store: data/processed/re16k_t400.zarr
       configs/evaluation/default.yaml:
-        challenger.max_scores:
-          rollout_energy_later_clim_error: 0.118
-          rollout_enstrophy_later_clim_error: 0.234
-          rollout_u_x_largest_clim_offset: 5.0
-          rollout_u_y_largest_clim_offset: 5.0
+        challenger.max_scores: {}
         drift_band:
           climatology: data/processed/climatology.json
           window_steps: 837
@@ -240,10 +270,17 @@ stages:
           max_offset: 1.0
           max_std_ratio: 2.0
         gate.max_scores:
-          rollout_energy_rel_error: 0.258
-          rollout_enstrophy_rel_error: 0.715
-          rollout_spectrum_x_lsd: 2.741
-          rollout_spectrum_y_lsd: 2.197
+          rollout_energy_rel_error: 0.0705
+          rollout_enstrophy_rel_error: 0.3045
+          rollout_spectrum_x_lsd: 0.979
+          rollout_spectrum_y_lsd: 0.9553
+          multistart_crps_mean: 0.3623
+          rollout_energy_later_clim_error: 0.118
+          rollout_enstrophy_later_clim_error: 0.234
+          rollout_u_x_largest_clim_offset: 5.0
+          rollout_u_y_largest_clim_offset: 5.0
+        monitor_batch: 128
+        monitor_members: 4
         multistart.leads: 237
         multistart.stride: 20
         rollouts:
@@ -263,22 +300,34 @@ stages:
           max_ratio: 2.0
           neighbors: 2
         usable_threshold: 0.8
-      configs/model/hankel_dmd.yaml:
-        delays: 4
-        rank: 1000
-        spatial_rank: 750
-        stabilize: true
+      configs/model/latent_flow.yaml:
+        sampling_steps: 8
+        training:
+          max_epochs: 30
+          samples_per_epoch: 65536
+          batch_size: 256
+          learning_rate: 0.001
+          warmup_steps: 200
+          final_lr_fraction: 0.01
+          weight_decay: 0.0001
+          grad_clip: 1.0
+          patience: 30
+          eval_every: 1
+          log_every: 20
+          max_loss: 100.0
+          prefetch: 2
+          ema_decay:
       configs/normalization/per_channel.yaml:
         std_mode: per_channel
     outs:
-    - path: models/hankel_dmd/model
+    - path: models/latent_flow/model
       hash: md5
-      md5: 1b2c82643d30780cc4dce9e42436041f.dir
-      size: 906249482
-      nfiles: 2
+      md5: de5ef952cc183f1bb37487a60b7883eb.dir
+      size: 1091121674
+      nfiles: 5
   evaluate:
     cmd: uv run scripts/evaluation/evaluate_checkpoint.py 
-      checkpoint=models/hankel_dmd/model export.dir=models/hankel_dmd 
+      checkpoint=models/latent_flow/model export.dir=models/latent_flow 
       jax.deterministic_ops=true
     deps:
     - path: configs/analysis/grid.yaml
@@ -306,15 +355,15 @@ stages:
       hash: md5
       md5: ed24c894bc0a2bdafb78e59883f0ea0f
       size: 20735
-    - path: models/hankel_dmd/model
+    - path: models/latent_flow/model
       hash: md5
-      md5: 1b2c82643d30780cc4dce9e42436041f.dir
-      size: 906249482
-      nfiles: 2
+      md5: de5ef952cc183f1bb37487a60b7883eb.dir
+      size: 1091121674
+      nfiles: 5
     - path: scripts/evaluation/evaluate_checkpoint.py
       hash: md5
-      md5: 79ab8ca1e7506513fd4ee8217483f61d
-      size: 1667
+      md5: afc00053d8b04e95c5e12f9c4b4eb709
+      size: 1655
     - path: src/mhd_surrogate/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -353,8 +402,8 @@ stages:
       size: 1480
     - path: src/mhd_surrogate/evaluation
       hash: md5
-      md5: e4e59781ceffec50e69449c01063c40e.dir
-      size: 225172
+      md5: 8712d0a7e1965ed6ddf306e09b62dadc.dir
+      size: 225294
       nfiles: 17
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5
@@ -364,14 +413,26 @@ stages:
       hash: md5
       md5: 352af264324d5c5313e08f861fa93486
       size: 9306
-    - path: src/mhd_surrogate/models/dmd.py
+    - path: src/mhd_surrogate/models/codec.py
       hash: md5
-      md5: 9264ddb4fa9088b140d3dad6b523a6a9
-      size: 9780
-    - path: src/mhd_surrogate/models/hankel_dmd.py
+      md5: 1a173f2032d74e252aff38c3c95d0dd4
+      size: 3978
+    - path: src/mhd_surrogate/models/flow.py
       hash: md5
-      md5: 35f475ed04a3ca0c80ca865544ce3c9d
-      size: 11242
+      md5: 499822a96537be08be1192f6dff8c71e
+      size: 3792
+    - path: src/mhd_surrogate/models/latent.py
+      hash: md5
+      md5: 475cf0a0ab209bc0607e9339df468199
+      size: 14616
+    - path: src/mhd_surrogate/models/latent_flow.py
+      hash: md5
+      md5: 430de92004a0e51ca147ac951ee8d142
+      size: 17955
+    - path: src/mhd_surrogate/models/pod_codec.py
+      hash: md5
+      md5: 2263696bfd7366742b021999a13ee716
+      size: 6682
     - path: src/mhd_surrogate/models/registry.py
       hash: md5
       md5: b4f69d8a38a8ec825131c195260f1a4f
@@ -388,6 +449,14 @@ stages:
       hash: md5
       md5: 92d5723c2643e117d0ff24db07112d71
       size: 1929
+    - path: src/mhd_surrogate/training/mlflow_codec.py
+      hash: md5
+      md5: 7f26e0022a0e40756a478b7ed7b2b7ef
+      size: 2748
+    - path: src/mhd_surrogate/training/mlflow_model.py
+      hash: md5
+      md5: 33922c69712ed392218ff097437e8db4
+      size: 4310
     - path: src/mhd_surrogate/training/mlflow_utils.py
       hash: md5
       md5: 7ee080530c1256303755b0edfd01f50a
@@ -404,6 +473,10 @@ stages:
       hash: md5
       md5: f7ac0ed45b5a5cb13688f36dcdbd59d1
       size: 5213
+    - path: src/mhd_surrogate/training/trainer.py
+      hash: md5
+      md5: 6a394115df79f423183528a47e3d386f
+      size: 20318
     - path: src/mhd_surrogate/utils/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -448,6 +521,8 @@ stages:
           slow_from: 300
           max_offset: 1.0
           max_std_ratio: 2.0
+        ensemble_size: 8
+        member_batch: 1
         multistart:
           stride: 20
           leads: 237
@@ -463,6 +538,7 @@ stages:
         - 10
         - 40
         - 100
+        rollouts.members: 2
         rollouts.steps: 3000
         skill_threshold: 0.32
         stability:
@@ -474,18 +550,18 @@ stages:
       configs/normalization/per_channel.yaml:
         std_mode: per_channel
     outs:
-    - path: models/hankel_dmd/metrics.json
+    - path: models/latent_flow/metrics.json
       hash: md5
-      md5: 07e0e6661c9a5a4739702a741e80c669
-      size: 4691
+      md5: de6abe77ee58bd60e61c089f210575a4
+      size: 11071
   gate:
     cmd: uv run scripts/evaluation/gate_checkpoint.py 
-      export.dir=models/hankel_dmd
+      export.dir=models/latent_flow
     deps:
-    - path: models/hankel_dmd/metrics.json
+    - path: models/latent_flow/metrics.json
       hash: md5
-      md5: 07e0e6661c9a5a4739702a741e80c669
-      size: 4691
+      md5: de6abe77ee58bd60e61c089f210575a4
+      size: 11071
     - path: scripts/evaluation/gate_checkpoint.py
       hash: md5
       md5: 8726fbf2ca8f8c26c7871fb44a29d431
@@ -526,35 +602,41 @@ stages:
       configs/evaluation/default.yaml:
         gate:
           max_scores:
-            rollout_energy_rel_error: 0.258
-            rollout_enstrophy_rel_error: 0.715
-            rollout_spectrum_x_lsd: 2.741
-            rollout_spectrum_y_lsd: 2.197
+            rollout_energy_rel_error: 0.0705
+            rollout_enstrophy_rel_error: 0.3045
+            rollout_spectrum_x_lsd: 0.979
+            rollout_spectrum_y_lsd: 0.9553
+            multistart_crps_mean: 0.3623
+            rollout_energy_later_clim_error: 0.118
+            rollout_enstrophy_later_clim_error: 0.234
+            rollout_u_x_largest_clim_offset: 5.0
+            rollout_u_y_largest_clim_offset: 5.0
           min_scores:
             usable_rollout_fraction: 0.8
+            multistart_context_crpss_mean: 0.02
     outs:
-    - path: models/hankel_dmd/gate.json
+    - path: models/latent_flow/gate.json
       hash: md5
       md5: 0e4a894e2cb8a9ec716ba0f0ae7a496e
       size: 66
   serve_parity:
     cmd: JAX_PLATFORMS=cpu uv run scripts/serving/serve_parity.py 
-      checkpoint=models/hankel_dmd/model export.dir=models/hankel_dmd
+      checkpoint=models/latent_flow/model export.dir=models/latent_flow
     deps:
     - path: data/processed/re16k_t400.zarr
       hash: md5
       md5: 2dc98618c845bdf17445bc3b15f59ca7.dir
       size: 9441145296
       nfiles: 293
-    - path: models/hankel_dmd/model
+    - path: models/latent_flow/model
       hash: md5
-      md5: 1b2c82643d30780cc4dce9e42436041f.dir
-      size: 906249482
-      nfiles: 2
+      md5: de5ef952cc183f1bb37487a60b7883eb.dir
+      size: 1091121674
+      nfiles: 5
     - path: scripts/serving/serve_parity.py
       hash: md5
-      md5: 793e81259cfa3f7a82e9d2ef96606cd2
-      size: 1556
+      md5: bd97ccedb944aa2c4463cb3dad512de2
+      size: 1558
     - path: src/mhd_surrogate/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -571,6 +653,10 @@ stages:
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
       size: 0
+    - path: src/mhd_surrogate/data/climatology.py
+      hash: md5
+      md5: f6ebc2149252b9313d0d06ad92748a77
+      size: 9941
     - path: src/mhd_surrogate/data/normalization.py
       hash: md5
       md5: ec64ef70263faa54e3fbd7d1d5b620f2
@@ -583,6 +669,10 @@ stages:
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
       size: 0
+    - path: src/mhd_surrogate/evaluation/metrics.py
+      hash: md5
+      md5: 65793a8cbac72e71d2b06044b58824ef
+      size: 21501
     - path: src/mhd_surrogate/evaluation/protocol.py
       hash: md5
       md5: 58363e97fcfd376e754cdf6b7cdf9816
@@ -595,10 +685,18 @@ stages:
       hash: md5
       md5: f973e787f885bda40398f4f3f227823b
       size: 8665
+    - path: src/mhd_surrogate/evaluation/selection.py
+      hash: md5
+      md5: 637b2d850ac7f338f314a4913bd40cbf
+      size: 22433
     - path: src/mhd_surrogate/evaluation/stability.py
       hash: md5
       md5: ed08c94d3220e317c17e0dfbe16a91dd
       size: 7144
+    - path: src/mhd_surrogate/evaluation/usable.py
+      hash: md5
+      md5: 953728298351d5df1a89212275269461
+      size: 13826
     - path: src/mhd_surrogate/models/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -607,14 +705,26 @@ stages:
       hash: md5
       md5: 352af264324d5c5313e08f861fa93486
       size: 9306
-    - path: src/mhd_surrogate/models/dmd.py
+    - path: src/mhd_surrogate/models/codec.py
       hash: md5
-      md5: 9264ddb4fa9088b140d3dad6b523a6a9
-      size: 9780
-    - path: src/mhd_surrogate/models/hankel_dmd.py
+      md5: 1a173f2032d74e252aff38c3c95d0dd4
+      size: 3978
+    - path: src/mhd_surrogate/models/flow.py
       hash: md5
-      md5: 35f475ed04a3ca0c80ca865544ce3c9d
-      size: 11242
+      md5: 499822a96537be08be1192f6dff8c71e
+      size: 3792
+    - path: src/mhd_surrogate/models/latent.py
+      hash: md5
+      md5: 475cf0a0ab209bc0607e9339df468199
+      size: 14616
+    - path: src/mhd_surrogate/models/latent_flow.py
+      hash: md5
+      md5: 430de92004a0e51ca147ac951ee8d142
+      size: 17955
+    - path: src/mhd_surrogate/models/pod_codec.py
+      hash: md5
+      md5: 2263696bfd7366742b021999a13ee716
+      size: 6682
     - path: src/mhd_surrogate/models/registry.py
       hash: md5
       md5: b4f69d8a38a8ec825131c195260f1a4f
@@ -625,8 +735,8 @@ stages:
       size: 6419
     - path: src/mhd_surrogate/serving
       hash: md5
-      md5: 22232009a2b93d304ec06323f1f529cb.dir
-      size: 62990
+      md5: 87bf735fbd3b79bcff84adcb910e95d2.dir
+      size: 63137
       nfiles: 9
     - path: src/mhd_surrogate/training/__init__.py
       hash: md5
@@ -636,6 +746,14 @@ stages:
       hash: md5
       md5: 92d5723c2643e117d0ff24db07112d71
       size: 1929
+    - path: src/mhd_surrogate/training/mlflow_codec.py
+      hash: md5
+      md5: 7f26e0022a0e40756a478b7ed7b2b7ef
+      size: 2748
+    - path: src/mhd_surrogate/training/mlflow_model.py
+      hash: md5
+      md5: 33922c69712ed392218ff097437e8db4
+      size: 4310
     - path: src/mhd_surrogate/training/mlflow_utils.py
       hash: md5
       md5: 7ee080530c1256303755b0edfd01f50a
@@ -648,6 +766,10 @@ stages:
       hash: md5
       md5: f7ac0ed45b5a5cb13688f36dcdbd59d1
       size: 5213
+    - path: src/mhd_surrogate/training/trainer.py
+      hash: md5
+      md5: 6a394115df79f423183528a47e3d386f
+      size: 20318
     - path: src/mhd_surrogate/utils/__init__.py
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -682,10 +804,10 @@ stages:
       configs/serving/default.yaml:
         parity_tolerance: 0.0001
     outs:
-    - path: models/hankel_dmd/serve_parity.json
+    - path: models/latent_flow/serve_parity.json
       hash: md5
-      md5: 2974bf4a144f9c495b86c43128803315
-      size: 118
+      md5: 21d188daec08683a1e1c3ac9347b737a
+      size: 117
   compute_climatology:
     cmd: uv run scripts/data/compute_climatology.py
     deps:

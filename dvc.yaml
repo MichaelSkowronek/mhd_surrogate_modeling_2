@@ -146,8 +146,26 @@ stages:
   # run. Both run with deterministic GPU kernels (jax.deterministic_ops), so
   # a re-run reproduces their outputs bit for bit on the same GPU and stack.
   train:
+    # The served seed of the flow-matching search's winner, retrained bit for
+    # bit (docs/data.md, "The served seed in the pipeline"): its run's
+    # overrides, the first-window energy and enstrophy limits it was
+    # early-stopped under (the switch froze lower ones), and its checkpoint's
+    # hash, which fails the stage if the retrain doesn't come out as it. A
+    # change that is meant to alter training removes the expectation and the
+    # two limits together: the canonical model is then a new draw.
     cmd: >-
-      uv run scripts/training/train.py model=hankel_dmd export.dir=models/hankel_dmd
+      uv run scripts/training/train.py model=latent_flow
+      model.codec=models:/m-e4da0bb75e3c4880b4ed76c7fc360742
+      model.width=2048 model.depth=4 model.window=8
+      model.input_noise_std=0.2779104246944666
+      model.training.max_epochs=4
+      model.training.learning_rate=0.003205706516950427
+      model.training.weight_decay=0.15949882135289226
+      seed=0
+      evaluation.gate.max_scores.rollout_energy_rel_error=0.258
+      evaluation.gate.max_scores.rollout_enstrophy_rel_error=0.715
+      export.dir=models/latent_flow
+      export.expect_sha256=1538cd3b11bf8cc5573d690b69edde9fa7eb2c1f43ac43b1341db12fe933b7a3
       evaluation.final=false jax.deterministic_ops=true
     # Code deps are exactly what train.py imports, transitively (checked by
     # tests/training/test_dvc_train_stage.py), not the whole package: editing
@@ -161,14 +179,20 @@ stages:
       - data/processed/normalization_stats.json
       - data/processed/climatology.json
       - configs/analysis/grid.yaml
+      # The codec, in the local MLflow store (a fresh clone has none and
+      # can't retrain; `dvc pull` gets it the checkpoint, codec included).
+      - mlruns/6/models/m-e4da0bb75e3c4880b4ed76c7fc360742/artifacts/artifacts/codec
       - scripts/training/train.py
       - src/mhd_surrogate/__init__.py
       - src/mhd_surrogate/models/__init__.py
       - src/mhd_surrogate/models/base.py
       - src/mhd_surrogate/models/registry.py
       - src/mhd_surrogate/models/snapshots.py
-      - src/mhd_surrogate/models/dmd.py
-      - src/mhd_surrogate/models/hankel_dmd.py
+      - src/mhd_surrogate/models/codec.py
+      - src/mhd_surrogate/models/pod_codec.py
+      - src/mhd_surrogate/models/flow.py
+      - src/mhd_surrogate/models/latent.py
+      - src/mhd_surrogate/models/latent_flow.py
       - src/mhd_surrogate/evaluation/__init__.py
       - src/mhd_surrogate/evaluation/metrics.py
       - src/mhd_surrogate/evaluation/protocol.py
@@ -178,11 +202,13 @@ stages:
       - src/mhd_surrogate/evaluation/usable.py
       - src/mhd_surrogate/training/__init__.py
       - src/mhd_surrogate/training/export.py
+      - src/mhd_surrogate/training/mlflow_codec.py
       - src/mhd_surrogate/training/mlflow_model.py
       - src/mhd_surrogate/training/mlflow_utils.py
       - src/mhd_surrogate/training/run.py
       - src/mhd_surrogate/training/startup.py
       - src/mhd_surrogate/training/tracking.py
+      - src/mhd_surrogate/training/trainer.py
       - src/mhd_surrogate/data/__init__.py
       - src/mhd_surrogate/data/climatology.py
       - src/mhd_surrogate/data/grid.py
@@ -200,19 +226,20 @@ stages:
     # selection rule: the multi-start skill's starts and leads, the
     # rollouts, the drift band -- with the climatology file above -- the
     # usable fraction's threshold, and the gate's and the challenger
-    # condition's upper limits it holds a validation to) for a model
-    # trained iteratively. Performance knobs (chunk sizes) are left out
-    # so tuning them doesn't retrain, and so are monitor_members,
-    # member_batch and monitor_batch while the canonical model is
-    # deterministic (they can't change its fit). The skill threshold and
-    # report_leads only change what a validation logs (the reported
-    # horizon, the per-lead scalars), not what it ranks by.
+    # condition's upper limits it holds a validation to). monitor_members
+    # and monitor_batch are among them: a validation's skill is its
+    # members', and a member's bits depend on the batch it is sampled in.
+    # Performance knobs (chunk sizes) are left out so tuning them doesn't
+    # retrain, and so are the scoring's ensemble_size and member_batch.
+    # The skill threshold and report_leads only change what a validation
+    # logs (the reported horizon, the per-lead scalars), not what it ranks
+    # by.
     params:
-      - configs/model/hankel_dmd.yaml:
-          - rank
-          - delays
-          - spatial_rank
-          - stabilize
+      # What the command doesn't override, and all of `training`: the
+      # checkpoint records it, so its hash depends on it.
+      - configs/model/latent_flow.yaml:
+          - sampling_steps
+          - training
       - configs/data/re16k.yaml:
           - zarr_store
           - train_datasets
@@ -229,17 +256,25 @@ stages:
           - usable_threshold
           - gate.max_scores
           - challenger.max_scores
+          - monitor_members
+          - monitor_batch
     outs:
-      - models/hankel_dmd/model
+      - models/latent_flow/model
 
   evaluate:
+    # On the GPU, as a training run scores itself (~34 min; an estimated 5 h
+    # on the CPU), though the service forecasts on the CPU: this model's
+    # pooled rollouts are the same on both, within 1e-5 std over all 3000
+    # steps. A switch measures that for its model: one that amplifies rounding
+    # would be judged on forecasts it never serves, and is scored on the
+    # serving device instead (docs/models.md, "Latent flow matching").
     cmd: >-
-      uv run scripts/evaluation/evaluate_checkpoint.py checkpoint=models/hankel_dmd/model
-      export.dir=models/hankel_dmd jax.deterministic_ops=true
+      uv run scripts/evaluation/evaluate_checkpoint.py checkpoint=models/latent_flow/model
+      export.dir=models/latent_flow jax.deterministic_ops=true
     # Code deps: what evaluate_checkpoint.py imports, transitively, plus the
     # scored model's modules (checked by tests/training/test_dvc_train_stage.py).
     deps:
-      - models/hankel_dmd/model
+      - models/latent_flow/model
       - data/processed/re16k_t400.zarr
       - data/processed/normalization_stats.json
       - data/processed/climatology.json
@@ -252,15 +287,21 @@ stages:
       - src/mhd_surrogate/models/base.py
       - src/mhd_surrogate/models/registry.py
       - src/mhd_surrogate/models/snapshots.py
-      - src/mhd_surrogate/models/dmd.py
-      - src/mhd_surrogate/models/hankel_dmd.py
+      - src/mhd_surrogate/models/codec.py
+      - src/mhd_surrogate/models/pod_codec.py
+      - src/mhd_surrogate/models/flow.py
+      - src/mhd_surrogate/models/latent.py
+      - src/mhd_surrogate/models/latent_flow.py
       - src/mhd_surrogate/evaluation
       - src/mhd_surrogate/training/__init__.py
       - src/mhd_surrogate/training/export.py
+      - src/mhd_surrogate/training/mlflow_codec.py
+      - src/mhd_surrogate/training/mlflow_model.py
       - src/mhd_surrogate/training/mlflow_utils.py
       - src/mhd_surrogate/training/scoring.py
       - src/mhd_surrogate/training/startup.py
       - src/mhd_surrogate/training/tracking.py
+      - src/mhd_surrogate/training/trainer.py
       - src/mhd_surrogate/data/__init__.py
       - src/mhd_surrogate/data/climatology.py
       - src/mhd_surrogate/data/grid.py
@@ -276,10 +317,9 @@ stages:
       - src/mhd_surrogate/utils/hydra_resolvers.py
     # The keys that change the scores: the pooled rollouts' length and drift
     # band (with the climatology file above) too, and the references of the
-    # CRPS skill scores (with their files above). ensemble_size,
-    # member_batch and rollouts.members are left out while the canonical
-    # model is deterministic (they can't change its scores: it rolls out
-    # once per start), chunk sizes because they're performance knobs.
+    # CRPS skill scores (with their files above), and the ensembles' sizes
+    # and batch (a member's bits depend on the batch it is sampled in).
+    # Chunk sizes are left out: they're performance knobs.
     params:
       - configs/data/re16k.yaml:
           - zarr_store
@@ -294,12 +334,15 @@ stages:
           - multistart
           - stability
           - rollouts.steps
+          - rollouts.members
+          - ensemble_size
+          - member_batch
           - drift_band
           - reference
           - context_reference
           - train_datasets
     metrics:
-      - models/hankel_dmd/metrics.json:
+      - models/latent_flow/metrics.json:
           cache: false
 
   # The canonical model's gate (src/mhd_surrogate/evaluation/gate.py): fails
@@ -315,11 +358,11 @@ stages:
   # data is a dep.
   gate:
     cmd: >-
-      uv run scripts/evaluation/gate_checkpoint.py export.dir=models/hankel_dmd
+      uv run scripts/evaluation/gate_checkpoint.py export.dir=models/latent_flow
     # Code deps: what gate_checkpoint.py imports, transitively (checked by
     # tests/training/test_dvc_train_stage.py).
     deps:
-      - models/hankel_dmd/metrics.json
+      - models/latent_flow/metrics.json
       - scripts/evaluation/gate_checkpoint.py
       - src/mhd_surrogate/__init__.py
       - src/mhd_surrogate/evaluation/__init__.py
@@ -333,7 +376,7 @@ stages:
       - configs/evaluation/default.yaml:
           - gate
     metrics:
-      - models/hankel_dmd/gate.json:
+      - models/latent_flow/gate.json:
           cache: false
 
   # The serving code against the canonical model
@@ -343,16 +386,16 @@ stages:
   # On the CPU, as the deployed pod forecasts (and deterministic there, so
   # the verdict reproduces). Its deps are the serving code it runs, so a pull
   # request that changes that code re-runs it (CI's dvc.lock check) and must
-  # pass; ~10 s.
+  # pass; ~5 min (it samples 3000 steps twice).
   serve_parity:
     cmd: >-
       JAX_PLATFORMS=cpu uv run scripts/serving/serve_parity.py
-      checkpoint=models/hankel_dmd/model export.dir=models/hankel_dmd
+      checkpoint=models/latent_flow/model export.dir=models/latent_flow
     # Code deps: what serve_parity.py imports, transitively, plus the served
     # model's modules (checked by tests/training/test_dvc_train_stage.py);
     # all of serving/, which it runs.
     deps:
-      - models/hankel_dmd/model
+      - models/latent_flow/model
       - data/processed/re16k_t400.zarr
       - scripts/serving/serve_parity.py
       - src/mhd_surrogate/__init__.py
@@ -361,19 +404,29 @@ stages:
       - src/mhd_surrogate/models/base.py
       - src/mhd_surrogate/models/registry.py
       - src/mhd_surrogate/models/snapshots.py
-      - src/mhd_surrogate/models/dmd.py
-      - src/mhd_surrogate/models/hankel_dmd.py
+      - src/mhd_surrogate/models/codec.py
+      - src/mhd_surrogate/models/pod_codec.py
+      - src/mhd_surrogate/models/flow.py
+      - src/mhd_surrogate/models/latent.py
+      - src/mhd_surrogate/models/latent_flow.py
       - src/mhd_surrogate/evaluation/__init__.py
+      - src/mhd_surrogate/evaluation/metrics.py
       - src/mhd_surrogate/evaluation/protocol.py
       - src/mhd_surrogate/evaluation/quantities.py
       - src/mhd_surrogate/evaluation/rollout.py
+      - src/mhd_surrogate/evaluation/selection.py
       - src/mhd_surrogate/evaluation/stability.py
+      - src/mhd_surrogate/evaluation/usable.py
       - src/mhd_surrogate/training/__init__.py
       - src/mhd_surrogate/training/export.py
+      - src/mhd_surrogate/training/mlflow_codec.py
+      - src/mhd_surrogate/training/mlflow_model.py
       - src/mhd_surrogate/training/mlflow_utils.py
       - src/mhd_surrogate/training/startup.py
       - src/mhd_surrogate/training/tracking.py
+      - src/mhd_surrogate/training/trainer.py
       - src/mhd_surrogate/data/__init__.py
+      - src/mhd_surrogate/data/climatology.py
       - src/mhd_surrogate/data/normalization.py
       - src/mhd_surrogate/data/versioning.py
       - src/mhd_surrogate/analysis/__init__.py
@@ -395,5 +448,5 @@ stages:
       - configs/evaluation/default.yaml:
           - rollouts.steps
     metrics:
-      - models/hankel_dmd/serve_parity.json:
+      - models/latent_flow/serve_parity.json:
           cache: false

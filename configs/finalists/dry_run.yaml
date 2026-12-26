@@ -1,7 +1,8 @@
-# The finalists of the final evaluation's dry runs: the canonical model and
-# flow matching noise 0.03's five seeds (docs/evaluation.md, "Recipes, not
-# checkpoints"), as if the recipe had been promoted. The test evaluation
-# gets a file of its own when its finalists are frozen, with `frozen: true`.
+# The finalists of the final evaluation's dry runs: Hankel DMD (canonical at
+# the time) and flow matching noise 0.03's five seeds (docs/evaluation.md,
+# "Recipes, not checkpoints"), as if the recipe had been promoted. The test
+# evaluation gets a file of its own when its finalists are frozen, with
+# `frozen: true`.
 #
 # recipes: by name, `runs` the MLflow runs that scored its checkpoints in
 #   full on validation (one for a closed-form model, one per seed of an

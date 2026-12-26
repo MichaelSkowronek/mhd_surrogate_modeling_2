@@ -59,7 +59,7 @@ os.environ.setdefault("MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD", "false")
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--model-dir", type=Path, default=Path("models/hankel_dmd"))
+    parser.add_argument("--model-dir", type=Path, default=Path("models/latent_flow"))
     parser.add_argument("--stage", default="gate", help="the DVC stage that gates the model")
     parser.add_argument("--name", default="mhd-surrogate", help="registered model name")
     parser.add_argument("--experiment", default="mhd-surrogate-promotions")

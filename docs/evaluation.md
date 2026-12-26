@@ -159,10 +159,10 @@ model's scores on it are no clean test.
 The gate's relative limits aren't among the questions. They are a model's
 validation scores plus margins, and another dataset shifts every model's
 scores: on `re16k_t400_3`, one of its training datasets, Hankel DMD's
-x-spectrum distance is 2.769, over its own limit of 2.741, at a lower mean
-CRPS than on validation (0.429 against 0.466). For the same reason a CRPS
-is compared between finalists on one dataset, never with its validation
-value.
+x-spectrum distance is 2.769, over the limit of 2.741 its own validation
+scores had set, at a lower mean CRPS than on validation (0.429 against
+0.466). For the same reason a CRPS is compared between finalists on one
+dataset, never with its validation value.
 
 **The code is `scripts/evaluation/evaluate_finalists.py`**
 (`training/final_evaluation.py`), written and run before any finalist was
@@ -172,9 +172,8 @@ that scored its checkpoints on validation and the seeds that passed there,
 the served checkpoint, and the model it replaced. It finds each run's
 checkpoint and checks it against the content hash the run was tagged with
 before it opens any data, then scores them all with the function that
-scored them on validation, on the same device (the GPU, where a search's
-seeds are scored; a served generative checkpoint's own `evaluate` stage
-runs on the CPU, which draws other members of the same ensemble). It
+scored them on validation, on the same device, the GPU, where a search's
+seeds and the canonical model's `evaluate` stage are scored too. It
 refuses the test dataset unless the finalists are marked `frozen`, every
 change is committed and no earlier read exists. A read that stops before
 its report, say on an out-of-memory error, may be repeated, but only with
@@ -348,7 +347,8 @@ adds:
   `multistart_spread_skill_lead_<n>`. Reported, not ranked or gated: the
   CRPS already penalizes an overconfident ensemble, and a limit would
   reject every flow-matching model so far (run 1: 0.29 at lead 1, 0.57 at
-  lead 10).
+  lead 10; the canonical model 0.68 and 0.74, then 0.95 at lead 40 and
+  1.05 at 100).
 
 The members advance through the forecast together, a block of lead times
 at a time (an 837-step member is ~1 GB), and the pairwise terms use the
@@ -398,7 +398,7 @@ per member, with the share stable against the 80% of the pooled rollouts
 the gate needs usable:
 
 ```bash
-uv run scripts/evaluation/check_rollout_stability.py --checkpoint models/hankel_dmd/model
+uv run --extra gpu scripts/evaluation/check_rollout_stability.py --checkpoint models/latent_flow/model
 uv run --extra gpu scripts/evaluation/check_rollout_stability.py --model-id m-... \
     --start 380 --members 2
 uv run --extra gpu scripts/evaluation/check_rollout_stability.py --model-id m-... \
@@ -407,14 +407,15 @@ uv run --extra gpu scripts/evaluation/check_rollout_stability.py --model-id m-..
 
 Where it computes a rollout as the scoring did, it reproduces it: Hankel
 DMD's from frames 380 and 680 give their recorded peak ratios, and on the
-CPU, where a canonical generative model is scored, a generative model's
-stream doesn't depend on its block length (flow matching run 1: the same
-frames in 32- and 100-step blocks). On the GPU a later run needn't
-reproduce a generative model's scored rollout: run 1 from frame 140, stable
-for 1300 and 2300 steps in its scoring, held 900 and 1900 here. The block
-length isn't why (on the GPU it changes the decoded frames by ~5e-6, not
-the latents they come from); a chaotic rollout amplifies any rounding
-difference between two runs.
+CPU a generative model's stream doesn't depend on its block length (flow
+matching run 1: the same frames in 32- and 100-step blocks). On the GPU a
+later run needn't reproduce a generative model's scored rollout: run 1 from
+frame 140, stable for 1300 and 2300 steps in its scoring, held 900 and 1900
+here. The block length isn't why (on the GPU it changes the decoded frames
+by ~5e-6, not the latents they come from); run 1's rollout amplifies any
+rounding difference between two runs. The canonical model's doesn't
+([Rounding, batches and devices](models.md#latent-flow-matching)), so there
+a later run gives the scored rollout on either device.
 
 The blocks come from `rollout.py`'s `rollout_blocks`, which streams any
 forecast too long to hold at once (a served one too). A model with
@@ -528,9 +529,10 @@ reference checkpoints, from their logged curves:
 | flow matching run 1 | 0.308 | 0.75 / 0.44 / 0.37 / 0.31 | 237 (the cap) | 645 |
 | flow matching seed 43 | 0.277 | 0.75 / 0.43 / 0.37 / 0.27 | 237 | 837 (all) |
 | flow matching noise 0.03 | 0.313 | 0.75 / 0.44 / 0.37 / 0.31 | 237 | 830 |
+| flow matching, canonical | 0.336 | 0.77 / 0.50 / 0.40 / 0.34 | 237 | 837 (all) |
 
 Flow matching stays better than the climatology at every one of the 237
-leads, a skill score of ~0.37 at lead 40 and 0.27-0.31 at lead 100, and its
+leads, a skill score of 0.37-0.40 at lead 40 and 0.27-0.34 at lead 100, and its
 pooled rollouts' curve (which averages ever fewer, earlier starts past
 lead 237) stays above it to lead 645-837 of 837. The linear models fall to it at
 leads 104 and 132, and their damped forecasts head on toward the mean
@@ -580,31 +582,31 @@ threshold 0.32 is a skill score of 0.24.
 | flow matching run 1 | 0.215 | 0.71 / 0.38 / 0.29 / 0.19 | 237 (the cap) | 316 |
 | flow matching seed 43 | 0.179 | 0.71 / 0.38 / 0.29 / 0.15 | 237 | 377 |
 | flow matching noise 0.03 | 0.221 | 0.71 / 0.38 / 0.30 / 0.19 | 237 | 497 |
+| flow matching, canonical | 0.246 | 0.74 / 0.45 / 0.33 / 0.23 | 237 | 523 |
 
 Flow matching's skill over the 237 leads is mostly dynamics: it stays
 better than the context climatology at every one of them, at a skill score
-of 0.15-0.19 at lead 100, and keeps 65-71% of its mean skill score against
-the climatology (0.18-0.22 of 0.28-0.31). Its long rollouts are another
+of 0.15-0.23 at lead 100, and keeps 65-73% of its mean skill score against
+the climatology (0.18-0.25 of 0.28-0.34). Its long rollouts are another
 matter: their pooled curve falls to the context climatology's at leads
-316-497, where against the climatology it held to 645-837, so past there
+316-523, where against the climatology it held to 645-837, so past there
 they know the realization's statistics, not its course. The linear models
 fall to the context climatology at leads 44 and 68 instead of 104 and 132:
 their skill between those leads was the context's state, not dynamics. The
-U-Net falls to it at lead 23 instead of 27. In both tables the Hankel DMD
-row is the DVC `evaluate` stage's (`metrics.json`); the others are
-computed as the scoring computes them from the per-start curves their
+U-Net falls to it at lead 23 instead of 27. In both tables the canonical
+model's row and Hankel DMD's are their DVC `evaluate` stages'; the others
+are computed as the scoring computes them from the per-start curves their
 evaluate runs of 2026-12-01 logged (Hankel DMD's run gives its stage's
 numbers to every digit).
 
-Hankel DMD, the canonical model, is worse than the context climatology
-over the 237 leads, at every one of the 31 starts (-0.135 to -0.074 over
-them, 5-95%): its skill over the context ends at lead 44, and its damped
-point forecast pays for that after. It is served as the baseline a
-learned model has to replace, not as a forecast that clears the bar a
-challenger has to: a challenger's seeds must score at least 0.02 against
-the context climatology, which a forecast replaying its context reaches
-only by chance ([The challenger
-condition](#the-challenger-condition)).
+Hankel DMD, canonical until 2026-12-25, is worse than the context
+climatology over the 237 leads, at every one of the 31 starts (-0.135 to
+-0.074 over them, 5-95%): its skill over the context ends at lead 44, and
+its damped point forecast pays for that after. It was served as the
+baseline a learned model had to replace, not as a forecast that cleared the
+bar a challenger had to: a seed must score at least 0.02 against the
+context climatology, which a forecast replaying its context reaches only by
+chance ([The challenger condition](#the-challenger-condition)).
 
 ## The selection rule
 
@@ -701,9 +703,9 @@ canonical, only if:
   and of the x and y spectrum distances is within limits relative to the
   incumbent's, with margins of 0.03 on the errors and 0.05 on the
   distances;
-- once an iterative model is canonical, its multi-start mean CRPS is
-  within a relative limit too, with a margin of 0.005, and it meets what
-  the incumbent met as a challenger (below).
+- once an iterative model is canonical (since 2026-12-25), its multi-start
+  mean CRPS is within a relative limit too, with a margin of 0.005, and it
+  meets what the incumbent met as a challenger (below).
 
 A relative limit is the median of the score over the canonical recipe's
 seeds that pass plus the larger of the margin and three standard
@@ -714,7 +716,8 @@ limits are frozen when a model becomes canonical, as `gate.max_scores` and
 `gate.min_scores` in `configs/evaluation/default.yaml`. They change only
 with the next switch, or when what a score measures changes (then
 re-frozen from the same model's scores), never to match a retrain ([The
-gate's limits at a switch](#the-gates-limits-at-a-switch)).
+gate's limits at a switch](#the-gates-limits-at-a-switch) has the present
+ones).
 
 **The challenger condition** (`evaluation.challenger`). A challenger, any
 finalist but the incumbent, passes only if, besides the gate:
@@ -739,13 +742,14 @@ finalist but the incumbent, passes only if, besides the gate:
 The limits were frozen before the search and change only when what a
 score measures changes, never to pass a challenger. Once a challenger that
 met them is canonical, they move into the gate as they are and hold for it
-and its retrains too. Until then the incumbent is
-exempt, and they aren't the gate's limits: Hankel DMD's rollouts decay to
+and its retrains too. That is so since 2026-12-25: they are among
+`gate.max_scores` and `gate.min_scores`, and `evaluation.challenger` is
+empty. Until then the incumbent was exempt: Hankel DMD's rollouts decay to
 0.70 of the energy level and 0.22 of the enstrophy's (0.298 and 0.776),
 and its damped forecast is worse than the context climatology's (-0.104),
 as every closed-form model's are (latent_linear: 0.30, 0.78 and -0.065),
-so it would fail them (all but the bulk flow's: 0.05 units), and no
-closed-form challenger can replace it.
+so it would have failed them (all but the bulk flow's: 0.05 units), and no
+closed-form challenger could have replaced it.
 
 **From trials to finalists** (`training/tuning.py`'s `pick_finalists`). A
 search trains each configuration once, at a seed that isn't one of a
@@ -769,8 +773,8 @@ above on its pooled rollouts, and against the gate and, a challenger's,
 the challenger condition: below, a seed *passes* if it meets both. The
 seed rule (`evaluation.finalist_seeds`): a recipe is promotable if at
 least 3 of its 5 seeds pass; a closed-form model's one fit passes or
-doesn't. The incumbent is a finalist in every decision: while the gate
-has no skill limit, its CRPS is the skill a challenger has to beat. A
+doesn't. The incumbent is a finalist in every decision: its CRPS is the
+skill a challenger has to beat, the gate's limit on it being looser. A
 recipe's skill is the median mean CRPS of its seeds that pass, and a
 seed's *strict fraction* the share of its pooled rollouts usable under a
 stability limit of 1.5 instead of 2. The promotable recipes rank by their
@@ -1252,15 +1256,13 @@ standard error of ~0.04.
 | spectrum x distance | 2.623 | 2.691 |
 | spectrum y distance | 2.097 | 2.147 |
 
-All 31 of its rollouts are usable, and the gate's relative limits are its
-pooled medians plus the margins, rounded by hand to the nearest third
-decimal: 0.258, 0.715, 2.741 and 2.197. So the enstrophy and x-spectrum
-limits lie 0.0004 and 0.0001 under their sums (0.7154 and 2.7411);
-`gate_freeze`, which came later (#136), rounds up, to the fourth. They
-stay as they are: a limit changes only at a switch, and Hankel DMD's
-retrain reproduces its scores bit for bit. The noise-0.03 flow-matching
-checkpoint has 60 of its 62 rollouts usable (all 62 stable, 60 in the
-band; medians 0.049, 0.099, 0.79, 0.74).
+All 31 of its rollouts are usable, and until the switch of 2026-12-25 the
+gate's relative limits were its pooled medians plus the margins, rounded by
+hand to the nearest third decimal: 0.258, 0.715, 2.741 and 2.197. So the
+enstrophy and x-spectrum limits lay 0.0004 and 0.0001 under their sums
+(0.7154 and 2.7411); `gate_freeze`, which came later (#136), rounds up, to
+the fourth. The noise-0.03 flow-matching checkpoint has 60 of its 62 rollouts
+usable (all 62 stable, 60 in the band; medians 0.049, 0.099, 0.79, 0.74).
 
 A rollout counts only if it passes every absolute check: one that blows up
 or drifts is a broken forecast, served to whoever asks for that context and
@@ -1368,24 +1370,23 @@ cooler). A validation scores everything the limits read except the
 spectra, too slow to score every epoch, and the scores that aren't
 medians over rollouts (the context skill score; once an iterative model
 is canonical, its CRPS limit): the final scoring judges those alone
-(`selection.monitored_limits`). They leave flow matching ~3.5x and ~10x
-room now. After a switch to flow matching the spectra's limits would be
-frozen near its own (about 0.84), and whether validations should then
-score them is that switch's question.
+(`selection.monitored_limits`). They left flow matching ~3.5x and ~10x
+room under Hankel DMD's limits. The switch froze the spectra's near flow
+matching's own (0.979 and 0.955), and validations still don't score them:
+of the search's 200 trials only 2 lie over one of the two, and both miss an
+enstrophy or energy limit that validations do check.
 
-A switch also re-freezes limits early stopping reads: noise 0.03's seeds
-would set the energy and enstrophy errors' at about 0.075 and 0.17, from
-0.258 and 0.715. The served seed was early-stopped under the limits before
-the switch (every run logs them, in its `config.json`), so a `train` stage
-that retrains it under the new ones could keep another epoch. For noise
-0.03 it wouldn't: every window of seeds 0-3 at the threshold is within
-them (the kept ones at 0.042-0.048 and 0.113-0.143), so each keeps its
-epoch. A kept window would have to lie above its own seed's final score by
-more than the 0.03 margin to fail. The switch's `train` stage settles it:
-it retrains the served seed under the limits early stopping held that seed
-to, so that it keeps the same epoch, and must reproduce its checkpoint
-([The served seed in the
-pipeline](data.md#the-served-seed-in-the-pipeline)).
+A switch also re-freezes limits early stopping reads: the one of 2026-12-25
+set the energy and enstrophy errors' at 0.0705 and 0.3045, from 0.258 and
+0.715. The served seed was early-stopped under the limits before the switch
+(every run logs them, in its `config.json`), so a `train` stage that
+retrains it under the new ones could keep another epoch. The switch's
+`train` stage settles it: it retrains the served seed under the limits
+early stopping held that seed to, so that it keeps the same epoch, and must
+reproduce its checkpoint ([The served seed in the
+pipeline](data.md#the-served-seed-in-the-pipeline)). For this winner the
+limits made no difference: of its epochs only the last had enough usable
+rollouts of its own (8 of 8, after 6 of 8).
 
 The final scoring stays an independent check: its 62 rollouts start
 elsewhere and draw other seeds, so choosing the epoch on the validations'
@@ -1608,8 +1609,14 @@ the lower CRPS have more usable rollouts, by the strict limit too. The first
 part of the worry does show among the skilful ones, a split made after seeing
 the results: of the 76 that pass with a CRPS under 0.33, the lower ones spread
 their members more (-0.46, -0.62 to -0.27), as the eight checkpoints did. But
-their strict fraction isn't lower for it (-0.10, -0.29 to +0.09). How many of
-each finalist's seeds pass is still to come.
+their strict fraction isn't lower for it (-0.10, -0.29 to +0.09).
+
+By the finalists' rank in the search, 5, 3 and 2 of their seeds 0-4 pass
+(2026-12-25): the trial with the lowest CRPS came from the most reliable
+recipe of the three. The five seeds that fail aren't broken: at least 61 of
+the 62 rollouts of each of the 15 networks are usable. They miss a
+later-window limit, four the energy's (0.119-0.146 against 0.118) and one
+the enstrophy's (0.242 against 0.234).
 
 **The recipe measured before the search is a finalist** (since
 2026-12-23). Noise 0.03, with 4 of its 5 seeds passing, is promotable
@@ -1659,18 +1666,20 @@ are recipes, judged by their seeds (the ones the test evaluation scores).
 **The seed rule** (since 2026-12-23): at least 3 of a recipe's 5 seeds
 pass. What is served isn't another draw of the recipe but one of its seeds'
 own networks, which the switch reproduces bit for bit (below), and that
-network's own rollouts judge it: 62 at the decision, and 62 again in the
-`evaluate` stage on the serving device, each time at least 80% of them
-usable. What they say of a network holds beyond their starts: over the 94
-rollouts of the final evaluation's dry run on a training dataset, seeds 0-3
-are 100, 100, 93 and 100% usable and seed 4 11%. How many of the recipe's
-other seeds pass says nothing about it. The rule before asked for nearly
-all of them (5 of 5, or 4 of 5 and then 8 of 10 with seeds 5-9), because
-the switch's retrain was another draw then. Three are most of a recipe's
-seeds, and enough for the median its skill is and the spread its gate
-limits are frozen from. In the simulation
-[above](#which-trials-become-finalists) (where a third, half and two thirds
-of the seeds pass):
+network's own rollouts judge it, 62 at the decision and again in the
+`evaluate` stage, at least 80% of them usable. (The second 62 are others
+only for a network that amplifies rounding, on another device; the one
+promoted on 2026-12-25 gives the same rollouts again: [Rounding, batches
+and devices](models.md#latent-flow-matching).) What they say of a network
+holds beyond their starts: over the 94 rollouts of the final evaluation's dry
+run on a training dataset, seeds 0-3 are 100, 100, 93 and 100% usable and seed
+4 11%. How many of the recipe's other seeds pass says nothing about it. The
+rule before asked for nearly all of them (5 of 5, or 4 of 5 and then 8 of 10
+with seeds 5-9), because the switch's retrain was another draw then. Three are
+most of a recipe's seeds, and enough for the median its skill is and the spread
+its gate limits are frozen from. In the simulation
+[above](#which-trials-become-finalists) (where a third, half and two thirds of
+the seeds pass):
 
 | rule | promotes a recipe whose seeds pass with p = 0.6 / 0.8 / 0.95 | the first three finalists hold a promotable one | a new draw of the winner fails the gate |
 |---|---|---|---|
@@ -1787,7 +1796,9 @@ draw.
 
 The condition has three parts, all frozen before the search: the energy
 and enstrophy of a challenger's rollouts in their later windows, its skill
-over the context, and its bulk flow over all its windows.
+over the context, and its bulk flow over all its windows. Since the switch
+of 2026-12-25 its limits are the gate's; what follows is how they were set,
+with Hankel DMD as the incumbent.
 
 The gate's relative limits are the incumbent's scores plus margins, and
 Hankel DMD's are no bar for flow matching: noise 0.03's passing seeds'
@@ -1858,15 +1869,15 @@ measured before it:
   would fail by chance; and an energy or enstrophy offset present from
   the start adds to the later errors anyway.
 - **Closed-form challengers.** Every linear model decays toward the mean
-  flow (latent_linear like Hankel DMD: 0.30 and 0.78), so none can replace
-  Hankel DMD, which stays as the incumbent only: a new served model has to
-  keep the real flow's level over its whole forecast.
+  flow (latent_linear like Hankel DMD: 0.30 and 0.78), so none could have
+  replaced Hankel DMD, which stayed as the incumbent only: a new served
+  model has to keep the real flow's level over its whole forecast.
 
-On the logged runs the condition fails nothing the gate passes: of the
-reference runs only seed 4 and run 1 fail it, and both fail the usable
-threshold. It guards the search. Once a challenger that met it is
-canonical, its limits are the gate's ([The gate's limits at a
-switch](#the-gates-limits-at-a-switch)).
+On the runs logged by then the condition failed nothing the gate passed: of
+the reference runs only seed 4 and run 1 fail it, and both fail the usable
+threshold. It was there to guard the search, and did: 65 of its 200 trials
+had enough usable rollouts and missed one of its limits ([Results of the
+search](models.md#results-of-the-search-2026-12-24)).
 
 **Skill over the context** (2026-12-16). While the canonical model is
 closed-form the gate has no skill limit, and the only skill a challenger
@@ -1923,15 +1934,15 @@ frames per lead:
   skill early to average above the limit; latent_linear, 0.017 ahead of
   Hankel DMD on the CRPS, scores -0.065. That is the ranking's own
   judgement made absolute: the rule ranks a probabilistic score.
-- **The incumbent.** Hankel DMD is exempt and stays canonical, the
-  baseline a learned model has to replace. It is in every decision
-  (`check_sensitivity.py` requires `--incumbent`), since its CRPS is the
-  skill a challenger has to beat while the gate has none.
+- **The incumbent.** Hankel DMD was exempt and stayed canonical, the
+  baseline a learned model had to replace. The incumbent is in every
+  decision (`check_sensitivity.py` requires `--incumbent`), since its CRPS
+  is the skill a challenger has to beat.
 
 This part binds only while the canonical model is closed-form: an
-iterative incumbent's skill limit (0.347 for noise 0.03, a skill score of
-0.18 against the context climatology) and its CRPS in the ranking lie far
-beyond it.
+iterative incumbent's skill limit (0.3623 since the switch, a skill score
+of 0.14 against the context climatology) and its CRPS in the ranking lie
+far beyond it.
 
 **The bulk flow in the later windows** (2026-12-21). The band judges a
 rollout's bulk flow over its first 837 steps only, and after them the
@@ -1991,6 +2002,27 @@ the median CRPS over all the finalist seeds plus twice their sd).
 `check_sensitivity.py` prints them for a winning challenger, as the config
 takes them.
 
+**The present limits** (2026-12-25) come from the flow-matching search's
+winner, whose seeds 0-4 all pass. In bold is what each limit adds to the
+median, the margin or three standard deviations:
+
+| | seeds 0, 1, 2, 3, 4 | median | margin | 3 sd | limit | before |
+|---|---|---|---|---|---|---|
+| energy error | 0.045, 0.045, 0.032, 0.038, 0.041 | 0.0405 | **0.03** | 0.016 | 0.0705 | 0.258 |
+| enstrophy error | 0.150, 0.055, 0.141, 0.174, 0.061 | 0.1409 | 0.03 | **0.164** | 0.3045 | 0.715 |
+| spectrum x distance | 0.842, 0.757, 0.843, 0.841, 0.758 | 0.8405 | 0.05 | **0.138** | 0.979 | 2.741 |
+| spectrum y distance | 0.799, 0.704, 0.799, 0.802, 0.705 | 0.7986 | 0.05 | **0.157** | 0.9553 | 2.197 |
+| mean CRPS | 0.318, 0.342, 0.319, 0.321, 0.346 | 0.3211 | 0.005 | **0.041** | 0.3623 | none |
+
+The challenger condition's five came with them unchanged: 0.118 and 0.234 on
+the later windows' energy and enstrophy errors, 5 units on each channel's
+bulk-flow offset, at least 0.02 of skill over the context. No limit got
+looser, but they are wide: seeds 1 and 4 kept an earlier epoch than the
+others ([The switch](models.md#the-switch-2026-12-25)), which spreads four
+of the five scores, and 119 of the search's 121 trials that passed before
+pass these too. They stop a broken network or a much worse one. One a little
+less skilful loses in the ranking, against the incumbent's own CRPS.
+
 The limits judge two things afterwards: the canonical model whenever the
 pipeline retrains it, and the next decision, where they hold for every
 challenger's seed and for the incumbent's own seeds again. A retrain
@@ -2009,8 +2041,8 @@ passing seeds:
 | spectrum y distance | 0.734, 0.751, 0.763, 0.742 | 0.7465 (0.0120) | 0.05, 4.2 | 0.7965 |
 | mean CRPS | 0.343, 0.337, 0.339, 0.337 | 0.3377 (0.0029) | 0.005, 1.7 | **0.3466** |
 
-The limits are what a switch to noise 0.03 would freeze. In bold, the ones
-the seeds' spread sets. The enstrophy's is wide partly because one
+The limits are what a switch to noise 0.03 would have frozen. In bold, the
+ones the seeds' spread sets. The enstrophy's is wide partly because one
 network's median over 62 rollouts already has a noise of about 0.010.
 
 - **The seeds' median, not the served seed.** With the served seed's
@@ -2022,15 +2054,16 @@ network's median over 62 rollouts already has a noise of about 0.010.
   arbitrarily far off: with seed 4, whose rollouts blow up, the sd of the
   later-window energy error is 4.07 instead of 0.007. A promotable recipe
   has three to five that pass.
-- **Three standard deviations, not two.** The served seed needs the room:
-  the limits hold for its next scoring, not the one they came from. The
-  `evaluate` stage of a canonical generative model scores it on the CPU,
-  where its rollouts part from the GPU's that the limits came from: seed
-  1's enstrophy error, 0.147, becomes a new draw with a noise of 0.009,
-  above a limit at two sd (0.157) in up to 14% of draws and at three in
-  0.3%. The incumbent's seeds are judged against the limits again in the
-  next decision, and at three every one of them passes: no value of three,
-  four or five can lie more than 1.73, 2.00 or 2.31 sd above their median.
+- **Three standard deviations, not two.** The served seed needs the room
+  where its next scoring draws other rollouts than the one the limits came
+  from, as a network that amplifies rounding does on another device. Noise
+  0.03's seed 1 is one: its enstrophy error, 0.147, becomes a new draw with
+  a noise of 0.009, above a limit at two sd (0.157) in up to 14% of draws
+  and at three in 0.3%. (The network canonical since 2026-12-25 isn't: its
+  `evaluate` stage gives the decision's scores again.) The incumbent's seeds
+  are judged against the limits again in the next decision, and at three every
+  one of them passes: no value of three, four or five can lie more than 1.73,
+  2.00 or 2.31 sd above their median.
 - **The larger of it and the margin.** Five seeds estimate an sd to about a
   third, three to a half, and seeds that happen to agree would set a limit
   no new draw meets. On the CRPS the floor is the margin finalists tie
@@ -2158,18 +2191,23 @@ Re-decided at the recipe level on the runs there are (`check_sensitivity.py
 hankel_dmd`), noise 0.03 wins under the base rule and every neighbour, 0.13
 ahead of Hankel DMD, far outside any margin, and serves seed 1 each time.
 No seed's verdict changes: the four passing seeds stay at 0.90 or above,
-seed 4 at 0.21 or below. It promotes nothing yet: the decision is the one
-after the search, with both among its finalists.
+seed 4 at 0.21 or below.
+
+The decision after the search (2026-12-25), between its three finalists,
+noise 0.03 and Hankel DMD, holds too: the first finalist wins and serves its
+seed 0 under the base rule and all eight neighbours ([The
+switch](models.md#the-switch-2026-12-25)).
 
 ## Reference checkpoints
 
-The kept checkpoints the rule was measured on, scored on the validation
-dataset by the current rule (mean CRPS and skill horizon with their 5-95%
-interval over the starts):
+The canonical model and the kept checkpoints the rule was measured on, scored
+on the validation dataset by the current rule (mean CRPS and skill horizon
+with their 5-95% interval over the starts):
 
 | checkpoint | usable pooled rollouts | mean CRPS | skill horizon |
 |---|---|---|---|
-| Hankel DMD (canonical) | 31 of 31 | 0.467 (0.461-0.472) | 9 (8-10) |
+| flow matching, the search's winner (canonical) | 62 of 62 | 0.318 (0.313-0.324) | 105 (81-113) |
+| Hankel DMD (canonical until 2026-12-25) | 31 of 31 | 0.467 (0.461-0.472) | 9 (8-10) |
 | latent_linear | 31 of 31 | 0.450 (0.445-0.456) | 11 (10-11) |
 | U-Net baseline | 0 of 31 | 0.912 (0.906-0.919) | 17 (16-19) |
 | flow matching run 1 | 31 of 62 | 0.332 (0.324-0.340) | 77 (64-95) |
@@ -2207,12 +2245,15 @@ On an RTX 3060, warm, with deterministic ops:
 | final scoring's multi-start skill, each of 248 trajectories alone, as served | flow matching run 1 ~107 s on the GPU, 9.5 min on the CPU; Hankel DMD 20 s |
 | final scoring's pooled rollouts and skill | Hankel DMD 182 s, flow matching noise 0.03 377 s, or 68 s in batches of 128, as a search's trials are scored |
 | a flow-matching run with its final scoring (30 epochs, noise 0.03's seeds 0-4) | 19-21 min: 10-12 to fit, 6-7 to score on validation, 3 on the training dataset, which a search's trials skip |
+| the same with the canonical model's network (5.4 times the weights, 4 epochs) | 37 min: 4 to fit, 24 on validation, 10 on the training dataset; its scoring on validation takes 2 min in batches of 128 |
+| the canonical model's DVC stages `train`, `evaluate`, `serve_parity` | 5, 34 and 5 min |
 | `reference_crps`, `context_reference_crps` DVC stages | ~5 min, ~2.5 min |
 | the final evaluation's dry run on validation (6 checkpoints, [The test evaluation](#the-test-evaluation)) | ~45 min: ~9 for the references, 3 for Hankel DMD, 6.5 per flow-matching seed |
 
 What is left is mostly the forecast itself: Hankel DMD's is computed on the
 host, the U-Net's forward pass takes 5.7 ms a step, and a latent-flow
-member 1.2 ms a step alone (8 network evaluations).
+member 1.2 ms a step alone (8 network evaluations), ~5.5 ms with the
+canonical model's larger network.
 
 ## Relation to the literature
 
@@ -2310,18 +2351,17 @@ McGreivy & Hakim (2024) name, with weak baselines, as behind overoptimistic
 results in machine learning for fluid PDEs: of the 76 papers they found
 claiming to beat a standard numerical method, 60 compared against a weak
 one. The baselines here are meant to be hard to beat. A challenger has to
-beat the canonical model's CRPS, a closed-form Hankel DMD's until a
-learned model passes its gate, and has to add something to its context:
+beat the canonical model's CRPS and has to add something to its context:
 its skill score against the context climatology, the strongest forecast
 without dynamics measured here, has to clear what a forecast replaying
 its context reaches by chance, which beats the probabilistic climatology
 too ([The challenger condition](#the-challenger-condition)). Hankel DMD
 itself, a damped point forecast, beats the probabilistic climatology only
-narrowly (+0.027) and the context climatology not at all (-0.104): it is
-the baseline to replace, not the bar. The rule's numbers are the other
-half: the sensitivity check re-makes a search's decision with each of
-them moved a step, so a winner that owes its place to where a line was
-drawn shows up before it's promoted.
+narrowly (+0.027) and the context climatology not at all (-0.104): it was
+the baseline to replace, not the bar. The model that replaced it scores
++0.336 and +0.246. The rule's numbers are the other half: the sensitivity check
+re-makes a search's decision with each of them moved a step, so a winner that
+owes its place to where a line was drawn shows up before it's promoted.
 
 References: Bouthillier et al. (2021), *Accounting for variance in machine
 learning benchmarks*, MLSys; Breiman, Friedman, Olshen & Stone (1984),
@@ -2391,6 +2431,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-22 | #145 | A test read that stopped is repeated only with the same finalists, and a finished one never, its report there or not: the read's MLflow run is tagged with the finalists' content hash before it opens the data, and every earlier read in the tracking store, deleted runs and experiments included, is checked first. The CRPS over the first 40 leads gets no score of its own. Only the report file had recorded a read, and nothing compared a repeat's finalists with the first attempt's. | Some test scores are logged before the report, which nothing commits; between recipes the first 40 leads add nothing to the mean, and between a recipe's seeds their gaps lie beyond the starts' noise on validation, but no dataset that may be read tells whether they are the network's, and the reported lead scores show them already. |
 | 2026-12-23 | #147 | A recipe is promotable if at least 3 of its seeds 0-4 pass; it took 5 of 5, or 8 of 10 with seeds 5-9 after 4 of 5. The served seed is, of the passing seeds less than 0.08 behind the best strict fraction, the one with the lowest CRPS; seeds more than 0.005 behind the best CRPS were out before that. A sensitivity flip is recorded and the base rule decides; the recipes in it got seeds 5-9 first. The search comes before any switch, and its decision has flow matching noise 0.03 as a finalist beside Hankel DMD. One run of an iterative model is refused as a finalist. | Since #144 the switch deploys the served seed's own network, so the share of its recipe's seeds that pass doesn't describe what is served, while asking for nearly all of them would have left 15-52% of searches without a promotable recipe among the first three finalists. It makes noise 0.03 promotable, whose seeds were known, as they were at #125. The price: a later new draw of the winner fails the gate more often (24-41% against 18-26%), which leaves the deployed model in place. |
 | 2026-12-23 | #149 | The rule is frozen from here until the test evaluation has read the test dataset. The flow-matching search runs 200 trials over eight settings; 24 were planned, over six. It starts from four configurations of quick runs, each trial has a seed of its own instead of 42, and its trials are scored in batches. Corrected: the early leads do tell recipes apart, though they still get no score of their own. | What the search shows can't bend the rule it is judged by. The machine is free for 33 hours, and by the simulation 200 trials find a recipe 0.004-0.005 better than 24 do. The most skilful configurations sit at the energy limit, where passing is partly luck, and with one seed for all trials the finalists would share it. A trial's network is never served, and batches give the same scores in a fifth of the time. Flow matching overfits the early leads, and a shorter schedule, which the search tries, improves every lead. |
+| 2026-12-25 | #151 | The rule doesn't change. By it the search's first finalist replaces Hankel DMD and serves its seed 0 ([The switch](models.md#the-switch-2026-12-25)): the gate's limits are frozen from its seeds, and the challenger condition's move into the gate. The canonical model's `evaluate` stage runs on the GPU; a generative model's was to run on the serving device. | The serving device was for a network that amplifies rounding: scored on another one, the gate would judge other forecasts than the ones served. This network's pooled rollouts are the same on both to 1e-5 std, and on the CPU the stage would take about 5 hours instead of 34 minutes, at every later change of the evaluation code. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all

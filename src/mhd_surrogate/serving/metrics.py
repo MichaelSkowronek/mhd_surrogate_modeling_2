@@ -8,15 +8,15 @@ to be scored against, so these are proxies:
 - **Input drift**: each context's per-channel mean and standard deviation,
   in units of the training data's (`reference`, which promotion attaches to
   the registered version): how far requests are from the data the model was
-  fitted on. Every 4-frame window of the training and validation datasets
-  stays within +-0.03 stds of the mean and at 0.78-1.24 times the std.
+  fitted on. Every 8-frame window of the training and validation datasets
+  stays within +-0.03 stds of the mean and at 0.78-1.22 times the std.
 - **Forecast energy**: each streamed block's mean kinetic energy over the
   context's, the quantity the selection rule's stability check bounds
   (docs/evaluation.md, "The selection rule"): a blow-up shows as a growing
   ratio. The real flow's 100-step blocks stay at 0.91-1.07 times their
-  context's from every frame of the training and validation datasets;
-  Hankel DMD's 3000-step forecasts from the selection rule's 31 validation
-  starts damp to ~0.7 and never exceed 0.93.
+  context's from every frame of the training and validation datasets, the
+  canonical model's 3000-step forecasts (flow matching, its 62 pooled
+  rollouts) at 0.81-1.55, each one's median block at 0.91-1.14.
 
 Synthetic requests (`X-Probe`, the deployment's smoke check) are left out
 of both: their made-up contexts would read as drift. The buckets resolve

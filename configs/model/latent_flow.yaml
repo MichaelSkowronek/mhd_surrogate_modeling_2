@@ -3,8 +3,10 @@
 # next step's change in each latent mode sampled given the last `window`
 # latents, rolled out autoregressively, one forecast per seed.
 #
-# Defaults are a hand-picked starting point, not tuned: they get tuned on the
-# validation dataset.
+# Defaults are a hand-picked starting point, not tuned: the search
+# (configs/search/latent_flow.yaml) tuned them on the validation dataset, and
+# the canonical model is its winner, whose settings are the overrides in
+# dvc.yaml's `train` command.
 name: latent_flow
 codec: ???            # the codec: models:/<model id> of a train_codec.py run, or a codec checkpoint directory
 window: 4             # latents the next one depends on (<= data.context_steps); Hankel DMD's delays

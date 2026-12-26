@@ -16,9 +16,8 @@ no model is loaded and no data is read, the climatology aside (the band's
 channels and its other limit). The base rule decides; the report names
 the settings under which another finalist would win, to be recorded with
 the decision. The canonical model is a finalist in every decision, named
-with --incumbent (required): while the gate has no skill limit, its skill
-is the one a challenger has to beat, and tied with a challenger whose
-strict fraction leads by less than the gap, it stays
+with --incumbent (required): a challenger has to beat its skill by more
+than the margin or, tied with it, lead its strict fraction by the gap
 (`evaluation.finalist_ties`). Every other finalist is a challenger, whose
 seeds must meet the challenger condition besides the gate
 (`evaluation.challenger`: their pooled rollouts' later-window energy and

@@ -85,13 +85,14 @@ meets the challenger condition or fails (`evaluation.challenger`; since
   forecast that only replays its context, whose expectation is 0
   (`challenger_min_scores`): its dynamics add something to the context.
 
-The incumbent is exempt: Hankel DMD's rollouts decay to a fraction of the
-real level, as every closed-form model's do, and its damped forecast
-scores below the context climatology's, which is also why the condition
-isn't one of the gate's limits while it is canonical; it becomes part of
-them at the switch (below). A checkpoint that
-fails the condition fails as one that fails the gate does: it counts
-against its recipe under the seed rule and is never served.
+The incumbent was exempt while that was Hankel DMD: its rollouts decay to a
+fraction of the real level, as every closed-form model's do, and its damped
+forecast scores below the context climatology's, so the condition couldn't
+be one of the gate's limits. At the switch to flow matching it became part
+of them (below), which the incumbent has to meet too, and
+`evaluation.challenger` is empty. A checkpoint that fails the condition
+fails as one that fails the gate does: it counts against its recipe under
+the seed rule and is never served.
 
 The decision (`decide`) is between the recipes. A recipe is promotable if
 at least 3 of its seeds 0-4 pass (`SeedRule`; since 2026-12-23, fixed
@@ -132,9 +133,9 @@ The margin is sized to medians over five seeds, not to two networks, and
 within a recipe the CRPS rewards the networks that run hot. Choosing
 between a recipe's seeds on validation is validation's to do, and the test
 evaluation lists every seed. The incumbent is a finalist like the others,
-in every decision (it is the skill a challenger has to beat while the gate
-has no skill limit, so `check_sensitivity.py` requires it), judged against
-the gate's limits, which a switch freezes so that its own seeds pass them.
+in every decision (its skill is the one a challenger has to beat, so
+`check_sensitivity.py` requires it), judged against the gate's limits,
+which a switch freezes so that its own seeds pass them.
 
 If a challenger wins, the gate's limits are re-frozen from it
 (`frozen_limits`; since 2026-12-17). A relative one, on the first
@@ -146,8 +147,9 @@ differ by about the enstrophy's margin, so a new draw of it, or an equally
 good challenger's seed, would fail by which seed is served. Three and not
 two: no value of three to five lies three standard deviations above their
 median, so the incumbent's own seeds pass these limits in the next
-decision, and the served one has room for the `evaluate` stage's own draw
-of its rollouts. A failing checkpoint's scores don't enter: a blown-up
+decision, and the served one has room should the `evaluate` stage draw
+other rollouts than its run did (on another device, for a network that
+amplifies rounding). A failing checkpoint's scores don't enter: a blown-up
 one's would make the spread meaningless. The challenger condition's
 limits move into the gate as they are, absolute: the winner doesn't set
 its own bar on them, and as the incumbent it is no longer exempt. A
@@ -155,7 +157,7 @@ relative limit can come out looser than the one it replaces, from a recipe
 whose seeds spread more: `limit_changes` puts each limit beside the one it
 replaces, so that the promotion names those that got looser. They aren't
 capped at their predecessors (since 2026-12-18): at the first switch those
-are Hankel DMD's, far above any flow-matching seed, and a cap that binds
+were Hankel DMD's, far above any flow-matching seed, and a cap that binds
 would fail the winner's own seeds, which the three standard deviations are
 there to prevent.
 

@@ -24,7 +24,7 @@ git commit deploy/k8s/overlays/kind/kustomization.yaml
 Making a model canonical and deploying it is one pull request: the one
 that switches the canonical model or retrains it also promotes and pins it.
 `scripts/serving/promote.py` puts the DVC pipeline's gated checkpoint
-(`models/hankel_dmd/model`) into the registered model `mhd-surrogate` on the
+(`models/latent_flow/model`) into the registered model `mhd-surrogate` on the
 tracking server as a new version (`src/mhd_surrogate/serving/promotion.py`)
 and pins that version, together with the checkpoint's hash as `dvc.lock`
 records it, in the overlay Argo CD deploys. It refuses anything but the
@@ -90,7 +90,7 @@ it scored.
 
 Promoting a checkpoint that is registered already (same `checkpoint_sha256`)
 copies nothing: it keeps its version, and only the tags are refreshed.
-Promoting the 865 MB Hankel DMD checkpoint takes ~9 s. A smoke run passes
+Promoting takes seconds (~9 for Hankel DMD's 865 MB). A smoke run passes
 `--no-pin` with a dated registered model and experiment (`--name
 smoke-mhd-surrogate-<date> --experiment smoke-tests-<date>`), deleted
 afterwards like any smoke run.
@@ -168,9 +168,14 @@ forecast.seeds  # [its seed], derived from the context
   start its own seeds), so a default forecast is the average draw the
   gate measured; and the same context still gets the same forecast, which
   `X-Seeds` as `seeds` reproduces. A client choosing its own seeds gets
-  them as given; one seed reused for every context replays one noise
-  sequence. Serve parity (`serve_parity`, `check_parity.py`) asks for seed
-  0 explicitly, the protocol's member it compares with.
+  them as given; one seed reused for every context replays one noise sequence.
+  With the canonical model such forecasts also run into each other: from the 31
+  validation starts with one seed, two of them are 0.7 std apart after 100
+  steps, 0.25 after 500 and 0.1 after 1000, where with seeds of their own they
+  stay 1.2-1.5 apart. So starts are compared with seeds of their own, which a
+  request without seeds gives them. Serve parity (`serve_parity`,
+  `check_parity.py`) asks for seed 0 explicitly, the protocol's member it
+  compares with.
 - **One forecast at a time per pod.** A forecast keeps every core busy, so
   a server runs `MHD_SERVE_MAX_INFLIGHT` (1) at a time and answers more with
   503 and `Retry-After`; it scales by replicas, each one uvicorn worker (a
@@ -192,15 +197,25 @@ forecast.seeds  # [its seed], derived from the context
   effect (checked in MLflow 3.16). The image must therefore read the served
   checkpoint's format; `/v1/model` shows both commits.
 
-Measured on the CPU (Hankel DMD, compose on this machine): fetching (865 MB)
-and loading take ~20 s; a 3000-step forecast (3.5 GB) streams in ~11 s,
-with the server at ~1.1 GB. The served 3000-step forecast from the
-validation context equals the offline one to 5.2e-6 of the truth's
-standard deviation (`scripts/serving/check_parity.py` against the kind
-cluster's service, 2026-12-08; over 837 steps against compose before), the
-same difference as between streaming that forecast in 100-step blocks on
-the host and computing it in one call: the float rounding of computing it
-in blocks, not of the server or the image.
+Measured on this machine's CPU with the canonical flow matching
+(2026-12-25):
+
+- A step takes 42 ms, a 3000-step forecast (3.5 GB) 2.1 min, its first
+  100-step block 5 s; `/healthz` answers within 0.07 s meanwhile. Hankel
+  DMD, a matrix product a block, took 11 s for the 3000 steps.
+- A request's members are forecast one after another, and others get 503
+  until it ends. The deployment allows 4 (`MHD_SERVE_MAX_MEMBERS`), about
+  8.5 min over 3000 steps; the server's default of 16 would be 34 min. A
+  client that wants more sends several requests with other seeds. One that
+  gives up frees the pod within a block (4 s).
+- The server is ready 4-6 s after it starts and holds 1.9 GiB. It peaks at
+  2.6 GiB streaming 100-step blocks and at 3.7 GiB in the largest a request
+  may ask for (500 steps).
+- Its 3000-step forecast from the validation context equals the GPU's
+  one-call forecast to 6.2e-6 of the truth's standard deviation: rounding,
+  the device's and that of decoding it in blocks ([Serve
+  parity](#serve-parity)). (Hankel DMD's equalled the host's to 5.2e-6,
+  through the kind cluster's service too.)
 
 ### Serve parity
 
@@ -227,44 +242,44 @@ steps a request may ask for went unchecked.
 - **The serving code is a dependency.** The stage's deps are what it runs
   (all of `serving/`, plus what it imports; checked like the other stages'
   by `tests/training/test_dvc_train_stage.py`), so a pull request that
-  changes them leaves the stage stale until `dvc repro serve_parity` (about
-  20 s) re-runs it, which CI's `dvc.lock` check enforces, and the committed
+  changes them leaves the stage stale until `dvc repro serve_parity` (about 5
+  min) re-runs it, which CI's `dvc.lock` check enforces, and the committed
   verdict must say `passed` (`tests/data/test_dvc_lock.py`). The serving code
   is checked against the canonical model before it merges.
 - **On the CPU**, as the deployed pod forecasts (`JAX_PLATFORMS=cpu` in the
   stage's command), where it is deterministic too: a re-run writes the
   same bytes.
 - **The tolerance** is 1e-4 of the truth's standard deviation, anywhere in
-  the forecast (`configs/serving/default.yaml`, `parity_tolerance`): about
-  20 times the 5.2e-6 by which Hankel DMD's forecast in the service's
-  100-step blocks rounds differently from one call, over the 3000 steps as
-  over the first 837 (each block's matrix product has another row count;
-  every frame is computed from the starting state, so the rounding doesn't
-  compound), so a change to the block arithmetic passes and a change in
-  what is served doesn't. Measured: a serving change that scales every
-  frame by 1.001 fails it at 3.9e-3.
+  the forecast (`configs/serving/default.yaml`, `parity_tolerance`): over
+  ten times the 8.7e-6 by which the canonical flow matching's forecast in
+  the service's 100-step blocks rounds differently from one call, and about
+  20 times Hankel DMD's 5.2e-6, which set it. Each block's matrix product
+  has another row count, and the rounding doesn't compound: flow matching
+  feeds nothing back from the frames it decodes, and Hankel DMD computes
+  every frame from the starting state. So a change to the block arithmetic
+  passes and a change in what is served doesn't. Measured: a serving change
+  that scales every frame by 1.001 fails it at 3.9e-3.
 - **Memory.** The one-call forecast is held whole (3.5 GB for 3000
-  steps), and Hankel DMD's call peaks at 11.5 GB with its temporaries,
-  which sets the stage's peak, 12.7 GB. The in-process transport
+  steps, more with its temporaries), and the in-process transport
   (FastAPI's `TestClient`) hands the served response over only once it is
-  complete (3.5 GB more, after that call); against a deployed service,
-  which streams, `check_parity.py` peaks the same.
-- **A neural model matches exactly.** Its rollout is chaotic, so a rounding
-  difference at a block boundary would grow over the forecast's hundreds of
-  steps, but there is none: its `predict_blocks` hands the next block the
-  window as the network sees it (normalized and padded), and on the CPU a
-  step's result doesn't depend on the block length. Measured on the U-Net
-  baseline: a largest difference of exactly 0 over the 837 steps the check
-  then covered. A neural model that fails the stage serves another forecast
-  for real (one restarted from its own output frames at every boundary
-  would, late in a long forecast), to fix in its `predict_blocks`, not by
-  loosening the tolerance. What a switch to a neural model does need to
-  revisit is the time: the U-Net's check took 1 h 20 min on the CPU (two
-  837-step forecasts, about 2.9 s a step), ~4.8 h over 3000 steps, and a CPU
-  pod would take as long per request. Where such a model is served decides
-  where the stage runs; on a GPU, which compiles each block length
-  separately and doesn't reproduce bits across compiles, exact parity would
-  have to be measured again.
+  complete (3.5 GB more). The stage peaks at 13.6 GB.
+- **A neural model's state matches exactly.** Its rollout can be chaotic,
+  so a rounding difference at a block boundary could grow over the
+  forecast's thousands of steps, but there is none: its `predict_blocks`
+  hands the next block its state as it is (the U-Net the window as the
+  network sees it, a latent model its latents), and on the CPU a step's
+  result doesn't depend on the block length. Measured: the U-Net baseline's
+  frames differ by exactly 0 over the 837 steps the check then covered, and
+  flow matching's latents are the same bits, its frames differing by their
+  decoding alone (above). A neural model that fails the stage serves another
+  forecast for real (one restarted from its own output frames at every
+  boundary would, late in a long forecast), to fix in its `predict_blocks`,
+  not by loosening the tolerance.
+- **Where a model is served decides where the stage runs.** The U-Net takes
+  about 2.9 s a step on the CPU, 2.4 h for 3000 steps, too slow to serve
+  there; flow matching takes 42 ms and is. On a GPU, which compiles each
+  block length separately and doesn't reproduce bits across compiles, exact
+  parity would have to be measured again.
 
 It replaced a different design: storing a reference forecast with each
 registered version and checking it when a pod starts. That would have
@@ -341,13 +356,16 @@ strict: an unknown field is an error), in CI too.
 - A startup probe covers the model load (up to 5 minutes), readiness and
   liveness probe `/healthz`, which answers during a forecast.
 - One forecast at a time per pod (see [Forecast API](#forecast-api)), so it
-  scales by replicas. Requests 2 CPUs and 2 GiB, a 3 GiB memory limit, no
-  CPU limit: a forecast uses every core it gets, and a limit would only
-  throttle it.
+  scales by replicas. Requests 2 CPUs and 3 GiB, a 5 GiB memory limit (the
+  largest request peaks at 3.7), no CPU limit: a forecast uses every core it
+  gets, and a limit would only throttle it.
 - A rollout starts the new pod before the old one goes
   (`maxUnavailable: 0`), so the service answers throughout, and a new pod
   that can't fetch its model (the tracking stack is down) leaves the old one
-  serving.
+  serving. The old one gets 10 minutes to finish the forecast it is
+  streaming (`terminationGracePeriodSeconds`), enough for the longest a
+  request may ask for; Kubernetes' default of 30 s would cut one of 3000
+  steps.
 - Non-root, a read-only root filesystem (`/tmp` and the JAX cache are
   emptyDirs), no capabilities, the runtime's default seccomp profile.
 
@@ -401,9 +419,9 @@ docker exec mhd-control-plane sed -i 's/^imageMaximumGCAge: .*/imageMaximumGCAge
 docker exec mhd-control-plane systemctl restart kubelet
 ```
 
-Measured: the kind overlay rolls out in ~11 s (fetching the 865 MB model
-from the compose stack and loading it); the smoke check and the parity check
-(5e-6, as under compose) pass against `localhost:8080`.
+Measured with Hankel DMD: the kind overlay rolls out in ~11 s (fetching the
+865 MB model from the compose stack and loading it); the smoke check and the
+parity check (5e-6, as under compose) pass against `localhost:8080`.
 
 ### Continuous deployment
 
@@ -492,24 +510,24 @@ labeled ConfigMap.
     in units of the training data's (`mhd_context_mean_shift`,
     `mhd_context_std_ratio`), the training set's normalization statistics,
     which promotion attaches to the registered version (`reference_stats`)
-    and fetch hands the server. Every 4-frame window of the training and
-    validation datasets stays within +-0.03 training stds of the mean
-    (-0.027 to +0.025) and at 0.78-1.24 times the std; a channel's 5th
-    and 95th percentiles over those windows, which the alerts read, are
-    within +-0.019 and 0.88-1.12. (Every window since 2026-12-08; the
-    basis was 3 of the 7 training datasets and the validation dataset
-    before.)
+    and fetch hands the server. Every 8-frame window (the canonical
+    model's) of the training and validation datasets stays within +-0.03
+    training stds of the mean (-0.024 to +0.023) and at 0.78-1.22 times
+    the std; a channel's 5th and 95th percentiles over those windows, which
+    the alerts read, are within +-0.018 and 0.88-1.12. (Hankel DMD's
+    4-frame windows: +-0.03 and 0.78-1.24, percentiles +-0.019 and
+    0.88-1.12.)
   - *Forecast energy*: each streamed block's mean kinetic energy over the
     context's (`mhd_forecast_energy_ratio`), the quantity the selection
     rule's stability check bounds. A request's context may end anywhere,
     so the basis is measured from many starts: the real flow's 100-step
-    blocks stay at 0.97-1.05 times their 4-frame context's from every
-    frame of the validation dataset and 0.91-1.07 from every frame of the
-    training datasets; Hankel DMD's 3000-step forecasts from the selection
-    rule's 31 validation starts damp to ~0.7 (each one's median block
-    0.69-0.73, the lowest block of all 0.69) and never exceed 0.93. A
-    blow-up grows it. (Every start since 2026-12-08; the basis was the
-    forecast from frame 80 alone before.)
+    blocks stay at 0.97-1.05 times their context's from every frame of the
+    validation dataset and 0.91-1.07 from every frame of the training
+    datasets; the canonical model's 62 pooled rollouts, 3000 steps from the
+    selection rule's 31 validation starts, at 0.81-1.55 (4.7% of their
+    blocks above 1.25, one rollout above 1.5), each one's median block at
+    0.91-1.14. A blow-up grows it. (Hankel DMD's forecasts damped to ~0.7
+    and never exceeded 0.93.)
   - *Probes stay out.* Synthetic requests -- the post-sync smoke check, any
     `ForecastClient(...).forecast(..., probe=True)` -- carry an `X-Probe`
     header: they count as service traffic but not in the two proxies,
@@ -525,10 +543,13 @@ labeled ConfigMap.
   | `ForecastServiceDown` (critical) | no server answered a scrape for 5 min | |
   | `ForecastsFailing` | a forecast failed mid-stream within 15 min | |
   | `ForecastServiceSaturated` | over 20% of forecast requests got 503 in 15 min | one forecast per pod: add replicas |
-  | `ForecastBlowUp` (critical) | a block had over 2x its context's energy in 15 min | the stability check's 2x; real flows <= 1.07x (every start), Hankel DMD <= 0.93x (31 starts) |
-  | `ForecastCollapse` | the median block energy fell below 0.5x the context's in 1 h | Hankel DMD damps to 0.69-0.73x (31 starts), real flows >= 0.91x (every start) |
-  | `ForecastInputDrift` | a channel's 5th/95th percentile mean shift beyond +-0.1 training stds in 1 h | train and val windows within +-0.03 (5th/95th percentiles +-0.019) |
-  | `ForecastInputScaleDrift` | a channel's 5th/95th percentile std ratio outside 0.7-1.5 in 1 h | train and val windows at 0.78-1.24 (5th/95th percentiles 0.88-1.12) |
+  | `ForecastBlowUp` (critical) | a block had over 2x its context's energy in 15 min | the stability check's 2x; real flows <= 1.07x (every start), the canonical model <= 1.55x (62 rollouts) |
+  | `ForecastCollapse` | the median block energy fell below 0.5x the context's in 1 h | the canonical model's median block 0.91-1.14x (62 rollouts), real flows >= 0.91x (every start) |
+  | `ForecastInputDrift` | a channel's 5th/95th percentile mean shift beyond +-0.1 training stds in 1 h | train and val windows within +-0.03 (5th/95th percentiles +-0.018) |
+  | `ForecastInputScaleDrift` | a channel's 5th/95th percentile std ratio outside 0.7-1.5 in 1 h | train and val windows at 0.78-1.22 (5th/95th percentiles 0.88-1.12) |
+
+  The switch to flow matching (2026-12-25) re-measured the basis and left
+  every threshold where it was.
 
   `tests/serving/test_alert_rules.py` runs promtool's rule unit tests on
   synthetic series of the server's own metrics -- its buckets, its label
