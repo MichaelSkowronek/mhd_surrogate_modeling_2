@@ -18,8 +18,8 @@ spec:
   template:
     spec:
       # A stopping pod finishes the forecast it is streaming. The longest a
-      # request may ask for takes about 8.5 min (MHD_SERVE_MAX_MEMBERS), and
-      # Kubernetes' default would cut it after 30 s.
+      # request may ask for takes about 8.5 min (MHD_SERVE_MAX_TOTAL_STEPS),
+      # and Kubernetes' default would cut it after 30 s.
       terminationGracePeriodSeconds: 600
       securityContext:
         runAsNonRoot: true
@@ -75,11 +75,12 @@ spec:
               value: /models
             - name: MHD_SERVE_JAX_CACHE_DIR
               value: /cache
-            # A request's members are forecast one after another, 2.1 min
-            # each over 3000 steps on this CPU, and others get 503 until it
-            # ends. The server's default, 16, would allow 34 min.
-            - name: MHD_SERVE_MAX_MEMBERS
-              value: "4"
+            # A request's members are forecast one after another, 42 ms a
+            # step on this CPU, and others get 503 until it ends: members x
+            # steps of at most 4 x 3000 is about 8.5 min. Without the limit
+            # 16 members of 3000 steps would take 34.
+            - name: MHD_SERVE_MAX_TOTAL_STEPS
+              value: "12000"
             - name: HOME
               value: /tmp
           ports:

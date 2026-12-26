@@ -77,13 +77,15 @@ def context_seeds(frames: np.ndarray, n: int) -> list[int]:
 
 class Limits(BaseModel):
     """What one request may ask for: `max_steps` forecast steps (by default
-    the length of the rollouts the model's gate judged),
-    `max_members` seeds, `max_context_frames` context frames (extra leading
+    the length of the rollouts the model's gate judged), `max_members`
+    seeds, `max_total_steps` steps over all the members it forecasts (None:
+    no such limit), `max_context_frames` context frames (extra leading
     frames are ignored, as under the forecast protocol), `max_block_steps`
     frames per streamed record (`default_block_steps` if not asked)."""
 
     max_steps: int
     max_members: int
+    max_total_steps: int | None = None
     max_context_frames: int
     default_block_steps: int
     max_block_steps: int
@@ -114,10 +116,13 @@ class ServeSettings(BaseSettings):
 
     `model_dir` is where `serving/fetch.py` fetched the model to.
     `max_steps` overrides the gate's validated horizon (required for a model
-    without one). `max_inflight` forecasts run at a time; more get 503: a
-    forecast keeps every CPU core busy, so a pod serves one at a time and
-    scales by replicas. `jax_cache_dir` enables JAX's persistent compilation
-    cache there (`utils/jax_cache.py`).
+    without one). `max_total_steps` limits how long one request can hold the
+    server, whose members are forecast one after another; how long that is
+    depends on the model and the machine, so the deployment sets it.
+    `max_inflight` forecasts run at a time; more get 503: a forecast keeps
+    every CPU core busy, so a pod serves one at a time and scales by
+    replicas. `jax_cache_dir` enables JAX's persistent compilation cache
+    there (`utils/jax_cache.py`).
     """
 
     model_config = SettingsConfigDict(env_prefix="MHD_SERVE_")
@@ -125,6 +130,7 @@ class ServeSettings(BaseSettings):
     model_dir: Path
     max_steps: int | None = Field(default=None, ge=1)
     max_members: int = Field(default=16, ge=1)
+    max_total_steps: int | None = Field(default=None, ge=1)
     max_context_frames: int = Field(default=80, ge=0)
     default_block_steps: int = Field(default=100, ge=1)
     max_block_steps: int = Field(default=500, ge=1)

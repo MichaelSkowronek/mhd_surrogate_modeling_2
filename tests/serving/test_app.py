@@ -73,7 +73,7 @@ def test_healthz_says_ok():
 def test_model_info_describes_the_model_and_the_limits(monkeypatch):
     monkeypatch.setenv("MHD_GIT_COMMIT", "1234")
 
-    info = serve(max_members=4).get("/v1/model").json()
+    info = serve(max_members=4, max_total_steps=120).get("/v1/model").json()
 
     assert info == {
         "name": "surrogate",
@@ -89,6 +89,7 @@ def test_model_info_describes_the_model_and_the_limits(monkeypatch):
         "limits": {
             "max_steps": 50,
             "max_members": 4,
+            "max_total_steps": 120,
             "max_context_frames": 80,
             "default_block_steps": 100,
             "max_block_steps": 500,
@@ -228,6 +229,27 @@ def test_bad_requests_are_refused_with_the_reason(body, content_type, params, st
     assert response.status_code == status
     assert detail in str(response.json()["detail"])
     assert client.app.state.slots.free == 1
+
+
+def test_members_times_steps_is_limited_not_the_members_alone():
+    client = serve(Shift(), max_total_steps=12)
+
+    allowed = [
+        post(client, encode(context()), n_steps=n_steps, members=members).status_code
+        for members, n_steps in [(1, 12), (4, 3), (12, 1)]
+    ]
+    by_members = post(client, encode(context()), n_steps=5, members=3)
+    by_seeds = post(client, encode(context()), n_steps=13, seeds=[7])
+
+    assert allowed == [200, 200, 200]
+    assert (by_members.status_code, by_seeds.status_code) == (422, 422)
+    assert "3 member(s) x 5 steps is above 12 in total" in by_members.json()["detail"]
+    assert "1 member(s) x 13 steps" in by_seeds.json()["detail"]
+    assert client.app.state.slots.free == 1
+    # A deterministic model forecasts one member whatever the seeds, and
+    # without the setting only the members and the steps are limited.
+    assert post(serve(max_total_steps=12), encode(context()), n_steps=5, members=3).is_success
+    assert post(serve(Shift()), encode(context()), n_steps=50, members=16).is_success
 
 
 def test_a_context_beyond_the_size_limit_is_refused_before_it_is_read():
