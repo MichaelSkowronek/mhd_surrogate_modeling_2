@@ -24,7 +24,9 @@ pipeline's references, which have to come out again (`check_reproduced`).
 Scores are the validation protocol's (`scoring.score_dataset`, the function
 that scored the finalists on validation), the references of the CRPS skill
 scores computed here: the probabilistic climatology from the training
-datasets, the context climatology from the dataset's own starts. The report
+datasets, the context climatology from the dataset's own starts. Only the
+noise differs: the test dataset's rollouts draw seeds of their own
+(`TEST_SEED_OFFSET`), which a stand-in can draw too (`test_seeds`). The report
 (`build_report`) sets every checkpoint's scores beside its validation ones,
 gives each recipe's medians over its seeds, and answers the two questions
 fixed in advance (`Verdict`): does the served checkpoint still give usable
@@ -52,7 +54,7 @@ from omegaconf import DictConfig, OmegaConf
 
 import mlflow
 from mhd_surrogate.evaluation.metrics import member_median
-from mhd_surrogate.evaluation.protocol import check_readable, skill_starts
+from mhd_surrogate.evaluation.protocol import check_readable, is_stochastic, skill_starts
 from mhd_surrogate.evaluation.reference import (
     CLIMATOLOGY,
     CONTEXT,
@@ -85,11 +87,23 @@ REPORT_MARKDOWN = "report.md"
 # The metrics' prefix on the test dataset; a stand-in's is `standin.<name>`,
 # so that no dry run's scores read as test scores.
 TEST = "test"
+# Added to the scoring's seeds on the test dataset (`evaluate.evaluate`).
+# `protocol.start_seeds` numbers them by the start alone, so the test
+# dataset's k-th start would draw the noise of validation's k-th. A network
+# that forgets where it started, as the canonical one does, would then nearly
+# repeat its validation rollouts, and the test would tell nothing new of them.
+# Past every seed another dataset's starts draw (1000 per start).
+TEST_SEED_OFFSET = 1_000_000
 # What the test dataset's report says of its history.
 EDA_NOTE = (
     "Before it was drawn as the test dataset, the exploratory analysis read it "
     '(docs/evaluation.md, "What the EDA saw of the test dataset"); no model was '
     "trained or chosen on it."
+)
+# What a report scored with the test dataset's seeds says of them.
+SEED_NOTE = (
+    "A generative finalist's forecasts draw their own noise here: none repeats a "
+    "validation forecast's."
 )
 # How far a stand-in's score may lie from the logged one, relative to it: the
 # checkpoints are scored with deterministic kernels, then and now.
@@ -355,11 +369,17 @@ def run_final_evaluation(cfg: DictConfig, output_dir: Path, log_file: Path | Non
     before it opens the data. The report of the test dataset goes to
     `cfg.report_dir`, a stand-in's to `output_dir`. Only test scores are
     linked to the trained models: a link can't be removed, and a dry run's
-    runs are."""
+    runs are.
+
+    The test dataset's rollouts draw the seeds from `TEST_SEED_OFFSET` on.
+    A stand-in's draw the ones its logged scores were drawn with, or with
+    `cfg.test_seeds` the test dataset's: a stochastic finalist's scores are
+    then new, and only the deterministic ones' have to come out again."""
     finalists = Finalists.from_config(cfg.finalists)
     digest = finalists_digest(cfg.finalists)
     name, data = cfg.scored_dataset, OmegaConf.to_container(cfg.data, resolve=True)
     is_test = name == data["test_dataset"]
+    seed_offset = TEST_SEED_OFFSET if is_test or cfg.test_seeds else 0
     check_dataset(name, data, finalists, Path(cfg.report_dir))
     if is_test:
         finalists.check_seeds(SeedRule(**cfg.evaluation.finalist_seeds))
@@ -375,6 +395,7 @@ def run_final_evaluation(cfg: DictConfig, output_dir: Path, log_file: Path | Non
         run_name=f"final evaluation on {name}" + ("" if is_test else " (stand-in)"),
     ):
         mlflow.set_tags({"stage": "final_evaluation", "evaluated_dataset": name})
+        mlflow.log_param("seed_offset", seed_offset)
         log_data_version(cfg.normalization.stats_path)
         rule = FinalistRule.from_config(cfg.evaluation, cfg.data)
         uri = cfg.mlflow.tracking_uri
@@ -388,8 +409,11 @@ def run_final_evaluation(cfg: DictConfig, output_dir: Path, log_file: Path | Non
         references = build_references(root, name, cfg, scale)
         if name == cfg.data.val_dataset:
             check_references(references, references_from_config(cfg.evaluation, cfg.data))
-        scores = {}
+        scores, redrawn = {}, []
         for checkpoint in located:
+            model = load_model(checkpoint.path)
+            if seed_offset and is_stochastic(model):
+                redrawn.append(checkpoint.name)
             with mlflow.start_run(run_name=f"{checkpoint.name} on {name}", nested=True):
                 mlflow.set_tags(
                     {
@@ -399,7 +423,7 @@ def run_final_evaluation(cfg: DictConfig, output_dir: Path, log_file: Path | Non
                     }
                 )
                 scores[checkpoint.name] = score_dataset(
-                    load_model(checkpoint.path),
+                    model,
                     root[name],
                     name,
                     TEST if is_test else f"standin.{name}",
@@ -408,10 +432,12 @@ def run_final_evaluation(cfg: DictConfig, output_dir: Path, log_file: Path | Non
                     checkpoint.model_id if is_test else None,
                     rule.check,
                     references,
+                    seed_offset,
                 ).scores
+            del model
             gc.collect()  # a model's arrays on the device, before the next one's
 
-        report = build_report(finalists, located, scores, rule, name, is_test)
+        report = build_report(finalists, located, scores, rule, name, is_test, seed_offset)
         directory = Path(cfg.report_dir) if is_test else output_dir
         write_report(report, directory)
         mlflow.log_artifact(str(directory / REPORT_JSON))
@@ -419,7 +445,9 @@ def run_final_evaluation(cfg: DictConfig, output_dir: Path, log_file: Path | Non
         log.info("wrote %s", directory / REPORT_MARKDOWN)
         if not is_test:
             group = "val" if name == cfg.data.val_dataset else f"train.{name}"
-            check_reproduced(located, scores, group)
+            if redrawn:
+                log.info("other seeds than logged, not compared: %s", ", ".join(redrawn))
+            check_reproduced([c for c in located if c.name not in redrawn], scores, group)
         return report
 
 
@@ -513,12 +541,14 @@ def build_report(
     rule: FinalistRule,
     dataset: str,
     is_test: bool,
+    seed_offset: int = 0,
 ) -> dict:
     """The report, JSON-ready: per recipe how many of its checkpoints have
     usable rollouts on validation and on `dataset` (`scored`), and every
     score's median over all its checkpoints and over those that passed on
     validation, on both; per checkpoint every score on both; and the
-    verdicts. Undefined scores are null."""
+    verdicts. Undefined scores are null. `seed_offset` is what the
+    scoring added to its seeds on `dataset`."""
     threshold = rule.settings.usable_threshold
     recipes, passed_medians = {}, {}
     for recipe in finalists.recipes:
@@ -557,6 +587,7 @@ def build_report(
     return {
         "dataset": dataset,
         "test": is_test,
+        "seed_offset": seed_offset,
         "served": served.name,
         "replaced": finalists.replaced,
         "verdicts": [vars(answer) for answer in answers],
@@ -605,6 +636,7 @@ def render(report: dict) -> str:
         f"Every finalist scored on {dataset}, {kind}, under the validation protocol. "
         f"Served: {report['served']}. Pairs are validation / {dataset}.",
         *(["", EDA_NOTE] if report["test"] else []),
+        *(["", SEED_NOTE] if report["seed_offset"] else []),
         "",
         "## Fixed in advance",
         "",

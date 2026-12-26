@@ -21,6 +21,7 @@ from mhd_surrogate.evaluation.sensitivity import CRPS, FRACTION, SeedRule
 from mhd_surrogate.training import final_evaluation
 from mhd_surrogate.training.final_evaluation import (
     FINALISTS_TAG,
+    TEST_SEED_OFFSET,
     Finalists,
     Located,
     Recipe,
@@ -356,13 +357,42 @@ def test_a_dry_run_on_validation_reproduces_every_score_and_links_none(scored_ru
         for key, both in checkpoint["scores"].items():
             if not math.isnan(both["validation"]):
                 assert both["scored"] == pytest.approx(both["validation"], rel=1e-6, abs=1e-9)
-    assert "a stand-in for the test dataset" in (space / "out" / "report.md").read_text()
+    text = (space / "out" / "report.md").read_text()
+    assert "a stand-in for the test dataset" in text and "own noise" not in text
     client, runs = children(space)
     assert {r.info.run_name for r in runs} == {"persistence on v", "mean_field on v"}
     assert all("standin.v.multistart_crps_mean" in r.data.metrics for r in runs)
     models = client.search_logged_models(["1"])
     assert len(models) == before
     assert not any(m.key.startswith("standin") for model in models for m in model.metrics)
+
+
+def drawn_seeds(space, prefix):
+    """Each scored checkpoint's seeds per start, as its run recorded them."""
+    return [
+        mlflow.artifacts.load_dict(f"{run.info.artifact_uri}/multistart/{prefix}.json")["seeds"]
+        for run in children(space)[1]
+    ]
+
+
+def test_a_stand_in_can_draw_the_test_datasets_seeds(scored_runs, monkeypatch):
+    space, runs = scored_runs
+    cfg = final_config(scored_runs, "v")
+    cfg.test_seeds = True
+    monkeypatch.setattr(final_evaluation, "is_stochastic", lambda model: model.name == "mean_field")
+    client = MlflowClient(f"sqlite:///{space / 'mlruns.db'}")
+    client.log_metric(runs["mean_field"], f"val.{CRPS}", 9.0)  # other seeds, another score
+
+    report = run_final_evaluation(cfg, space / "out", None)
+
+    assert report["seed_offset"] == TEST_SEED_OFFSET
+    starts = report["checkpoints"]["persistence"]["scores"]["multistart_starts"]["scored"]
+    expected = [[TEST_SEED_OFFSET + 1000 * k] for k in range(int(starts))]
+    assert drawn_seeds(space, "standin.v") == [expected] * 2
+    # A deterministic finalist's scores don't depend on the seeds.
+    client.log_metric(runs["persistence"], f"val.{CRPS}", 9.0)
+    with pytest.raises(ValueError, match="logged scores not reproduced: persistence"):
+        run_final_evaluation(cfg, space / "out", None)
 
 
 def test_a_training_stand_in_is_scored_against_the_other_training_datasets(
@@ -391,6 +421,9 @@ def test_the_test_dataset_gets_its_report_once_with_its_scores_linked(scored_run
     report = run_final_evaluation(cfg, space / "out", None)
 
     assert report["test"] and report["dataset"] == "t"
+    # Never validation's noise, without a setting to forget.
+    assert drawn_seeds(space, "test") == [[[TEST_SEED_OFFSET + 1000 * k] for k in range(10)]] * 2
+    assert "draw their own noise" in (space / "report" / "report.md").read_text()
     written = json.loads((space / "report" / "report.json").read_text())
     assert written["served"] == "persistence" and len(written["verdicts"]) == 2
     # 206 frames, 4 of context, 20 leads, every 20 frames: starts 4 to 184.

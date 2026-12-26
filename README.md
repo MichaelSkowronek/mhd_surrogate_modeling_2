@@ -47,8 +47,8 @@ pass, at a median mean CRPS of 0.321 against Hankel DMD's 0.467 (see [The
 switch](docs/models.md#the-switch-2026-12-25)). The neural baseline, a
 U-Net, fails the gate: its bulk flow leaves that range in all its rollouts
 (see [Where the models stand](docs/models.md#where-the-models-stand)).
-What is left is the one evaluation on the test dataset (see [The test
-evaluation](docs/evaluation.md#the-test-evaluation)).
+What is left is the one evaluation of the finalists on the test dataset (see
+[The test evaluation](docs/evaluation.md#the-test-evaluation)).
 
 Serving is built: the canonical model is promoted from the experiment
 store to a model registry on the tracking server and served by a FastAPI

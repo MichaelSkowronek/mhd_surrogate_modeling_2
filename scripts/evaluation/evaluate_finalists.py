@@ -15,15 +15,18 @@ read (an MLflow run in any experiment, deleted or not) finished or opened
 it for other finalists: a read that stopped before its report is repeated
 with the same finalists only. On any other dataset the run is a dry run:
 it fails unless the scores that the finalists' runs logged for that
-dataset come out again.
+dataset come out again. With `test_seeds=true` it draws the test dataset's
+noise seeds instead of the logged scores', so that only the deterministic
+finalists' have to.
 
 Usage:
     # A dry run on validation, whose every score is known, then on a
-    # training dataset of another length:
+    # training dataset of another length with the test dataset's seeds:
     uv run --extra gpu scripts/evaluation/evaluate_finalists.py \\
         mlflow.experiment_name=smoke-tests-<date>
     uv run --extra gpu scripts/evaluation/evaluate_finalists.py \\
-        scored_dataset=re16k_t400_0 mlflow.experiment_name=smoke-tests-<date>
+        scored_dataset=re16k_t400_0 test_seeds=true \\
+        mlflow.experiment_name=smoke-tests-<date>
 """
 
 from __future__ import annotations

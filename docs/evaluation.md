@@ -121,6 +121,17 @@ The test dataset is read once, at the end:
    ensemble is scored as on validation. Nothing is changed or chosen after
    seeing the table.
 
+**The finalists** (`configs/finalists/test.yaml`) are 25 checkpoints: seeds
+0-4 of the four flow-matching recipes that the decision of 2026-12-25 was
+made between ([The switch](models.md#the-switch-2026-12-25)), the served
+seed among them; Hankel DMD, which the winner replaced; and latent_linear,
+DMD, the mean field and persistence, as fit. The U-Net isn't one: none of
+its 31 pooled rollouts on validation is usable, one checkpoint is left where
+five would be scored, and training them would take an estimated 11 hours
+for an outcome that is known. DMD's rank and Hankel DMD's delays stay as an
+older rule chose them: no closed-form model meets the challenger condition,
+so choosing again would move their own rows only.
+
 The test evaluation applies the validation protocol unchanged, written
 down before it exists: its starts by the rule (every 20 frames from the
 context's end, as many as are followed by 237 frames of truth), the same
@@ -134,6 +145,23 @@ read to plan it. Reporting every finalist's test score side by side is the
 point of step 3; what would spoil the test set is going back to iterate
 after looking at it.
 
+**Only its noise is its own.** A member's seed is numbered by its start
+alone ([Members and seeds](#members-and-seeds)), so the test dataset's
+k-th start would draw the noise of validation's k-th. The canonical network
+forgets where it started, and so would nearly repeat its validation
+rollouts. Measured with `re16k_t400_0` in the test dataset's place, from
+31 starts each (the distance is the median, in training stds):
+
+| its seeds | k-th rollouts apart at step 500 / 1000 / 3000 | 100-step block energies correlate, to step 800 / after |
+|---|---|---|
+| validation's | 0.16 / 0.06 / 0.01 | 0.92 / 0.995 |
+| its own | 1.20 / 1.24 / 1.24 | 0.13 / 0.02 |
+
+With validation's the first question below would have been answered on
+validation. So the test dataset's seeds are the protocol's plus 1,000,000
+(`final_evaluation.TEST_SEED_OFFSET`), past every seed another dataset's
+starts draw.
+
 **What counts as a failed test.** Two questions are fixed in advance, so
 that the table can't be read to taste:
 
@@ -143,6 +171,10 @@ that the table can't be read to taste:
   mean CRPS on test over the seeds that passed on validation lower by more
   than 0.005, the margin within which finalists tie? (Not asked if the
   canonical model stayed.)
+
+Both are expected to hold: on validation all 62 rollouts are usable and the
+lead is 0.145. What the read adds is how large the scores are on unseen
+data.
 
 The read comes after the switch is deployed, so the served checkpoint it
 scores is the deployed one, the same bytes ([The served seed in the
@@ -184,26 +216,25 @@ beside the scores: before a read opens the data, its run is tagged with the
 finalists' content hash (`finalists_sha256`), and a read is refused if
 an earlier one, in any experiment and deleted or not, finished or carries
 another hash. One that stopped before opening the data, say on a pruned
-checkpoint, binds nothing. At the freeze it becomes a DVC stage marked
-`frozen: true` ([Training and evaluation
+checkpoint, binds nothing. The pull request with its report makes it a DVC
+stage marked `frozen: true` ([Training and evaluation
 stages](data.md#training-and-evaluation-stages)).
 
 On any other dataset it is a dry run, which fails unless every score that
-the finalists' runs logged for that dataset comes out again. The dry runs
-(2026-12-17; Hankel DMD and flow matching noise 0.03's five seeds, as if
-that recipe had been promoted):
+the finalists' runs logged for that dataset comes out again. The first
+were run before the search (2026-12-17, #139). The ones of the 25 finalists
+(2026-12-26):
 
 | stand-in | known beforehand | outcome |
 |---|---|---|
-| `re16k_t400_6` (validation) | every score, both references | the references equal the DVC stages' files, and all 550 logged scores come out bit for bit |
-| `re16k_t400_0` (training, 1248 frames, 47 starts) | the skill scores | all 274 logged scores bit for bit; the rollouts and the CRPS skill scores, against references without this dataset, are new |
+| `re16k_t400_6` (validation), as the test dataset is scored but for the seeds | every score, both references | the references equal the DVC stages' files, and all 2281 logged scores come out bit for bit |
+| `re16k_t400_0` (training, 1248 frames, 47 starts), with the test dataset's seeds, members in batches of 128 | the closed-form models' skill scores | all 193 logged scores come out bit for bit; the flow-matching finalists' are new, as are the rollouts and the CRPS skill scores, against references without this dataset |
 
-On `re16k_t400_0` both questions would be answered yes: seed 1, which
-would be served, has all 94 of its rollouts usable, and the recipe's mean
-CRPS is 0.3281 against Hankel DMD's 0.4679. The seeds come out as on
-validation, 4 of 5 usable and the same four, seed 4 at 0.11 (0.19 on
-validation). Both models trained on this dataset, so this says that the
-code runs on another length, not how test will turn out.
+On `re16k_t400_0` both questions would be answered yes: all 94 rollouts of
+the served checkpoint are usable, and its recipe's mean CRPS is 0.322
+against Hankel DMD's 0.468. The models trained on this dataset, so this
+says that the code runs on another length and with other seeds, not how
+test will turn out.
 
 ### No refit on train + val
 
@@ -1082,7 +1113,8 @@ out 71 against 85, noise 0.03 first in 96% of the resamples, where 128
 members per start tie them (71, 72). For the same reason the pooled
 rollouts during training draw new seeds at every validation
 (`protocol.rollout_seed`): with the same seeds at every validation a
-window's fraction would measure those seeds.
+window's fraction would measure those seeds. And the test dataset's starts
+draw none of validation's ([The test evaluation](#the-test-evaluation)).
 
 **A validation's seeds are never the scored ones,** because early stopping
 keeps the epoch whose members look best, and scored again they would
@@ -2200,15 +2232,18 @@ switch](models.md#the-switch-2026-12-25)).
 
 ## Reference checkpoints
 
-The canonical model and the kept checkpoints the rule was measured on, scored
-on the validation dataset by the current rule (mean CRPS and skill horizon
-with their 5-95% interval over the starts):
+The canonical model, the closed-form baselines and the kept checkpoints the
+rule was measured on, scored on the validation dataset by the current rule
+(mean CRPS and skill horizon with their 5-95% interval over the starts):
 
 | checkpoint | usable pooled rollouts | mean CRPS | skill horizon |
 |---|---|---|---|
 | flow matching, the search's winner (canonical) | 62 of 62 | 0.318 (0.313-0.324) | 105 (81-113) |
 | Hankel DMD (canonical until 2026-12-25) | 31 of 31 | 0.467 (0.461-0.472) | 9 (8-10) |
 | latent_linear | 31 of 31 | 0.450 (0.445-0.456) | 11 (10-11) |
+| DMD, rank 750 | 31 of 31 | 0.472 (0.467-0.478) | 9 (8-9) |
+| mean field | 31 of 31 | 0.703 (0.693-0.711) | 0 |
+| persistence | 13 of 31 | 0.833 (0.823-0.843) | 1 |
 | U-Net baseline | 0 of 31 | 0.912 (0.906-0.919) | 17 (16-19) |
 | flow matching run 1 | 31 of 62 | 0.332 (0.324-0.340) | 77 (64-95) |
 | flow matching seed 43 | 40 of 62 | 0.347 (0.338-0.356) | 68 (44-74) |
@@ -2248,7 +2283,7 @@ On an RTX 3060, warm, with deterministic ops:
 | the same with the canonical model's network (5.4 times the weights, 4 epochs) | 37 min: 4 to fit, 24 on validation, 10 on the training dataset; its scoring on validation takes 2 min in batches of 128 |
 | the canonical model's DVC stages `train`, `evaluate`, `serve_parity` | 5, 34 and 5 min |
 | `reference_crps`, `context_reference_crps` DVC stages | ~5 min, ~2.5 min |
-| the final evaluation's dry run on validation (6 checkpoints, [The test evaluation](#the-test-evaluation)) | ~45 min: ~9 for the references, 3 for Hankel DMD, 6.5 per flow-matching seed |
+| the final evaluation's dry run on validation (25 checkpoints, [The test evaluation](#the-test-evaluation)) | 6 h 56 min: 7 min for the references, ~24 per seed of the search's finalists, 6.5 per seed of noise 0.03, 9 for the five closed-form models |
 
 What is left is mostly the forecast itself: Hankel DMD's is computed on the
 host, the U-Net's forward pass takes 5.7 ms a step, and a latent-flow
@@ -2432,6 +2467,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-23 | #147 | A recipe is promotable if at least 3 of its seeds 0-4 pass; it took 5 of 5, or 8 of 10 with seeds 5-9 after 4 of 5. The served seed is, of the passing seeds less than 0.08 behind the best strict fraction, the one with the lowest CRPS; seeds more than 0.005 behind the best CRPS were out before that. A sensitivity flip is recorded and the base rule decides; the recipes in it got seeds 5-9 first. The search comes before any switch, and its decision has flow matching noise 0.03 as a finalist beside Hankel DMD. One run of an iterative model is refused as a finalist. | Since #144 the switch deploys the served seed's own network, so the share of its recipe's seeds that pass doesn't describe what is served, while asking for nearly all of them would have left 15-52% of searches without a promotable recipe among the first three finalists. It makes noise 0.03 promotable, whose seeds were known, as they were at #125. The price: a later new draw of the winner fails the gate more often (24-41% against 18-26%), which leaves the deployed model in place. |
 | 2026-12-23 | #149 | The rule is frozen from here until the test evaluation has read the test dataset. The flow-matching search runs 200 trials over eight settings; 24 were planned, over six. It starts from four configurations of quick runs, each trial has a seed of its own instead of 42, and its trials are scored in batches. Corrected: the early leads do tell recipes apart, though they still get no score of their own. | What the search shows can't bend the rule it is judged by. The machine is free for 33 hours, and by the simulation 200 trials find a recipe 0.004-0.005 better than 24 do. The most skilful configurations sit at the energy limit, where passing is partly luck, and with one seed for all trials the finalists would share it. A trial's network is never served, and batches give the same scores in a fifth of the time. Flow matching overfits the early leads, and a shorter schedule, which the search tries, improves every lead. |
 | 2026-12-25 | #151 | The rule doesn't change. By it the search's first finalist replaces Hankel DMD and serves its seed 0 ([The switch](models.md#the-switch-2026-12-25)): the gate's limits are frozen from its seeds, and the challenger condition's move into the gate. The canonical model's `evaluate` stage runs on the GPU; a generative model's was to run on the serving device. | The serving device was for a network that amplifies rounding: scored on another one, the gate would judge other forecasts than the ones served. This network's pooled rollouts are the same on both to 1e-5 std, and on the CPU the stage would take about 5 hours instead of 34 minutes, at every later change of the evaluation code. |
+| 2026-12-26 | #153 | The rule doesn't change. The test evaluation's finalists are frozen, 25 checkpoints of nine models ([The test evaluation](#the-test-evaluation)), and the test dataset's rollouts draw noise seeds of their own. Its k-th start was to draw the noise of validation's k-th, unremarked. | The canonical network forgets where it started: with the same noise a stand-in's rollouts came within 0.01 std of validation's, so whether 80% of the test rollouts are usable would have been answered by validation's 62 of 62. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all

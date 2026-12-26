@@ -435,6 +435,28 @@ def test_a_stochastic_model_is_scored_on_its_ensemble_and_its_members_median():
     assert result.scores["crps_lead_1"] < result.scores["rmse_lead_1"]
 
 
+def test_a_seed_offset_shifts_every_forecasts_seeds():
+    series = make_series()
+    model = NoisyOracle(series, noise=0.3)
+
+    result = run(
+        model,
+        series,
+        n_members=2,
+        check=usable_check(series),
+        rollout_members=1,
+        seed_offset=50_000,
+    )
+
+    # The forecast from the context's end, the 3 starts' and their rollouts.
+    starts = [[50_000, 50_001], [51_000, 51_001], [52_000, 52_001]]
+    rollouts = [50_000, 51_000, 52_000]
+    assert model.seeds == starts[0] + sum(starts, []) + rollouts
+    # The record of them is the seeds drawn.
+    assert result.multistart.seeds == starts
+    assert [r["seed"] for r in result.rollouts.rollouts] == rollouts
+
+
 class Seeded:
     """A stochastic model whose member m of every start is `models[m]`'s
     forecast: `protocol.start_seeds` gives it seed 1000 k + m when scored,
