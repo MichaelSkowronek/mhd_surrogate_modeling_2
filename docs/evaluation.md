@@ -1,7 +1,7 @@
 # Evaluation and model selection
 
 How the data is split, how a forecast is scored, how candidates are ranked
-and gated, and how the test dataset will be read. The rule is stated in
+and gated, and how the test dataset was read. The rule is stated in
 [The selection rule](#the-selection-rule), and the code cites it there.
 The sections after it say why each part is there, with the measurements
 behind it, and the [decision log](#decision-log) lists what each part
@@ -26,8 +26,8 @@ cherry-picked. The per-dataset time split this replaced is described in
 [the EDA document](eda.md#earlier-a-per-dataset-time-split-retired).
 
 **`re16k_t400_5` (the test set) must never be read by any script, for any
-purpose, including this project's own analysis suite**, until the one
-[test evaluation](#the-test-evaluation). It's excluded from
+purpose, including this project's own analysis suite.** Its one read, the
+[test evaluation](#the-test-evaluation), is done. It's excluded from
 `configs/analysis/split.yaml`'s `datasets` list for exactly this reason --
 don't add it back -- and the scripts that take a dataset by name refuse it.
 `re16k_t400_6` (validation) stays in that list: validation data is fair
@@ -72,7 +72,7 @@ dataset like the others, and the exploratory analysis read it:
 
 The draw was seeded and over all 9 datasets, so nothing seen in this one
 made it the test set, and its figures, summaries and video were deleted
-then. Since the draw no analysis, training or evaluation has read it; the
+then. From the draw to the test evaluation nothing read it; the
 `convert_to_zarr` stage copies it into the store with the others.
 `explore_data.py` and `make_video.py` didn't refuse it until 2026-12-17,
 but there is no output of either for it. No model had been trained before
@@ -85,12 +85,18 @@ measured over all 9 datasets. The other 8 alone support the same numbers:
 their dominant periods are 25-36 frames, their fields decorrelate within
 7-10. The numbers in the [EDA document](eda.md) that cover "all 9
 datasets" include this one, and the retired split's manifest, in the git
-history, records its length, which isn't used to plan the test
+history, records its length, which wasn't used to plan the test
 evaluation.
 
 ### The test evaluation
 
-The test dataset is read once, at the end:
+**Read once, on 2026-12-26, and both questions fixed in advance are answered
+yes:** all 62 rollouts of the served checkpoint are usable on the test
+dataset, and its recipe's mean CRPS is 0.353 against Hankel DMD's 0.505
+([The outcome](#the-outcome)).
+
+What follows fixed the read before it happened. The test dataset is read
+once, at the end:
 
 1. Freeze the finalists: the baselines plus the recipes chosen on
    validation (a search's: [Which trials become
@@ -140,8 +146,8 @@ scored frames, and the climatology and the scoring units (the training
 std) from the DVC pipeline's training datasets: they are references the
 scores are read against. The CRPS skill scores are computed then against
 the same training members on the test truth and against each test start's
-own context. The test dataset's length isn't documented here and isn't
-read to plan it. Reporting every finalist's test score side by side is the
+own context. The test dataset's length wasn't looked up to plan the
+read. Reporting every finalist's test score side by side is the
 point of step 3; what would spoil the test set is going back to iterate
 after looking at it.
 
@@ -216,7 +222,7 @@ beside the scores: before a read opens the data, its run is tagged with the
 finalists' content hash (`finalists_sha256`), and a read is refused if
 an earlier one, in any experiment and deleted or not, finished or carries
 another hash. One that stopped before opening the data, say on a pruned
-checkpoint, binds nothing. The pull request with its report makes it a DVC
+checkpoint, binds nothing. The report is recorded as the output of a DVC
 stage marked `frozen: true` ([Training and evaluation
 stages](data.md#training-and-evaluation-stages)).
 
@@ -227,13 +233,14 @@ to the end of the record, with the truth ([Forecast
 videos](eda.md#forecast-videos)). Which ones they are is fixed here, so none
 is picked for its looks, and nothing is scored or chosen from them. They are
 saved before the scoring, so that a failure there costs a minute, not the
-night, and stay in the run's output directory (`forecasts.zarr`, 1.6 GB on
-validation), unversioned.
+night, in the run's output directory (`forecasts.zarr`, 1.6 GB). Those of the
+test dataset can't be made again, so the report's DVC stage records them too,
+and DVC keeps a copy.
 
 On any other dataset it is a dry run, which fails unless every score that
 the finalists' runs logged for that dataset comes out again. The first
-were run before the search (2026-12-17, #139). The ones of the 25 finalists
-(2026-12-26):
+were run before the search (2026-12-17, #139). The ones of the finalists'
+25 checkpoints (2026-12-26):
 
 | stand-in | known beforehand | outcome |
 |---|---|---|
@@ -245,6 +252,67 @@ the served checkpoint are usable, and its recipe's mean CRPS is 0.322
 against Hankel DMD's 0.468. The models trained on this dataset, so this
 says that the code runs on another length and with other seeds, not how
 test will turn out.
+
+### The outcome
+
+The test dataset was read in the night from 2026-12-26 to 2026-12-27, from
+commit 04174ea, in one run of 6 h 43 min without an interruption (MLflow run
+`645856b8`). It gives 31 starts, as many as validation. Every checkpoint's
+scores are in
+[`reports/test_evaluation/report.md`](../reports/test_evaluation/report.md).
+
+Both questions are answered yes:
+
+1. All 62 rollouts of the served checkpoint are usable; 80% were asked for.
+2. Its recipe's mean CRPS is 0.353 against Hankel DMD's 0.505. It had to be
+   lower by more than 0.005 and is by 0.152, on validation by 0.145.
+
+Validation had made both answers likely. What the read adds is how good the
+forecasts are on a dataset that nothing was trained or chosen on (validation /
+test; medians over the seeds that passed on validation, and a closed-form
+model's one fit):
+
+| model | checkpoints with usable rollouts | mean CRPS | skill against the climatology | skill against the context | skill horizon | energy error | enstrophy error |
+|---|---|---|---|---|---|---|---|
+| flow matching, search finalist 1 (served) | 5 / 5 of 5 | 0.321 / 0.353 | 0.330 / 0.224 | 0.240 / 0.255 | 100 / 58 | 0.040 / 0.042 | 0.141 / 0.167 |
+| flow matching, search finalist 2 | 5 / 5 of 5 | 0.324 / 0.357 | 0.325 / 0.217 | 0.234 / 0.249 | 93 / 58 | 0.046 / 0.044 | 0.132 / 0.187 |
+| flow matching, search finalist 3 | 5 / 5 of 5 | 0.328 / 0.347 | 0.316 / 0.237 | 0.224 / 0.268 | 92 / 64 | 0.048 / 0.043 | 0.140 / 0.192 |
+| flow matching, noise 0.03 | 4 / 4 of 5 | 0.338 / 0.372 | 0.295 / 0.182 | 0.200 / 0.215 | 66 / 40 | 0.045 / 0.049 | 0.125 / 0.201 |
+| Hankel DMD (replaced) | 1 / 1 of 1 | 0.466 / 0.505 | 0.027 / -0.109 | -0.104 / -0.064 | 9 / 8 | 0.228 / 0.242 | 0.685 / 0.702 |
+| latent_linear | 1 / 1 of 1 | 0.450 / 0.500 | 0.062 / -0.098 | -0.065 / -0.054 | 11 / 10 | 0.224 / 0.238 | 0.681 / 0.700 |
+| DMD | 1 / 1 of 1 | 0.472 / 0.520 | 0.015 / -0.143 | -0.118 / -0.097 | 9 / 9 | 0.226 / 0.239 | 0.684 / 0.699 |
+| mean field | 1 / 1 of 1 | 0.703 / 0.672 | -0.466 / -0.475 | -0.663 / -0.415 | 0 / 0 | 0.287 / 0.290 | 0.765 / 0.771 |
+| persistence | 0 / 0 of 1 | 0.833 / 0.881 | -0.737 / -0.935 | -0.971 / -0.857 | 1 / 1 | 0.009 / 0.011 | 0.051 / 0.045 |
+
+**Every model that uses its context forecasts this dataset less well.** The
+served recipe's mean CRPS is 10% higher than on validation, noise 0.03's too,
+and those of the three linear models 8-11%. None of these four came out of the
+search, and the linear models have no early stopping either, so most of the
+rise is the dataset's, not the price of having chosen on validation. It grows
+with the lead: for the served recipe it is 2% at 10 steps, 5% at 40 and 14% at
+100 and at 237. This flow moves further from where a forecast starts: the
+context climatology, which repeats the context's frames, is 2% worse than on
+validation at 1 step and 18% at 237.
+
+**The served recipe's skill holds against one climatology and falls against
+the other.** Against the start's own context it is 0.255 (validation: 0.240).
+Against the training datasets it falls from 0.330 to 0.224: the forecasts are
+worse, and that climatology fits this dataset 5% better than validation. The
+skill horizon falls from 100 steps to 58. No closed-form model beats either
+climatology here.
+
+**The rollouts keep the flow's statistics as on validation.** Their energy,
+enstrophy and spectrum scores change little, and the served checkpoint's are
+within every limit of the gate.
+
+**The search's third finalist does better here than the served recipe**, 0.347
+against 0.353, and each of its five seeds better than each of the served
+recipe's. On validation it was 0.007 behind. The rule's margin of 0.005 is the
+noise between seeds; from one realization of the flow to another, two close
+recipes can differ by more, which is the price of deciding on one ([Train /
+val / test split](#train--val--test-split)). It changes nothing: only 2 of this
+finalist's 5 seeds pass on validation, so it couldn't have been promoted, and
+test scores choose nothing. The other models rank as on validation.
 
 ### No refit on train + val
 
@@ -657,12 +725,11 @@ the gate's and the challenger condition's limits a key of it; the choice
 between finalists requires them and adds what no one checkpoint's score
 can carry, the seed rule and the ties within the CRPS margin.
 
-**Frozen since 2026-12-23**, from the pull request that adds the
-flow-matching search's config until the test evaluation has read the test
-dataset: only a bug that makes a score wrong changes the rule. What the
-rule itself prescribes goes on, such as the limits a switch freezes.
-Whatever else the search, the decision and the switch show is reported,
-and changes a later search at most.
+**Frozen from 2026-12-23 to 2026-12-26**, from the pull request that added
+the flow-matching search's config until the test evaluation had read the
+test dataset: only a bug that made a score wrong could change the rule.
+Whatever else the search, the decision, the switch and the test showed was
+reported, and changes a later search at most.
 
 **Usable rollouts.** A rollout runs 3000 steps from a multi-start start.
 It is *stable* if none of its 100-step blocks exceeds 2x the truth's
@@ -2249,7 +2316,7 @@ rule was measured on, scored on the validation dataset by the current rule
 | checkpoint | usable pooled rollouts | mean CRPS | skill horizon |
 |---|---|---|---|
 | flow matching, the search's winner (canonical) | 62 of 62 | 0.318 (0.313-0.324) | 105 (81-113) |
-| Hankel DMD (canonical until 2026-12-25) | 31 of 31 | 0.467 (0.461-0.472) | 9 (8-10) |
+| Hankel DMD (canonical until 2026-12-25) | 31 of 31 | 0.466 (0.461-0.472) | 9 (8-10) |
 | latent_linear | 31 of 31 | 0.450 (0.445-0.456) | 11 (10-11) |
 | DMD, rank 750 | 31 of 31 | 0.472 (0.467-0.478) | 9 (8-9) |
 | mean field | 31 of 31 | 0.703 (0.693-0.711) | 0 |
@@ -2294,6 +2361,7 @@ On an RTX 3060, warm, with deterministic ops:
 | the canonical model's DVC stages `train`, `evaluate`, `serve_parity` | 5, 34 and 5 min |
 | `reference_crps`, `context_reference_crps` DVC stages | ~5 min, ~2.5 min |
 | the final evaluation's dry run on validation (25 checkpoints, [The test evaluation](#the-test-evaluation)) | 6 h 56 min: 7 min for the references, ~24 per seed of the search's finalists, 6.5 per seed of noise 0.03, 9 for the five closed-form models |
+| the test evaluation, the same 25 checkpoints from 31 starts | 6 h 43 min |
 
 What is left is mostly the forecast itself: Hankel DMD's is computed on the
 host, the U-Net's forward pass takes 5.7 ms a step, and a latent-flow
@@ -2388,9 +2456,9 @@ Where it departs from them, and why:
 One criticism from that literature applies here. The rule grew pull request
 by pull request ([decision log](#decision-log)), each change a response to
 what some model did on the same validation trajectory. Every change was
-tested and none was made with the test dataset, which only the EDA read,
+tested and none was made with the test dataset, which only the EDA had read,
 before it was the test set ([What the EDA saw of the test
-dataset](#what-the-eda-saw-of-the-test-dataset)), so the test scores stay
+dataset](#what-the-eda-saw-of-the-test-dataset)), so the test scores are
 unbiased by it, but it is the kind of researcher degree of freedom that
 McGreivy & Hakim (2024) name, with weak baselines, as behind overoptimistic
 results in machine learning for fluid PDEs: of the 76 papers they found
@@ -2478,6 +2546,7 @@ measurements are in the pull requests and in this document's history.
 | 2026-12-23 | #149 | The rule is frozen from here until the test evaluation has read the test dataset. The flow-matching search runs 200 trials over eight settings; 24 were planned, over six. It starts from four configurations of quick runs, each trial has a seed of its own instead of 42, and its trials are scored in batches. Corrected: the early leads do tell recipes apart, though they still get no score of their own. | What the search shows can't bend the rule it is judged by. The machine is free for 33 hours, and by the simulation 200 trials find a recipe 0.004-0.005 better than 24 do. The most skilful configurations sit at the energy limit, where passing is partly luck, and with one seed for all trials the finalists would share it. A trial's network is never served, and batches give the same scores in a fifth of the time. Flow matching overfits the early leads, and a shorter schedule, which the search tries, improves every lead. |
 | 2026-12-25 | #151 | The rule doesn't change. By it the search's first finalist replaces Hankel DMD and serves its seed 0 ([The switch](models.md#the-switch-2026-12-25)): the gate's limits are frozen from its seeds, and the challenger condition's move into the gate. The canonical model's `evaluate` stage runs on the GPU; a generative model's was to run on the serving device. | The serving device was for a network that amplifies rounding: scored on another one, the gate would judge other forecasts than the ones served. This network's pooled rollouts are the same on both to 1e-5 std, and on the CPU the stage would take about 5 hours instead of 34 minutes, at every later change of the evaluation code. |
 | 2026-12-26 | #153 | The rule doesn't change. The test evaluation's finalists are frozen, 25 checkpoints of nine models ([The test evaluation](#the-test-evaluation)), and the test dataset's rollouts draw noise seeds of their own. Its k-th start was to draw the noise of validation's k-th, unremarked. | The canonical network forgets where it started: with the same noise a stand-in's rollouts came within 0.01 std of validation's, so whether 80% of the test rollouts are usable would have been answered by validation's 62 of 62. |
+| 2026-12-27 | #155 | The rule doesn't change, and its freeze of 2026-12-23 ends: the test dataset is read. Both questions are answered yes ([The outcome](#the-outcome)): all 62 test rollouts of the served checkpoint are usable, and its recipe's mean CRPS is 0.353 against Hankel DMD's 0.505. | The dataset is spent: a model changed or chosen because of its scores would have no clean test left. That holds for the search's third finalist too, which has the lowest mean CRPS there, by 0.006, but only 2 of 5 seeds that pass on validation. |
 
 Results of the sensitivity check before the recipe level, on single
 checkpoints: on 2026-12-03 latent_linear over Hankel DMD held under all

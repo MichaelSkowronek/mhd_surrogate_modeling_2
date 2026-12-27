@@ -450,3 +450,32 @@ stages:
     metrics:
       - models/latent_flow/serve_parity.json:
           cache: false
+
+  # The test evaluation's report (docs/evaluation.md, "The test evaluation"):
+  # the frozen finalists scored on the test dataset, which is read once. The
+  # script ran by hand on 2026-12-26, and `dvc commit -f test_evaluation`
+  # recorded the report and what it was made from. DVC never runs a frozen
+  # stage's command, nor calls it stale when the code moves on. Don't force
+  # it (`repro -f`): that would record the present code as the report's.
+  test_evaluation:
+    cmd: >-
+      uv run --extra gpu scripts/evaluation/evaluate_finalists.py
+      finalists=test scored_dataset=re16k_t400_5
+    frozen: true
+    # The whole package and all configs, not the exact imports: the stage
+    # never re-runs. The report names each checkpoint by its run and hash.
+    deps:
+      - data/processed/re16k_t400.zarr
+      - data/processed/normalization_stats.json
+      - data/processed/climatology.json
+      - scripts/evaluation/evaluate_finalists.py
+      - src/mhd_surrogate
+      - configs
+    outs:
+      - reports/test_evaluation/report.json:
+          cache: false
+      - reports/test_evaluation/report.md:
+          cache: false
+      # Saved for pictures and videos. It can't be made again, so DVC caches
+      # and pushes it.
+      - outputs/final_evaluation/2026-12-26/23-33-30/forecasts.zarr

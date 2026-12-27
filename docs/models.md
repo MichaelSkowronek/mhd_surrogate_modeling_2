@@ -12,11 +12,12 @@ with their sweeps and searches.
 | Hankel DMD, 4 delays, rank 1000 | canonical until 2026-12-25, the model flow matching had to beat | [Hankel DMD](#hankel-dmd) |
 | U-Net, input noise 0.1 | the neural baseline; fails the gate, its bulk flow leaving the drift band in all 31 pooled rollouts | [U-Net](#u-net) |
 | POD codec, rank 750 | the latent space of the canonical model; its rank was chosen by the models trained on it | [Codecs](#codecs-latent-spaces) |
-| latent_linear, window 4 | passed Hankel DMD's gate and outranked it (mean CRPS 0.450 against 0.467), but couldn't replace it: it fails the [challenger condition](evaluation.md#the-challenger-condition), decaying like Hankel DMD and worse than the context climatology (-0.065) | [Latent models](#latent-models) |
+| latent_linear, window 4 | passed Hankel DMD's gate and outranked it (mean CRPS 0.450 against 0.466), but couldn't replace it: it fails the [challenger condition](evaluation.md#the-challenger-condition), decaying like Hankel DMD and worse than the context climatology (-0.065) | [Latent models](#latent-models) |
 | latent flow matching | **canonical** since 2026-12-25: the DVC pipeline's model, the one served. The winner of its [search](#the-flow-matching-search), all 5 of whose recipe's seeds pass, at a median mean CRPS of 0.321; the served one, seed 0, has 0.318 ([The switch](#the-switch-2026-12-25)) | [Latent flow matching](#latent-flow-matching) |
 
 Their current scores, by the current rule, are in [Reference
-checkpoints](evaluation.md#reference-checkpoints).
+checkpoints](evaluation.md#reference-checkpoints), and those on the test
+dataset in [The outcome](evaluation.md#the-outcome).
 
 The sections below are a record, each result judged by the rule of its
 date ([decision log](evaluation.md#decision-log)): the skill horizon
@@ -1236,7 +1237,7 @@ path end to end, not as a contender; on the real data (a smoke run on the
 POD codec at rank 750) it trains in ~30 s, and its checkpoint, codec
 included, streams a stable 3000-step rollout. Judged from many starts it
 turned out a contender after all: with a 4-frame window it outranks
-Hankel DMD (all 31 pooled rollouts usable, mean CRPS 0.450 against 0.467,
+Hankel DMD (all 31 pooled rollouts usable, mean CRPS 0.450 against 0.466,
 skill horizon 11 against 9) and passed the gate frozen from it.
 
 ### Latent flow matching

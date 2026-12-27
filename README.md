@@ -17,7 +17,7 @@ the dataset level (`configs/data/re16k.yaml`): 7 datasets for training
 out in full as the final test set -- see [Train / val / test split](docs/evaluation.md#train--val--test-split).
 The analysis suite (`configs/analysis/split.yaml`) runs across the 8
 non-test datasets; `re16k_t400_5` is excluded from it entirely and must
-never be read by any script, analysis included, until the one test
+never be read by any script, analysis included, but for the one test
 evaluation ([what the EDA saw of it](docs/evaluation.md#what-the-eda-saw-of-the-test-dataset)
 before it became the test set).
 
@@ -43,12 +43,22 @@ whether a candidate may replace the canonical model, and an iteratively
 trained one is judged by its recipe's seeds, not by one checkpoint. By
 that rule the winner of a 200-trial search over flow-matching recipes
 replaced time-delay (Hankel) DMD on 2026-12-25: all 5 seeds of its recipe
-pass, at a median mean CRPS of 0.321 against Hankel DMD's 0.467 (see [The
+pass, at a median mean CRPS of 0.321 against Hankel DMD's 0.466 (see [The
 switch](docs/models.md#the-switch-2026-12-25)). The neural baseline, a
 U-Net, fails the gate: its bulk flow leaves that range in all its rollouts
 (see [Where the models stand](docs/models.md#where-the-models-stand)).
-What is left is the one evaluation of the finalists on the test dataset (see
-[The test evaluation](docs/evaluation.md#the-test-evaluation)).
+
+The finalists were then scored once on the test dataset, on 2026-12-26: all
+62 rollouts of the served model are usable there, and its recipe's mean CRPS
+is 0.353 against Hankel DMD's 0.505. Both are 8-10% higher than on
+validation: this dataset is harder to forecast for every model that uses its
+context (see [The outcome](docs/evaluation.md#the-outcome)).
+
+![Wall-normal velocity on the test dataset 10 and 100 steps ahead: the truth, two flow-matching samples and Hankel DMD's forecast](docs/images/test_forecasts_u_y.png)
+
+*The wall-normal velocity `u_y` on the test dataset. After 100 steps, past
+the served model's skill horizon, its samples no longer match the truth eddy
+by eddy, but they still look like the flow. Hankel DMD's forecast fades.*
 
 Serving is built: the canonical model is promoted from the experiment
 store to a model registry on the tracking server and served by a FastAPI
@@ -138,7 +148,8 @@ deploy/              Kubernetes: kind/ (the local cluster), k8s/ (Kustomize base
                      argocd/ (Argo CD install + Applications), install-tools.sh, validate.sh
 dvc.yaml, dvc.lock  data pipeline (raw -> zarr -> stats, climatology, the references' CRPS) and its pinned hashes
 data/raw.dvc         DVC pointer to the raw .npy files (.dvc/ holds the remote config)
-docs/                the design record, one document per topic (see "Documentation")
+docs/                the design record, one document per topic (see "Documentation");
+                     images/ for the README
 configs/             Hydra tree: config.yaml (tune.yaml for the search, train_codec.yaml for codecs,
                      evaluate_finalists.yaml for the final evaluation) + data/, dataset/, normalization/, model/, codec/,
                      evaluation/, mlflow/, search/, finalists/ groups

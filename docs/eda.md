@@ -713,12 +713,13 @@ that logged the model, under `videos/`, next to its scores. For the mean field
 the video makes its failure obvious: the prediction is a smooth band, so the
 difference panel is the truth's whole vortex street.
 
-The final evaluation's forecasts are saved while it runs, because no script
-may read the test dataset afterwards ([The test
+The test evaluation saved its forecasts while it ran, because no script may
+read the test dataset afterwards ([The test
 evaluation](evaluation.md#the-test-evaluation)):
 
 ```bash
-uv run scripts/viz/make_saved_forecast_video.py outputs/final_evaluation/<date>/<time>/forecasts.zarr --name test
+uv run dvc pull test_evaluation      # the saved forecasts, if they aren't there
+uv run scripts/viz/make_saved_forecast_video.py outputs/final_evaluation/2026-12-26/23-33-30/forecasts.zarr --name test
 ```
 
 The truth, two members of the served model and Hankel DMD's forecast are
@@ -728,4 +729,7 @@ render). The vorticity shows what flow matching leaves out, the fine
 filaments its codec drops. `--field u_y`, a velocity as the models forecast
 it, shows what it keeps: on validation the rms of its `u_y` behind the jet
 stays at 0.84-1.13 of the truth's over those steps, where Hankel DMD's falls
-to half by step 100 and a third by step 237.
+to half by step 100 and a third by step 237. The README's picture is
+`--field u_y --leads 10 100`, with matplotlib's `savefig.bbox` set to `tight`
+(two lead times leave the first title too little room) and reduced to 256
+colors.

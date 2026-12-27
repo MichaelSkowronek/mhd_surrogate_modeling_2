@@ -192,8 +192,9 @@ Design choices:
   read-only, so don't edit raw files in place.
 - **The test dataset.** `re16k_t400_5.npy` is in the tracked directory:
   `dvc pull`/`dvc add` move its bytes around, and `convert_to_zarr` copies
-  them into the store. That's versioning, not reading: no stage computes
-  anything from it, `compute_stats` and `compute_climatology` read only
+  them into the store. That's versioning, not reading: no stage that runs
+  computes anything from it (the frozen `test_evaluation` records its one
+  read), `compute_stats` and `compute_climatology` read only
   `train_datasets`, `reference_crps` those and the validation dataset, and
   `context_reference_crps` the validation dataset.
 - **Not in the container.** DVC is a dev dependency, so the runtime image has
@@ -375,17 +376,26 @@ run, sweep and model, with its metric histories -- exploration happens
 there, through Hydra multiruns and Ray Tune. DVC answers a different
 question for the few canonical artifacts: exactly what produced this, and is
 it still up to date? `dvc exp run` is deliberately not used for sweeps, so
-there aren't two experiment systems to look in. The final evaluation (score
-the frozen finalists' checkpoints on test, see [The test
-evaluation](evaluation.md#the-test-evaluation)) becomes a stage too, marked
-`frozen: true`, but only with its report. DVC (3.67.1) never runs a frozen
-stage's command, not even with `-f`, so `dvc repro` can't re-read the test
-dataset by accident; it can't make the report either, and fails as long as
-that is missing. So `scripts/evaluation/evaluate_finalists.py` is run by
-hand, and `dvc commit` then records the report and what it was made from.
-(The script itself refuses a read from uncommitted code and a second read,
-which it finds in MLflow even when the report is gone; a read that stopped
-before its report is repeated with the same finalists only.)
+there aren't two experiment systems to look in.
+
+**The test evaluation's report is a stage too,** `test_evaluation`, marked
+`frozen: true` ([The test evaluation](evaluation.md#the-test-evaluation)).
+DVC (3.67.1) never runs a frozen stage's command, not even with `-f`, so
+`dvc repro` can't read the test dataset again.
+`scripts/evaluation/evaluate_finalists.py` was run by hand, and
+`uv run dvc commit -f test_evaluation` recorded the report and what it was
+made from: the code, the configs and the data of that day. The entry stays
+as it is while the code moves on, so the lock test leaves this stage out,
+except that the committed report must be the recorded one. Forcing the stage
+(`dvc repro -f`) would record the present code instead. The script itself
+refuses a second read, which it finds in MLflow even when the report is
+gone.
+
+The stage's third output is the forecasts that the read saved for pictures
+and videos ([Forecast videos](eda.md#forecast-videos)). The report is in
+git; these 1.6 GB can't be made again, so DVC caches and pushes them. If they
+go missing, `dvc repro` stops at this stage ("missing data 'source'") and
+`uv run dvc checkout test_evaluation` brings them back.
 
 ### The served seed in the pipeline
 
@@ -435,7 +445,7 @@ logged model and checked against its hash in place of the retrain. Never by
 the new draw, and nothing is decided again: the network the decision chose
 is the one served.
 
-The packages and the driver stay as they are beyond the switch, until the
+The packages and the driver stayed as they were beyond the switch, until the
 test read ([The test evaluation](evaluation.md#the-test-evaluation)): the
 dry run before it fails unless the finalists' validation scores come out
 again, and a driver update has moved scores in the 6th digit.
