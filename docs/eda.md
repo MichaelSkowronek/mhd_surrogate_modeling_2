@@ -725,11 +725,13 @@ uv run scripts/viz/make_saved_forecast_video.py outputs/final_evaluation/2026-12
 The truth, two members of the served model and Hankel DMD's forecast are
 stacked on the truth's color scale: a picture at five lead times
 (`reports/figures/`) and a video of the first 237 (`reports/videos/`; 20 s to
-render). The vorticity shows what flow matching leaves out, the fine
-filaments its codec drops. `--field u_y`, a velocity as the models forecast
-it, shows what it keeps: on validation the rms of its `u_y` behind the jet
-stays at 0.84-1.13 of the truth's over those steps, where Hankel DMD's falls
-to half by step 100 and a third by step 237. The README's picture is
-`--field u_y --leads 10 100`, with matplotlib's `savefig.bbox` set to `tight`
-(two lead times leave the first title too little room) and reduced to 256
-colors.
+render). The vorticity shows flow matching's main weakness: round swirls blur
+into patches, and the filaments between them are gone. Most of that is lost
+in its codec, before anything is forecast ([POD rank
+sweep](models.md#pod-rank-sweep-2026-10-21)). `--field u_y`, a velocity as
+the models forecast it, shows what it keeps: on validation the rms of its
+`u_y` behind the jet stays at 0.84-1.13 of the truth's over those steps,
+where Hankel DMD's falls to half by step 100 and a third by step 237. The
+README's picture is `--field u_y --leads 10 100`, with matplotlib's
+`savefig.bbox` set to `tight` (two lead times leave the first title too
+little room) and reduced to 256 colors.

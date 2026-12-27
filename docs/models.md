@@ -1174,6 +1174,15 @@ experiment, sweep `08-53-54`):
   What a linear forecast loses, it loses in the dynamics, not in the basis
   -- so a nonlinear latent model on a few hundred POD modes has room to do
   better than DMD before the codec limits it.
+- **For the vorticity it is one now** (2026-12-27), with flow matching. On
+  validation, past the jets and off the walls, the truth passed through the
+  750 modes keeps 82-85% of the vorticity's rms, but its round swirls come
+  out as patches: a kurtosis of 3.4-4.6 against the truth's 8-13 (a Gaussian
+  field has 3). Two samples of the served model, from frame 80, have 75-89%
+  and 3.2-3.8, so a perfect forecast of these latents would look nearly as
+  blurry. No score shows it: the CRPS compares velocities, and the enstrophy
+  limits hold the amount of vorticity, not its shape. A model that should
+  keep the swirls needs another codec.
 - **Small scales are what the trailing modes hold.** Enstrophy (a
   gradient quantity) is lost much faster than energy (0.34 vs 0.03 at rank
   100), and the reconstruction's divergence is lower than the truth's at
