@@ -25,6 +25,10 @@ git (the metrics files) must be the ones the lock records, the gate's and
 serve parity's saying they passed: a commit is green only if the gate passed
 on exactly the committed model and scores, and the committed serving code
 served that model's own forecast.
+
+The test evaluation's stage is frozen: it records what its one run read and
+wrote, whatever the code and the pipeline's outputs became since. So its deps
+are left out of both checks, and only its report has to be the lock's.
 """
 
 import hashlib
@@ -44,6 +48,8 @@ def stale_code_and_params_deps() -> dict[str, dict]:
     with Repo(str(ROOT)) as repo:
         produced = {str(out.def_path) for stage in repo.index.stages for out in stage.outs}
         for stage in repo.index.stages:
+            if stage.frozen:
+                continue
             for dep in stage.deps:
                 path = str(dep.def_path)
                 if path.startswith(("data/", "mlruns/")) or path in produced:
@@ -68,6 +74,19 @@ def lock() -> dict:
     return yaml.safe_load((ROOT / "dvc.lock").read_text())["stages"]
 
 
+def pipeline() -> dict:
+    return yaml.safe_load((ROOT / "dvc.yaml").read_text())["stages"]
+
+
+def frozen_stages() -> set[str]:
+    return {name for name, stage in pipeline().items() if stage.get("frozen")}
+
+
+def test_only_the_test_evaluation_is_frozen():
+    """Freezing a stage takes it out of the checks here."""
+    assert frozen_stages() == {"test_evaluation"}
+
+
 def produced_dep_mismatches(stages: dict) -> list[str]:
     """Deps whose hash differs from the one their producing stage recorded
     for that output."""
@@ -84,19 +103,25 @@ def produced_dep_mismatches(stages: dict) -> list[str]:
     return mismatches
 
 
-def metrics_files() -> dict[str, str]:
-    """Each stage's metrics files (kept in git, `cache: false`), by path."""
-    stages = yaml.safe_load((ROOT / "dvc.yaml").read_text())["stages"]
+def files_in_git() -> dict[str, str]:
+    """The outputs kept in git, by path, each with its stage: the metrics
+    files and the test evaluation's report (`cache: false`, as is the zarr
+    store, which git ignores)."""
     return {
         path: name
-        for name, stage in stages.items()
-        for entry in stage.get("metrics", [])
-        for path in (entry if isinstance(entry, dict) else [entry])
+        for name, stage in pipeline().items()
+        for entry in stage.get("metrics", []) + stage.get("outs", [])
+        if isinstance(entry, dict)
+        for path, options in entry.items()
+        if options.get("cache") is False and not path.startswith("data/")
     }
 
 
 def test_every_stage_used_what_its_upstream_stages_produced():
-    mismatches = produced_dep_mismatches(lock())
+    frozen = frozen_stages()
+    mismatches = produced_dep_mismatches(
+        {name: stage for name, stage in lock().items() if name not in frozen}
+    )
 
     assert not mismatches, (
         "dvc.lock records these stages as run on another version of an upstream output; "
@@ -119,15 +144,15 @@ def test_produced_dep_mismatches_finds_a_stage_left_behind():
 
 
 in_git_checkout = pytest.mark.skipif(
-    not (ROOT / ".git").exists(), reason="the metrics files are git's (the image has no models/)"
+    not (ROOT / ".git").exists(), reason="files kept in git (the image has no models/ or reports/)"
 )
 
 
 @in_git_checkout
-def test_the_committed_metrics_files_are_the_ones_dvc_lock_records():
+def test_the_committed_outputs_are_the_ones_dvc_lock_records():
     recorded = {out["path"]: out["md5"] for stage in lock().values() for out in stage["outs"]}
 
-    for path in metrics_files():
+    for path in files_in_git():
         assert hashlib.md5((ROOT / path).read_bytes()).hexdigest() == recorded[path], (
             f"{path} isn't the file dvc.lock records; commit both from the same `dvc repro`"
         )
@@ -135,7 +160,7 @@ def test_the_committed_metrics_files_are_the_ones_dvc_lock_records():
 
 @in_git_checkout
 def test_the_committed_canonical_model_passed_its_gate():
-    (gate,) = [path for path, stage in metrics_files().items() if stage == "gate"]
+    (gate,) = [path for path, stage in files_in_git().items() if stage == "gate"]
     verdict = json.loads((ROOT / gate).read_text())
 
     assert verdict["val"]["passed"] == 1, f"the canonical model failed its gate: {verdict}"
@@ -143,7 +168,7 @@ def test_the_committed_canonical_model_passed_its_gate():
 
 @in_git_checkout
 def test_the_committed_serving_code_serves_the_canonical_models_forecast():
-    (parity,) = [path for path, stage in metrics_files().items() if stage == "serve_parity"]
+    (parity,) = [path for path, stage in files_in_git().items() if stage == "serve_parity"]
     verdict = json.loads((ROOT / parity).read_text())
 
     assert verdict["val"]["passed"] == 1, f"the serving code failed serve parity: {verdict}"

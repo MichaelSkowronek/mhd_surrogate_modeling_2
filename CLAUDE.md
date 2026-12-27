@@ -51,11 +51,9 @@ The selection rule is stated once, in `docs/evaluation.md`'s "The
 selection rule"; the reasons and measurements behind each part follow it
 there. What code and decisions must respect:
 
-- The rule is frozen since 2026-12-23 (the pull request with the
-  flow-matching search's config) until the test read: only a bug that makes
-  a score wrong changes it. What the rule itself prescribes goes on, such
-  as the limits a switch freezes. Any other idea or finding is reported and
-  waits for a later search.
+- The rule was frozen for the flow-matching search, from 2026-12-23 until
+  the test read of 2026-12-26. The ideas and findings that waited for it
+  are for a later search.
 - The split is at the dataset level (`configs/data/re16k.yaml`): 7
   datasets for training and 1 for validation, each used in full, and 1
   (`re16k_t400_5`) as the final held-out test set. `re16k_t400_5` must
@@ -65,48 +63,24 @@ there. What code and decisions must respect:
 - Every decision is made on the validation dataset: hyperparameters, early
   stopping, and comparisons between models (architecture, window length,
   ...), since choosing between models is tuning too.
-- The test dataset is read once, at the end, by one evaluation of the
-  frozen finalists (baselines included), trained on the training datasets
-  only and fixed in advance: a closed-form one as fit, an iterative one as
-  its recipe's seeds 0-4, each early-stopped on validation, the served
-  checkpoint among them. For an iterative finalist it reports the share of
-  its seeds whose pooled rollouts pass the gate's usable check on test and
-  each score's median over them, every seed's test scores beside its
-  validation ones, none picked. It answers two questions fixed in advance:
-  at least 80% of the served checkpoint's pooled rollouts usable, and its
-  recipe's median mean CRPS over the seeds that passed on validation below
-  the replaced model's by more than 0.005. A failed test is reported and
-  changes nothing, no rollback either: nothing is changed or chosen after
-  seeing test scores. There is no train + val refit (dropped 2026-12-04): the
-  served model must be the one the gate judged on validation.
-- The test evaluation applies the validation protocol unchanged: its
-  starts by the rule (the rule, not a list of frames, defines them, so the
-  test dataset gets its own without being read before), the same pooled
-  rollouts, stability judged against
-  the test truth's own scored frames, the climatology and the scoring
-  units (the training std) from the DVC pipeline's training datasets, and
-  the CRPS skill scores against references computed then on the test
-  dataset (the same training members against the test truth, each test
-  start's own context). Only its noise seeds are its own
-  (`final_evaluation.TEST_SEED_OFFSET`): the canonical network forgets its
-  start, so with validation's seeds it would nearly repeat its validation
-  rollouts. The test dataset's length isn't documented and
-  must not be read to plan it (the retired split's manifest, in the git
-  history, has it: don't use it).
-- The test evaluation is `scripts/evaluation/evaluate_finalists.py` with
-  the frozen finalists' `configs/finalists/` file; nothing else reads
-  `re16k_t400_5`. It refuses that dataset unless the file says `frozen:
-  true`, everything is committed, `report_dir` has no report and no
-  earlier read in the MLflow store (deleted runs and experiments included)
-  finished or opened it for other finalists (`finalists_sha256`): a read
-  that stopped is repeated with the same finalists only. Don't loosen a
-  guard or delete a report or a run to get past it. Any other dataset is a
-  dry run, which fails unless the finalists' logged scores come out again.
-  A change to what the final scoring or the script does is dry-run on a
-  stand-in (validation, `re16k_t400_0`) before the read, to a smoke
-  experiment. It also saves three forecasts and the truth as fields
-  (`forecasts.zarr`), for pictures and videos only: nothing is scored,
-  chosen or trained from them.
+- The test dataset was read once, on 2026-12-26, by the evaluation of the
+  finalists frozen beforehand, 25 checkpoints of nine models
+  (`reports/test_evaluation/`; `docs/evaluation.md`, "The outcome"). It is
+  spent: nothing reads it again, nothing is changed or chosen because of
+  its scores, and a later model's scores on it would be no clean test.
+  There is no train + val refit (dropped 2026-12-04): the served model must
+  be the one the gate judged on validation.
+- The script that read it, `scripts/evaluation/evaluate_finalists.py`,
+  refuses to do so again while its report or its MLflow run is there,
+  deleted or not. Don't loosen a guard, delete the report or a run, or
+  unfreeze or force the DVC stage `test_evaluation` that records them. On
+  any other dataset the script is a dry run, which fails unless the
+  finalists' logged scores come out again. The read saved three forecasts
+  and the truth as fields
+  (`outputs/final_evaluation/2026-12-26/23-33-30/forecasts.zarr`, that
+  stage's output too, since they can't be made again: DVC keeps a copy),
+  for pictures and videos only: nothing is scored, chosen or trained from
+  them.
 - The rule in short: candidates rank first by the usable fraction of
   their 3000-step rollouts against 0.8 (usable: stable over all 3000
   steps, `evaluation/usable.py`, and over their first 837 in the
@@ -288,10 +262,12 @@ there. What code and decisions must respect:
   pass). Exploration (sweeps, other models) stays in Hydra/MLflow, not
   `dvc exp`.
 - The zarr store stays `cache: false` (a regenerable ~9 GB derivative, not
-  stored in DVC's cache or the remote). The raw data, small outputs like the
+  stored in DVC's cache or the remote). What can't be made again (the raw
+  data, the forecasts the test evaluation saved), small outputs like the
   stats file, and the canonical model's checkpoint are cached and pushed.
-- The test dataset rule applies to the pipeline too: no stage may read
-  `re16k_t400_5`, `compute_stats` and `compute_climatology` read
+- The test dataset rule applies to the pipeline too: no stage that runs
+  may read `re16k_t400_5` (the frozen `test_evaluation` only records its
+  one read), `compute_stats` and `compute_climatology` read
   `train_datasets` only, `reference_crps` those and the validation
   dataset, and `context_reference_crps` the validation dataset. DVC moving
   the raw directory's bytes (it includes that file) and `convert_to_zarr`
@@ -551,18 +527,15 @@ there. What code and decisions must respect:
   (which the switch re-freezes), and `export.expect_sha256=<its run's
   checkpoint_sha256>`, which fails the stage otherwise. Between training
   the seeds and the switch nothing that changes training lands (a `train`
-  dependency's behaviour, the locked JAX/CUDA packages, the GPU driver);
-  the packages and the driver stay until the test read, whose dry run
-  fails unless the validation scores come out again.
+  dependency's behaviour, the locked JAX/CUDA packages, the GPU driver).
   A retrain that still doesn't reproduce is answered by importing the
   served checkpoint (its logged model, checked against its hash), never by
   deploying the new draw; after the switch too, where nothing was meant to
   change training (a library or driver update). A later pull request that
   does change it, so that its retrain can't reproduce the served seed,
   removes the expectation and the overrides together and says the
-  canonical model is then a new draw. The test read comes after
-  the switch is deployed. See `docs/data.md`, "The served seed in the
-  pipeline".
+  canonical model is then a new draw. See `docs/data.md`, "The served seed
+  in the pipeline".
 - The server loads a checkpoint with the image's code, not the pyfunc's
   `code_paths` copy, so the image must read the served checkpoint's format.
 - The serving code is a DVC dependency: all of `serving/` is a dep of the
